@@ -1,7 +1,7 @@
 ---
 category: "컴퓨터 과학/운영체제"
 tags: ["computer-science", "운영체제", "cpu스케줄링", "프로세스", "성능"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # CPU 스케줄링
@@ -47,7 +47,7 @@ CFS는 nice 값(우선순위, -20~19)에 따라 가중치를 부여해 vruntime 
 ## 실무 관점
 - 애플리케이션 개발자가 OS 스케줄러 알고리즘을 직접 바꿀 일은 거의 없지만, **스레드 우선순위 설정, 컨테이너 CPU 쿼터(cgroup) 설정, 스레드 풀 크기**를 통해 사실상 스케줄링에 영향을 준다.
 - 컨테이너 환경(쿠버네티스)에서 resources.limits.cpu을 너무 낮게 잡으면 CFS bandwidth controller에 의해 스로틀링(throttling)되어, CPU 사용률 그래프상으로는 여유가 있어 보여도 애플리케이션 레이턴시가 튀는 현상이 발생한다. 이는 실무에서 흔히 겪는 "CPU는 안 바쁜데 응답이 느린" 장애의 대표 원인 중 하나다.
-- Java 애플리케이션에서 GC 스레드나 JIT 컴파일 스레드가 애플리케이션 스레드와 CPU를 경쟁하면 응답 시간 튐(jitter)이 발생할 수 있다. 컨테이너의 CPU 코어 수를 낮게 잡았는데 JVM이 호스트의 전체 코어 수를 오인식(구버전 JVM/컨테이너 인식 이슈)해 GC 스레드 수를 과도하게 설정하는 문제가 과거에 있었다(최신 JVM은 cgroup 인식 개선으로 대부분 해결됨).
+- Java 애플리케이션에서 GC·JIT 컴파일 스레드가 요청 처리 스레드와 CPU를 경쟁하면 응답 지연이 늘어날 수 있다. HotSpot JDK 25는 지원되는 Linux 컨테이너에서 기본적으로 컨테이너 자원 정보를 사용한다. `-XX:ActiveProcessorCount`는 `Runtime.getRuntime().availableProcessors()`와 GC·ForkJoinPool·가상 스레드 스케줄러의 기본 크기 계산에 쓰이는 CPU 수를 설정한다. 개별 실행기의 명시적 병렬성 설정은 별도로 적용된다. CPU 배치와 대역폭의 실제 제한은 OS나 cgroup의 `cpuset`·`cpu.max`에서 확인한다. [[가상 스레드]] 참고.
 - 우선순위 역전(priority inversion) 사례: 낮은 우선순위 스레드가 락을 잡고 있는데 높은 우선순위 스레드가 그 락을 기다리는 동안 중간 우선순위 스레드가 락 소유자의 실행을 지연시키는 상황. 우선순위 상속(priority inheritance)은 락 소유자에게 대기자의 높은 우선순위를 일시적으로 전달해 이 지연을 줄인다. 대기 시간에 따라 실행 우선순위를 올려 기아를 완화하는 에이징과 목적·적용 대상이 다르며, 상속을 지원하는 락과 스케줄링 구성이 필요하다.
 
 ## 심화 Q&A
@@ -65,7 +65,9 @@ SJF는 각 프로세스의 향후 실행 시간(burst time)을 미리 알아야 
 단일 큐를 모든 코어가 공유하면 큐 접근 시 락 경합(lock contention)이 심해지고, 프로세스가 매번 다른 코어로 옮겨 다니며 CPU 캐시 지역성이 깨진다. 코어별 큐를 두고 필요할 때만 로드 밸런싱(work stealing 등)으로 작업을 옮기면 캐시 친화성과 확장성을 동시에 얻을 수 있다. Linux CFS도 코어별 red-black tree를 두는 구조다.
 
 ### Q. 컨테이너의 CPU 쿼터 스로틀링과 OS 레벨 스케줄링 지연은 어떻게 구분해서 진단하는가?
-컨테이너 스로틀링은 cgroup의 cpu.stat(v2: nr_throttled·throttled_usec, v1: throttled_time)으로 확인 가능하며, 실제 코어가 남아 있어도 할당된 쿼터를 다 써서 인위적으로 멈춰지는 것이다. 반면 OS 레벨 스케줄링 지연은 실행 대기 큐 길이(run queue length, `vmstat`의 `r` 컬럼)나 `sar -q`로 확인하며 CPU 경합·affinity·priority·cgroup 계층 등으로 실행을 기다리는 상황이다. 단순한 물리 코어 부족만으로 단정하지 않는다. 전자는 쿼터·병렬도·상위 cgroup 제한을, 후자는 CPU 경합·affinity·우선순위·대기열을 확인한다. 스케일 아웃만으로 상위 쿼터나 잘못된 affinity가 해결되지는 않는다.
+A. 지연 구간에서 cgroup v2 `cpu.stat`의 `nr_throttled`·`throttled_usec` 증가량을 확인한다. 실제 코어가 남아 있어도 CPU 쿼터가 바닥나면 스로틀링될 수 있다. Linux 7.3의 cgroup v2 문서에서 `cpu.stat`의 대역폭 통계는 그 cgroup 자체의 한도에 해당하고, `cpu.stat.local`의 `throttled_usec`는 그 cgroup의 실행 큐가 겪은 제한 시간에 상위 한도의 영향도 포함할 수 있다. 상위 cgroup의 `cpu.stat`도 함께 확인한다. cgroup v1은 시간 카운터가 `throttled_time`이다.
+
+`cpu.pressure`의 `some`은 적어도 일부 작업이 CPU 실행을 기다린 시간의 비율을 보여주는 압력 지표(Pressure Stall Information, PSI)다. `total`의 차분은 짧은 급증을 찾는 데도 쓸 수 있다. 이 값만으로 쿼터 소진과 CPU 경합을 구분하지는 못하므로 대역폭 카운터와 함께 읽는다.
 
 ### Q. 우선순위 역전을 애플리케이션 레벨(예: Java 락)에서는 어떻게 완화하는가?
 OS 레벨의 우선순위 상속과 달리 JVM 레벨 락(`synchronized`, `ReentrantLock`)은 기본적으로 우선순위 상속을 지원하지 않는다. 실무에서는 스레드 우선순위 자체를 세밀하게 나누지 않고 동일하게 두거나, 락을 잡는 임계 구역을 최소화해 역전이 발생할 여지 자체를 줄이는 방식으로 대응한다.
@@ -81,6 +83,10 @@ EEVDF의 가상 마감 시각(virtual deadline)은 실시간 완료 보장이나
 
 ## 참고 자료
 
+- [Linux 7.3 cgroup v2 CPU 인터페이스](https://docs.kernel.org/7.3/admin-guide/cgroup-v2.html#cpu-interface-files) — cpu.stat의 자체 한도·cpu.stat.local의 실행 큐 시간·cpu.pressure.
+- [Linux 7.3 Pressure Stall Information](https://docs.kernel.org/7.3/accounting/psi.html) — some과 total·cgroup별 CPU 압력.
+
+- [HotSpot JDK 25 java 명령](https://docs.oracle.com/en/java/javase/25/docs/specs/man/java.html) — Linux 컨테이너 지원과 `ActiveProcessorCount`의 VM 내 크기 계산.
 - [Linux EEVDF](https://docs.kernel.org/scheduler/sched-eevdf.html) — Linux 6.6부터 fair scheduler의 EEVDF 전환.
 - [Linux CFS](https://docs.kernel.org/scheduler/sched-design-CFS.html) — 이전 vruntime 기반 선택 구조.
 - [Linux cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html) — cpu.max·cpu.stat·throttled_usec.

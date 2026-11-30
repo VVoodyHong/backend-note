@@ -1,7 +1,7 @@
 ---
 category: "메시지 큐/Kafka"
 tags: ["messaging", "kafka", "kafka-connect", "cdc", "데이터-파이프라인"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # Kafka Connect
@@ -47,6 +47,10 @@ Kafka 4.3에서 커넥터 인스턴스와 실제 데이터를 처리하는 태�
 
 분산 모드의 내부 토픽은 임시 캐시가 아니다. `config.storage.topic`은 단일 파티션·복제·컴팩션을 사용하고, offset/status 토픽도 복제·컴팩션을 적용하되 여러 파티션을 사용할 수 있다. 개발용 설정을 복사할 때 클러스터 식별자와 내부 토픽 소유 범위를 함께 확인한다. 단순 장애 복구 목적으로 내부 토픽을 삭제하면 커넥터 설정이나 재개 위치를 잃을 수 있다. 오프셋을 의도적으로 수정할 때는 커넥터를 STOPPED로 전환하고 대상 커넥터의 지원 범위를 확인해 REST 오프셋 관리 API를 사용한다.
 
+Kafka 4.4에서는 분산 워커의 `internal.topics.automatic.creation.enable=false`로 내부 토픽 자동 생성을 끌 수 있다. 기본값은 `true`다. 비활성화하면 config·offset·status와 소스 커넥터별 `offsets.storage.topic`을 시작 전에 준비해야 한다. 플랫폼에서 토픽을 미리 관리하는 경우 이름 오타가 새 오프셋 저장소 생성으로 이어지지 않도록 시작 단계에서 실패시킬 수 있다. 일반 소스 출력 토픽의 자동 생성은 `topic.creation.enable`로 제어한다.
+
+워커에 공통으로 지정하는 키는 `offset.storage.topic`, 소스 커넥터별로 지정하는 키는 `offsets.storage.topic`이다. 4.4 분산 모드에서 커넥터가 별도 프로듀서 클러스터를 사용하면 해당 커넥터의 개별 토픽도 그 대상 클러스터에 놓인다. 커넥터 배포·이전 후 예상 오프셋에서 재개하려면 토픽 이름뿐 아니라 대상 클러스터와 저장된 오프셋을 확인한다.
+
 ### CDC의 after가 항상 완전한 행은 아니다
 
 Debezium 3.3 PostgreSQL 커넥터에서 `REPLICA IDENTITY DEFAULT`일 때, 변경되지 않은 TOAST 값이 replica identity에도 속하지 않으면 UPDATE 이벤트에 원래 값이 실리지 않을 수 있다. 커넥터는 `unavailable.value.placeholder`로 대신 표시하며 기본값은 `__debezium_unavailable_value`다. 이는 SQL NULL도 실제 새 문자열 값도 아니다. `after` 전체를 그대로 UPSERT하거나 캐시 객체로 교체하면, 다른 컬럼만 변경한 이벤트가 기존 본문을 placeholder로 덮어쓸 수 있다.
@@ -62,6 +66,11 @@ Debezium 3.3 PostgreSQL 커넥터에서 `REPLICA IDENTITY DEFAULT`일 때, 변�
 - 스키마 레지스트리를 쓰는 경우 스키마 호환성 모드(backward/forward/full)를 사전에 정해두지 않으면, 소스 스키마 변경이 싱크 쪽 컨슈머/커넥터를 예고 없이 깨뜨릴 수 있다.
 
 ## 심화 Q&A
+
+### Q. PostgreSQL CDC에서 변경 이벤트가 드문데 WAL이 크게 늘어나는 이유는?
+A. PostgreSQL 18에서 WAL은 클러스터 전체가 공유하고 논리 슬롯은 특정 DB에 연결된다. 같은 인스턴스의 다른 DB에 쓰기가 집중되고 캡처 대상 DB는 조용하면 슬롯의 확인 지점이 오래 머무를 수 있다. Debezium 3.3은 `heartbeat.interval.ms`와 `heartbeat.action.query`로 캡처 대상 DB의 heartbeat 테이블을 주기적으로 갱신할 수 있다. `pgoutput`에서 제한된 publication을 쓰면 해당 테이블을 publication에 포함한다.
+
+`pg_replication_slots.confirmed_flush_lsn`은 소비 확인 지점이고, `restart_lsn`은 아직 보존해야 할 가장 오래된 WAL 위치다. 두 위치의 추세와 `pg_wal` 디스크 여유를 함께 본다. `max_slot_wal_keep_size`는 체크포인트에서 슬롯으로 보존할 WAL을 제한하며 기본 `-1`이면 슬롯에 의한 보존량에 한도가 없다. 값을 제한하면 다운타임 동안 필요한 WAL이 사라져 기존 위치에서 재개할 수 없을 수 있다. `wal_status`, `invalidation_reason`, `safe_wal_size`를 함께 관측하고 `safe_wal_size=NULL`을 여유가 있다는 뜻으로 해석하지 않는다. 슬롯 무효화 후 재스냅샷은 현재 행을 복사하므로 이미 삭제된 이벤트 이력의 복구 범위는 별도로 판단한다([[트랜잭셔널 아웃박스]]).
 
 ### Q. CDC 기반 소스 커넥터가 DB 폴링 방식보다 유리한 이유는 구체적으로 무엇인가?
 A. 폴링 방식(예: `SELECT ... WHERE updated_at > ?`)은 폴링 주기 사이의 변경을 놓치거나, 물리 삭제(hard delete)를 감지하지 못하고, 폴링 쿼리 자체가 소스 DB에 부하를 준다. CDC는 트랜잭션 로그를 순차적으로 읽으므로 캡처 대상으로 설정된 테이블의 삭제 등 변경을 로그 순서에 따라 읽는다. 초기 스냅샷·스키마 조회·로그 보존은 DB 부하를 발생시키며, 출력 토픽 전체의 전역 처리 순서까지 보장하지 않는다. 다만 CDC 커넥터가 로그를 읽는 지점(binlog 위치 등)을 잃어버리면 재동기화 비용이 크다는 트레이드오프가 있다.
@@ -87,12 +96,14 @@ A. Converter가 스키마 레지스트리를 사용하는 경우, 호환성 모�
 
 ## 참고 자료
 
-- [Apache Kafka Connect User Guide](https://kafka.apache.org/43/kafka-connect/user-guide/) — Kafka 4.3, 워커·내부 토픽·오류 처리·소스 EOS.
+- [Apache Kafka Connect User Guide](https://kafka.apache.org/43/kafka-connect/user-guide/) — Kafka 4.3의 워커·내부 토픽·오류 처리·소스 EOS, REST API 절의 상태·재시작·오프셋 관리.
 - [Connect Worker Configs](https://kafka.apache.org/43/generated/connect_config.html) — Kafka 4.3, exactly.once.source.support 기본값과 전환.
+- [Kafka 4.4 Connect Configs](https://kafka.apache.org/44/configuration/kafka-connect-configs/) — 내부·소스 출력 토픽 자동 생성 설정과 워커·커넥터별 오프셋 토픽 범위.
+- [Kafka 4.4 Upgrade Guide](https://kafka.apache.org/44/getting-started/upgrade/) — 내부 토픽 자동 생성 비활성화와 사전 생성 요구.
 - [Debezium MySQL Connector](https://debezium.io/documentation/reference/stable/connectors/mysql.html) — stable 문서: 스냅샷·binlog·단일 태스크 범위.
 - [Schema Evolution and Compatibility](https://docs.confluent.io/platform/current/schema-registry/fundamentals/schema-evolution.html) — Confluent Schema Registry, Avro 호환성 방향과 형식별 차이.
-- [Kafka 4.3 Connect REST API](https://kafka.apache.org/43/kafka-connect/user-guide/#rest-interface) — 상태·includeTasks·stop·offsets API.
-- [Debezium 3.3 PostgreSQL — Toasted values](https://debezium.io/documentation/reference/3.3/connectors/postgresql.html#postgresql-toasted-values) — DEFAULT/FULL의 TOAST 처리, `unavailable.value.placeholder`, 원본 DB 별도 조회로 빠진 값을 안전하게 복원할 수 없는 이유.
+- [Debezium 3.3 PostgreSQL Connector](https://debezium.io/documentation/reference/3.3/connectors/postgresql.html) — TOAST와 placeholder, 초기 스냅샷 재시작, WAL 진행과 저빈도 DB의 heartbeat·publication.
 - [Debezium 3.3 MySQL snapshots](https://debezium.io/documentation/reference/3.3/connectors/mysql.html#mysql-snapshots) — 초기 스냅샷 완료 전 중단·재시작과 로그 재개 조건.
-- [Debezium 3.3 PostgreSQL snapshots](https://debezium.io/documentation/reference/3.3/connectors/postgresql.html#postgresql-snapshots) — 초기 스냅샷 완료의 offset 기록, 장애·리밸런스 시 새 스냅샷.
+- [PostgreSQL 18 Replication Slots](https://www.postgresql.org/docs/18/view-pg-replication-slots.html) — confirmed_flush_lsn·restart_lsn, wal_status·safe_wal_size와 무효화 사유.
+- [PostgreSQL 18 Replication Settings](https://www.postgresql.org/docs/18/runtime-config-replication.html#GUC-MAX-SLOT-WAL-KEEP-SIZE) — 체크포인트 기준 슬롯 WAL 보존 한도와 기본값.
 - [InitialSnapshotter — v3.3.2.Final](https://github.com/debezium/debezium/blob/v3.3.2.Final/debezium-core/src/main/java/io/debezium/snapshot/mode/InitialSnapshotter.java) — offset이 있어도 snapshotInProgress이면 데이터 스냅샷을 수행하는 판단.

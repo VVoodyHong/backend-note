@@ -2,7 +2,7 @@
 category: "데이터베이스/고급 쿼리와 모델링"
 tags: ["database", "cte", "recursive-query", "sql", "mysql", "postgresql"]
 aliases: ["CTE", "Common Table Expression"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # CTE 공통 테이블 표현식
@@ -60,6 +60,8 @@ flowchart TB
 ```
 
 엔진은 앵커 멤버를 한 번 실행해 초기 행 집합을 만들고, 그 결과만을 입력으로 재귀 멤버를 반복 실행한다. 매 반복마다 "직전 반복에서 새로 생긴 행"만 다음 입력이 되며, 더 이상 새 행이 생기지 않으면 종료한다. `UNION ALL`을 쓰면 중복 제거 없이 이어붙이고, `UNION`은 이전 누적 결과와 새 행의 전체 컬럼 중복을 제거한다. `depth`·경로처럼 매번 달라지는 컬럼이 있으면 같은 노드를 재방문해도 행이 달라지므로 순환 방지를 대신하지 못한다.
+
+PostgreSQL 19에서 `SEARCH DEPTH FIRST BY id SET visit_order` 또는 `SEARCH BREADTH FIRST BY id SET visit_order`를 지정하면 결과를 정렬할 열을 얻는다. 바깥 쿼리에 `ORDER BY visit_order`를 적용한다. 이 절은 출력 순서를 표현하며 실제 재귀 평가 순서에 의존하는 처리나 순환 감지를 대신하지 않는다.
 
 ### 순환 방지
 
@@ -153,11 +155,9 @@ PostgreSQL은 버전에 따라 다르다. `MATERIALIZED`로 강제하거나 옵�
 
 ## 참고 자료
 
-- [PostgreSQL 18 WITH Queries](https://www.postgresql.org/docs/18/queries-with.html) — 반복 평가·중복 제거·배열·CYCLE·물질화.
-- [MySQL 8.4 WITH](https://dev.mysql.com/doc/refman/8.4/en/with.html) — 재귀 문법·타입·깊이 기본값·LIMIT.
+- [PostgreSQL 18 WITH Queries](https://www.postgresql.org/docs/18/queries-with.html) — §7.8.2 재귀 평가·중복 제거·배열과 CYCLE, §7.8.3 물질화·부모 요구량에 따른 조기 종료와 정렬·조인의 전체 소비, §7.8.4 미참조 변경 CTE 실행과 같은 행의 중복 변경 제약.
+- [PostgreSQL 19 Recursive Query Search Order](https://www.postgresql.org/docs/19/queries-with.html#QUERIES-WITH-SEARCH) — SEARCH가 만드는 정렬용 열과 평가 순서의 구분.
+- [MySQL 8.4 WITH: Recursive Common Table Expressions](https://dev.mysql.com/doc/refman/8.4/en/with.html#common-table-expressions-recursive) — 재귀 문법·깊이 기본값·LIMIT, 앵커 기준 결과 타입과 재귀 문자열 확장 조건.
 - [MySQL 8.4 CTE Optimization](https://dev.mysql.com/doc/refman/8.4/en/derived-table-optimization.html) — 1회 물질화 및 MERGE/NO_MERGE.
-- [PostgreSQL 18 Data-Modifying Statements in WITH](https://www.postgresql.org/docs/18/queries-with.html#QUERIES-WITH-MODIFYING) — 미참조 변경 CTE 실행과 같은 행 중복 변경 제약.
-- [MySQL 8.4 Recursive CTEs](https://dev.mysql.com/doc/refman/8.4/en/with.html#common-table-expressions-recursive) — 앵커 기준 결과 타입과 재귀 문자열 확장 조건.
 - [PostgreSQL 11 WITH §7.8.1](https://www.postgresql.org/docs/11/queries-with.html) — PostgreSQL 11: 부모 쿼리와의 최적화 장벽·SELECT CTE 조기 종료.
 - [PostgreSQL 12 WITH](https://www.postgresql.org/docs/12/queries-with.html) — PostgreSQL 12: 비재귀·부작용 없는 SELECT CTE의 병합과 MATERIALIZED/NOT MATERIALIZED.
-- [PostgreSQL 18 물질화](https://www.postgresql.org/docs/18/queries-with.html#QUERIES-WITH-CTE-MATERIALIZATION) — PostgreSQL 18: 물질화·부모 요구량에 따른 조기 종료, 정렬·조인의 전체 소비 경계.

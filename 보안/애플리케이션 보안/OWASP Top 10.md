@@ -1,7 +1,7 @@
 ---
 category: "보안/애플리케이션 보안"
 tags: ["security", "owasp", "애플리케이션보안", "취약점"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # OWASP Top 10
@@ -52,7 +52,7 @@ flowchart TD
 Top 10은 인지 제고와 위험 대화의 출발점이며 모든 보안 요구사항이나 법규 준수의 충분조건이 아니다. 실제 검증은 위협 모델과 OWASP ASVS 등의 상세 요구사항으로 확장한다. 이 판의 8개 범주는 진단 데이터, 2개는 커뮤니티 설문을 활용한다.
 
 ## 실무 관점
-- OWASP Top 10은 규제 준수(PCI-DSS, ISMS-P 등)의 최소 체크리스트로도 쓰이지만, 실제 취약점 진단 시에는 이 10개 범주로 뭉뚱그려 보고하지 않고 CWE 단위로 세분화해서 관리해야 재발 방지가 된다.
+- OWASP Top 10:2025는 주요 위험을 공유하고 점검 우선순위를 정할 때 사용한다. 구현과 시험의 합격 기준이 필요하면 OWASP ASVS 5.0.0의 적용 요구사항을 선택한다. 발견한 결함은 CWE와 영향받는 기능까지 기록하면 원인과 재발 방지 범위를 추적하기 쉽다.
 - 정적 분석 도구(SAST)나 SCA(Software Composition Analysis) 도구를 CI 파이프라인에 넣을 때 이 목록을 기준으로 룰셋을 구성하는 경우가 많다. 특히 A03(공급망)은 `mvn dependency-check:check`(OWASP Dependency-Check Maven 플러그인), Snyk, Dependabot류 도구와 직결된다.
 - 흔한 실수: "OWASP Top 10만 막으면 안전하다"는 오해. Top 10은 발생 빈도·영향도가 큰 범주의 요약일 뿐이며, 비즈니스 로직 결함(가격 조작, 쿠폰 중복 사용 등)은 이 목록에 명시적으로 잡히지 않는 경우가 많다.
 - 2021 → 2025 Injection 순위 이동만으로 실제 공격 위험 감소나 ORM 보급의 인과 효과를 결론 내리지 않는다.
@@ -87,10 +87,11 @@ A. 클라우드의 접근 정책, 서비스 기본값, 컨테이너·웹 서버 
 
 ## 참고 자료
 
-- [OWASP Top 10](https://owasp.org/Top10/2025/) — 10개 범주 목록.
-- [OWASP Top 10 Introduction](https://owasp.org/Top10/2025/0x00_2025-Introduction/) — 진단 데이터·CWE·CVSS·설문 방법론.
-- [OWASP Top 10 A03](https://owasp.org/Top10/2025/A03_2025-Software_Supply_Chain_Failures/) — 설문1위·평균 발생률 5.19%.
-- [OWASP Top 10 A05](https://owasp.org/Top10/2025/A05_2025-Injection/) — Injection 상대 순위와 진단 결과.
-- [OWASP Top 10 A02](https://owasp.org/Top10/2025/A02_2025-Security_Misconfiguration/) — Security Misconfiguration 범위.
+- [OWASP Top 10](https://top10.owasp.org/2025/) — 10개 범주 목록.
+- [OWASP Top 10:2025 보안 프로그램 가이드](https://top10.owasp.org/2025/0x03_2025-Establishing_a_Modern_Application_Security_Program/) — 위험 인식 자료와 기술 검증 요구사항의 용도.
+- [OWASP ASVS](https://asvs.owasp.org/) — ASVS 5.0.0 웹 애플리케이션 보안 요구사항과 검증 기준.
+- [OWASP Top 10 A03](https://top10.owasp.org/2025/A03_2025-Software_Supply_Chain_Failures/) — 설문1위·평균 발생률 5.19%.
+- [OWASP Top 10 A05](https://top10.owasp.org/2025/A05_2025-Injection/) — Injection 상대 순위와 진단 결과.
+- [OWASP Top 10 A02](https://top10.owasp.org/2025/A02_2025-Security_Misconfiguration/) — Security Misconfiguration 범위.
 - [OWASP Top 10 Introduction](https://top10.owasp.org/2025/0x00_2025-Introduction/) — 진단 데이터·CWE 유병률·CVE 점수·설문 방법론.
 - [OWASP Top 10 A10](https://top10.owasp.org/2025/A10_2025-Mishandling_of_Exceptional_Conditions/) — A10 신설 배경·fail-open·인가/SQL Injection과 예외 처리의 관계.

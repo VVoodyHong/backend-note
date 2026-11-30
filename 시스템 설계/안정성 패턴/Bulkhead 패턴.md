@@ -1,7 +1,7 @@
 ---
 category: "시스템 설계/안정성 패턴"
 tags: ["system-design", "resilience", "bulkhead", "fault-isolation", "resilience4j"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Bulkhead 패턴
@@ -79,7 +79,11 @@ public CompletableFuture<ShippingStatus> lookup(String orderId) {
 
 Resilience4j 2.3.0의 직접 함수 데코레이터에서 `decorateSupplier`는 supplier가 반환하면 permit을 돌려준다. supplier가 미완료 CompletableFuture를 반환한다면, 내부 I/O가 계속 실행 중이어도 permit은 이미 반환된다. 비동기 작업의 완료까지 동시성을 제한하려면 `decorateCompletionStage`처럼 완료 신호를 관찰하는 경로를 사용한다. 이름이 같은 Bulkhead를 붙였다는 사실보다 어떤 반환 타입을 어떤 데코레이터로 감쌌는지가 중요하다.
 
-검증할 때는 한도 1에서 첫 future를 미완료로 유지하고 다음 호출이 실제로 거부되는지 확인한다. 또한 관찰 중인 future의 완료가 실제 하위 작업 종료를 뜻하는지도 점검한다. 시간 제한으로 바깥 future만 완료되고 실제 I/O가 남는 구성은 논리적 permit 수와 하위 자원 점유를 다르게 만들 수 있으므로 취소·client timeout을 별도로 설계한다.
+검증할 때는 한도 1에서 첫 future를 미완료로 유지하고 다음 호출이 실제로 거부되는지 확인한다. 또한 관찰 중인 future의 완료가 실제 하위 작업 종료를 뜻하는지도 점검한다. Resilience4j 2.4.0의 `CompletionStage` 데코레이터에서 `TimeLimiter(Bulkhead(작업))`는 시간 초과로 호출자의 future를 완료해도 원본 작업이 완료될 때까지 permit을 유지한다. `Bulkhead(TimeLimiter(작업))`는 시간 제한을 포함한 stage를 관찰하므로 시간 초과 때 permit을 반환할 수 있다. 실제 I/O가 남는지 확인해 클라이언트 타임아웃과 취소를 함께 설계한다.
+
+### 리액티브 체인에서 허가를 기다리는 스레드
+
+Resilience4j 2.3.0의 `BulkheadOperator`는 `Mono`나 `Flux`를 구독할 때 세마포어 허가를 얻는다. `maxWaitDuration`이 양수이면 이 단계에서 구독을 실행한 스레드가 대기할 수 있다. 이벤트 루프가 구독하는 경로에서는 0으로 설정해 즉시 거부할 수 있다. 큐잉이 필요하면 대기할 위치와 시간 상한을 따로 설계한다.
 
 ## 심화 Q&A
 
@@ -117,6 +121,8 @@ Resilience4j 2.3.0의 직접 함수 데코레이터에서 `decorateSupplier`는 
 - [Resilience4j Micrometer](https://resilience4j.readme.io/docs/micrometer) — bulkhead metric 이름과 계측.
 - [Azure Bulkhead Pattern](https://learn.microsoft.com/en-us/azure/architecture/patterns/bulkhead) — 격리 경계와 자원 효율 trade-off.
 - [Kubernetes Resource Quotas](https://kubernetes.io/docs/concepts/policy/resource-quotas/) — namespace 할당량과 적용 한계.
-- [John D. C. Little — A Proof for the Queuing Formula](https://pubsonline.informs.org/doi/abs/10.1287/opre.9.3.383?journalCode=opre) — 논문 초록의 평균 관계 L=λW와 정상 상태 전제.
-- [Little 원논문의 MIT 공개 사본](https://fisherp.scripts.mit.edu/wordpress/wp-content/uploads/2015/11/ContentServer.pdf) — 원논문 pp. 383·387의 평균 관계·정상성·시스템 경계 일치.
+- [John D. C. Little — A Proof for the Queuing Formula](https://fisherp.scripts.mit.edu/wordpress/wp-content/uploads/2015/11/ContentServer.pdf) — pp. 383·387의 평균 관계 `L = λW`, 정상성, 시스템 경계.
+- [Resilience4j v2.3.0 Reactor MonoBulkhead](https://github.com/resilience4j/resilience4j/blob/v2.3.0/resilience4j-reactor/src/main/java/io/github/resilience4j/reactor/bulkhead/operator/MonoBulkhead.java) — 구독 시 허가 획득.
+- [Resilience4j v2.3.0 SemaphoreBulkhead](https://github.com/resilience4j/resilience4j/blob/v2.3.0/resilience4j-bulkhead/src/main/java/io/github/resilience4j/bulkhead/internal/SemaphoreBulkhead.java) — `maxWaitDuration`을 적용하는 동기 세마포어 대기.
+- [Resilience4j v2.4.0 `TimeLimiterImpl`](https://github.com/resilience4j/resilience4j/blob/v2.4.0/resilience4j-timelimiter/src/main/java/io/github/resilience4j/timelimiter/internal/TimeLimiterImpl.java) — `CompletionStage` 시간 초과의 예외 완료 방식.
 - [Resilience4j v2.3.0 Bulkhead 고정 소스](https://raw.githubusercontent.com/resilience4j/resilience4j/v2.3.0/resilience4j-bulkhead/src/main/java/io/github/resilience4j/bulkhead/Bulkhead.java) — Resilience4j 2.3.0의 Supplier finally와 CompletionStage whenComplete에서 permit 반환; 실제 I/O 종료와 구분.

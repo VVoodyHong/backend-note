@@ -1,7 +1,7 @@
 ---
 category: "메시지 큐/Kafka"
 tags: ["messaging", "kafka", "아키텍처", "broker", "kraft"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # Kafka 아키텍처
@@ -54,6 +54,7 @@ RF=3, min ISR=2, acks=all이고 세 복제본이 모두 동기화된 상태라�
 - 파티션 수는 늘리기는 쉽지만 같은 토픽에서 줄일 수 없다(새 토픽으로 이전 필요). 초기 설계 시 예상 처리량과 컨슈머 병렬도를 고려해 파티션 수를 정한다.
 - 복제 계수(replication factor)는 장애 도메인과 비용을 고려해 운영에서 3을 흔히 선택하며, `min.insync.replicas`와 프로듀서 `acks` 설정을 조합해 내구성 수준을 결정한다.
 - Kafka 4.3에서 ELR을 활성화하면 최소 ISR 조건이 하이 워터마크(High Watermark, HW) 진행에도 적용된다. ISR 수가 `min.insync.replicas`보다 작으면 새 기록의 HW가 전진하지 않는다. 이때 `acks=1`로 응답을 받더라도 해당 기록이 컨슈머에게 보이는 커밋 경계까지 도달했다고 판단하면 안 된다. 기존 클러스터는 업그레이드 버전뿐 아니라 ELR feature 활성화 상태도 확인한다.
+- Kafka 4.4의 ELR 활성 구성에서는 `min.insync.replicas`를 개별 브로커에 동적으로 지정하는 방식이 지원되지 않는다. 클러스터 수준 또는 토픽 설정을 확인한다. 클러스터 수준 값을 같은 값으로 다시 적용해도 기존 ELR 상태가 비워지므로 운영 중 설정 재적용도 변경 작업으로 다룬다.
 - 브로커 디스크 장애나 네트워크 파티션 시 ISR이 축소되면서 가용성과 내구성 트레이드오프가 발생한다. 모니터링에서 `UnderReplicatedPartitions`, `OfflinePartitionsCount` 지표를 반드시 추적한다.
 - 컨트롤러 쿼럼(KRaft controller) 노드 수는 과반수 합의를 사용하므로 보통 3 또는 5개로 구성한다. 짝수도 동작하지만 직전 홀수보다 한 노드가 늘어도 추가 장애 허용 수는 같아 비효율적이다.
 
@@ -82,7 +83,7 @@ A. 아니다. 팔로워 복제본이 리더로부터 데이터를 가져오는 �
 
 - [Kafka Design](https://kafka.apache.org/43/design/design/) — Kafka 4.3, 로그·복제·ACK·follower fetching.
 - [KRaft Operations](https://kafka.apache.org/43/operations/kraft/) — Kafka 4.3: controller 역할 분리·과반수·쿼럼·마이그레이션, 데이터 복제와의 구분.
-- [Eligible Leader Replicas](https://kafka.apache.org/43/operations/eligible-leader-replicas/) — 4.0 도입·4.1 신규 기본 활성화, ISR 밖 안전한 리더 후보.
+- [Eligible Leader Replicas](https://kafka.apache.org/44/operations/eligible-leader-replicas/) — 4.0 도입·4.1 신규 기본 활성화, ISR 밖 리더 후보, 4.4 문서의 HW와 최소 ISR 설정 범위.
 - [Producer Configs](https://kafka.apache.org/43/configuration/producer-configs/) — Kafka 4.3, 파티셔너와 ACK 내구성 경계.
 - [Kafka 4.3 Basic Operations](https://kafka.apache.org/43/operations/basic-kafka-operations/) — 랙별 복제본 배치, graceful shutdown, 재시작 후 리더 분포.
 - [Kafka 4.3 Topic Configs](https://kafka.apache.org/43/configuration/topic-configs/) — min.insync.replicas와 acks=all의 쓰기 실패 경계.

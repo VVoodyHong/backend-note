@@ -1,7 +1,7 @@
 ---
 category: "시스템 설계/API 설계 원칙"
 tags: ["system-design", "api-design", "versioning", "rest", "spring"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # API 버저닝 전략
@@ -44,9 +44,9 @@ public OrderV1Response getOrderV1(@PathVariable Long id) { ... }
 public OrderV2Response getOrderV2(@PathVariable Long id) { ... }
 ```
 
-Spring Framework 7.0.9 공식 문서에서는 `WebMvcConfigurer.configureApiVersioning`과 `ApiVersionConfigurer`를 통해 헤더·쿼리·경로·미디어 타입 파라미터를 버전 해석기로 설정하고, `@GetMapping(version = "2")`로 매핑할 수 있다. 위 produces 방식과 이 내장 버전 기능은 구분한다.
+Spring Framework 7.1.0의 `WebMvcConfigurer.configureApiVersioning`과 `ApiVersionConfigurer`로 헤더·쿼리·경로·미디어 타입 파라미터에서 버전을 해석할 수 있다. `@GetMapping(version = "2")`는 고정 버전 매핑이고, `version = "2+"`는 기준 버전(baseline version) 2와 그 이상의 지원 버전에 매핑한다. 예를 들어 2.1을 처리하려면 해당 버전이 매핑에서 감지되거나 설정에 지원 버전으로 등록되어야 한다. 지원하지 않는 버전은 400으로 거부된다. 위 `produces` 예제는 응답 미디어 타입을 고르는 별도의 매핑 조건이다.
 
-헤더 기반 버전에 따라 표현이 달라지는 캐시 가능 응답은 `Vary: API-Version`(사용한 헤더명) 또는 `Vary: Accept`와 실제 CDN 캐시 키 설정을 맞춰야 한다. URI의 쿼리는 기본 HTTP 캐시 키에 포함되지만 CDN에서 쿼리를 제외하도록 설정하면 버전이 섞일 수 있다.
+헤더 기반 버전에 따라 표현이 달라지는 캐시 가능 응답은 `Vary: API-Version`(사용한 헤더명) 또는 `Vary: Accept`와 실제 CDN 캐시 키 설정을 맞춰야 한다. 쿼리는 요청 URI의 일부다. CloudFront처럼 헤더·쿼리를 캐시 정책에서 선택하는 CDN을 사용하면 버전 값이 오리진에 전달되더라도 캐시 키에도 포함되는지 확인한다.
 
 ### 하위 호환을 유지하는 변경 vs 깨는 변경
 
@@ -119,7 +119,7 @@ API 버전과 DB 스키마 버전이 1:1로 묶여 있으면, DB 마이그레이
 - [RFC 9745](https://www.rfc-editor.org/rfc/rfc9745.html) — Deprecation의 Structured Field Date 문법 및 Link 관계; Deprecation Structured Field Date와 Sunset의 날짜 형식·의미 차이.
 - [RFC 8594](https://www.rfc-editor.org/rfc/rfc8594.html) — Sunset의 HTTP-date와 폐기 시점 의미.
 - [RFC 9111](https://www.rfc-editor.org/rfc/rfc9111.html) — 기본 캐시 키와 Vary 선택.
-- [Spring MVC API Version](https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-config/api-version.html) — Framework 7.0.9 해석기·지원 버전·Deprecation handler.
-- [Spring MVC Request Mapping](https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-requestmapping.html) — Framework 7.0.9 produces와 version 매핑.
-- [Google AIP-180 Backwards compatibility](https://google.aip.dev/180) — 소스·전송·의미 호환성, 응답 enum 확장, 선택 필드의 기본 동작·페이지네이션; Google API 설계 지침.
-- [Google AIP-180 Guidance](https://google.aip.dev/180#guidance) — 기존 클라이언트·역직렬화 기대 유지와 소비자 업데이트 통제에 따른 호환성 판단.
+- [Spring MVC API Version](https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-config/api-version.html) — Spring Framework 7.1.0 해석기·지원 버전 자동 감지·미지원 버전의 400 응답·폐기 처리기.
+- [Spring MVC Request Mapping](https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-requestmapping.html) — Spring Framework 7.1.0 `produces` 조건과 고정·기준 버전 매핑.
+- [CloudFront 캐시 정책](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/controlling-the-cache-key.html) — 헤더·쿼리를 캐시 키에 포함하는 AWS CloudFront 설정.
+- [Google AIP-180 Backwards compatibility](https://google.aip.dev/180) — 기존 클라이언트의 소스·전송·동작 호환성과 응답 enum·선택 필드·페이지네이션 변경의 영향.

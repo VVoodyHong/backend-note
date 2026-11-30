@@ -1,7 +1,7 @@
 ---
 category: "데이터베이스/고급 쿼리와 모델링"
 tags: ["database", "json", "jsonb", "mysql", "postgresql", "schema-design"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # JSON 컬럼 활용
@@ -71,12 +71,14 @@ SELECT * FROM events WHERE payload @> '{"type": "click"}';
 -- GIN 인덱스: 기본(jsonb_ops) - 키 존재(?)/포함(@>)/jsonpath(@?, @@) 모두 지원, 인덱스 크기 큼
 CREATE INDEX idx_payload_gin ON events USING GIN (payload);
 
--- jsonb_path_ops - @>, @?, @@ 만 지원하지만 인덱스가 더 작고 빠름
+-- jsonb_path_ops - @>, @?, @@ 지원. 일반적으로 인덱스가 더 작음
 CREATE INDEX idx_payload_gin_pathops ON events USING GIN (payload jsonb_path_ops);
 
 -- 특정 키만 자주 조회한다면 표현식 B-tree 인덱스가 더 효율적
 CREATE INDEX idx_payload_type ON events ((payload->>'type'));
 ```
+
+PostgreSQL 19에서 `payload ? 'tags'`는 전체 문서의 기본 GIN 인덱스를 사용할 수 있다. `payload -> 'tags' ? 'rare'`의 `?`는 추출한 값에 적용되므로, 이 형태의 검색에는 `USING GIN ((payload -> 'tags'))` 표현식 인덱스를 사용한다.
 
 PostgreSQL 17부터는 SQL 표준 SQL/JSON 함수(`JSON_TABLE`, `JSON_VALUE`, `JSON_QUERY`, `JSON_EXISTS`)가 추가돼, JSON 배열을 관계형 행 집합으로 펼치는 작업(`JSON_TABLE`)을 표준 문법으로 처리할 수 있다.
 
@@ -109,6 +111,10 @@ PostgreSQL 18의 `jsonb_set(..., create_if_missing=true)`는 마지막 경로 �
 
 또한 `jsonb_set`에 SQL NULL을 새 값으로 전달하면 전체 함수 결과가 SQL NULL이다. JSON 필드에 null을 넣으려면 `'null'::jsonb`처럼 JSON null을 전달해야 한다. 바인딩 값이 없을 때의 의미를 오류·필드 삭제·JSON null·원문 유지 중 무엇으로 할지 정하고, 필요하면 `jsonb_set_lax`의 `null_value_treatment`를 명시한다. lax의 기본값은 `use_json_null`이므로 이름만 보고 요청 필드 누락을 자동으로 무시한다고 생각하면 안 된다.
 
+PostgreSQL 19에서 `SET payload['settings']['theme'] = '"dark"'::jsonb`처럼 첨자(subscript)로 대입하면 빠진 중간 객체를 만들 수 있다. 컬럼이 SQL NULL인 경우에도 첫 첨자에 맞춰 빈 객체 또는 배열에서 시작한다. 이미 존재하는 중간 값이 JSON null이나 문자열처럼 탐색할 수 없는 타입이면 오류가 발생한다. 누락 경로를 자동으로 만들려는 쓰기에만 이 동작을 적용하고, 잘못된 타입을 고치는 데이터 이관과 구분한다.
+
+첨자 대입에서 우변의 SQL NULL은 대상 위치에 JSON null로 저장된다. 배열 길이 밖에 대입하면 필요한 빈자리를 JSON null로 채운다. 예를 들어 SQL NULL인 컬럼에 `SET payload[2] = '2'::jsonb`를 적용하면 `[null, null, 2]`가 저장된다.
+
 ## 실무 관점
 
 - **언제 쓰는가**: 속성이 상품 카테고리마다 달라지는 EAV(Entity-Attribute-Value)성 데이터, 외부 API 응답 원문 보관, 이벤트/로그의 가변 메타데이터, 사용자 커스텀 설정(preference) 저장에 적합하다. 반대로 자주 조인·집계·정합성 제약이 필요한 핵심 비즈니스 데이터는 정규화된 컬럼으로 두는 것이 원칙이다.
@@ -124,7 +130,7 @@ PostgreSQL 18의 `jsonb_set(..., create_if_missing=true)`는 마지막 경로 �
 그 속성이 "구조화된 쿼리 대상(자주 필터링·조인·집계·제약 조건이 필요)"인지가 핵심 기준이다. 자주 검색·정렬·집계되고 다른 테이블과 관계를 맺어야 한다면 정규화된 컬럼/테이블이 낫다. 반면 속성 집합이 레코드마다 크게 다르고, 조회 빈도가 낮거나 "가져와서 그대로 보여주는" 용도라면 JSON이 스키마 마이그레이션 비용을 줄여준다. 실무에서는 "핵심 필드는 정규화 컬럼 + 부가 속성은 JSON"인 하이브리드 모델을 가장 많이 쓴다.
 
 ### Q. PostgreSQL에서 `jsonb_ops`와 `jsonb_path_ops` GIN 인덱스 중 무엇을 선택해야 하는가?
-쿼리 패턴에 달렸다. 키 존재 여부(`?`, `?|`, `?&`) 연산자를 써야 한다면 `jsonb_ops`가 필수다(`jsonb_path_ops`는 이 연산자를 지원하지 않는다). 반면 포함 관계(`@>`)나 jsonpath 매치(`@?`, `@@`) 위주라면 `jsonb_path_ops`가 인덱스 크기가 더 작고(키와 값 각각에 항목을 만드는 `jsonb_ops`와 달리, 값과 상위 키를 해시해 하나의 항목만 만들기 때문) 검색 특이성도 높아 더 빠르다. 다만 `jsonb_path_ops`는 값이 없는 빈 객체/배열 구조는 인덱싱하지 않아 해당 패턴 검색 시 전체 인덱스 스캔이 필요할 수 있다는 점도 고려해야 한다. 두 연산자 그룹을 모두 자주 쓴다면 두 인덱스를 함께 만들 수도 있지만 쓰기·저장 비용이 늘어나므로 신중히 판단해야 한다.
+쿼리 패턴에 달렸다. 키 존재 여부(`?`, `?|`, `?&`)를 GIN 인덱스로 검색하려면 기본 `jsonb_ops`를 사용한다. 포함 관계(`@>`)나 jsonpath 매치(`@?`, `@@`) 위주라면 `jsonb_path_ops`를 검토한다. 값과 그 경로의 키를 함께 해시하므로 인덱스가 대체로 작고, 일치하는 후보를 더 좁힐 수 있다. 값이 없는 빈 객체나 배열만 찾는 검색에서는 전체 인덱스 스캔이 필요할 수 있다. 두 인덱스를 함께 유지하면 쓰기·저장 비용이 늘어난다.
 
 ### Q. JSON 컬럼에 외래키(foreign key) 제약을 걸 수 있는가?
 표준적으로는 불가능하다. JSON 내부의 필드는 DB 카탈로그가 별도 컬럼으로 인식하지 않으므로 참조 무결성을 DB가 보장해주지 않는다. JSON 안에 다른 테이블의 ID를 저장하는 패턴을 쓴다면, JSON에서 추출한 값을 별도 저장 컬럼으로 만들고 DB가 지원하는 조건에서 FK를 적용하거나, 애플리케이션·트리거로 검증해야 한다. 트리거가 곧 약한 보장이라는 뜻은 아니지만 동시 삭제·갱신까지 올바르게 잠그는 구현 책임이 생긴다. 참조 무결성이 중요한 관계라면 애초에 JSON이 아니라 정규화된 컬럼/조인 테이블로 모델링하는 것이 맞다.
@@ -151,7 +157,8 @@ PostgreSQL 18의 `jsonb_set(..., create_if_missing=true)`는 마지막 경로 �
 - [PostgreSQL 18 Transaction Isolation](https://www.postgresql.org/docs/18/transaction-iso.html) — 동시 UPDATE의 대기·재평가·격리 수준별 재시도.
 - [MySQL 8.4 JSON Data Type](https://dev.mysql.com/doc/refman/8.4/en/json.html) — JSON 바이너리 저장·부분 갱신 조건.
 - [MySQL 8.4 CREATE INDEX](https://dev.mysql.com/doc/refman/8.4/en/create-index.html) — 생성/함수형/MVI 인덱스와 제약.
-- [PostgreSQL 18 JSON Types](https://www.postgresql.org/docs/18/datatype-json.html) — json/jsonb·GIN 연산자 클래스.
+- [PostgreSQL 19 JSON Types](https://www.postgresql.org/docs/19/datatype-json.html#JSON-INDEXING) — json/jsonb, 8.14.4절의 GIN 연산자 클래스·표현식 인덱스·빈 구조 검색, 8.14.5절의 첨자 대입과 중간 경로·탐색 불가 타입·배열 패딩.
+- [PostgreSQL 19.0 jsonbsubs.c](https://github.com/postgres/postgres/blob/REL_19_0/src/backend/utils/adt/jsonbsubs.c#L262-L312) — 첨자 대입에서 SQL NULL인 원본과 우변의 처리.
 - [PostgreSQL 17 Release Notes](https://www.postgresql.org/docs/17/release-17.html) — SQL/JSON 기능 도입.
 - [PostgreSQL 18 CREATE STATISTICS](https://www.postgresql.org/docs/18/sql-createstatistics.html) — 표현식 통계.
 - [PostgreSQL 18 Constraints](https://www.postgresql.org/docs/18/ddl-constraints.html) — CHECK의 NULL 통과와 NOT NULL의 별도 역할.

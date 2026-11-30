@@ -1,7 +1,7 @@
 ---
 category: "네트워크/네트워크 보안"
 tags: ["network", "pki", "인증서", "tls", "암호화"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # PKI와 인증서 체계
@@ -20,10 +20,10 @@ graph TD
     Client["클라이언트 신뢰 저장소<br/>(OS/JVM/브라우저 trust store)"] -.신뢰.-> Root
 ```
 
-- **Root CA**: 자체 서명(self-signed) 인증서를 가진 최상위 신뢰점. 유출 위험을 최소화하기 위해 평소 오프라인 상태로 보관하고, 발급 작업은 하위 Intermediate CA에 위임한다.
+- **Root CA** — 일반적으로 검증자의 신뢰 저장소에 자체 서명 인증서의 형태로 등록되는 최상위 신뢰점이다. RFC 5280의 신뢰 앵커(Trust Anchor)는 신뢰할 발급자 이름과 공개키 정보를 검증자가 사전에 제공하는 입력이다. CA 운영에서는 루트의 개인키를 오프라인에 보관하고 일상적인 발급을 하위 CA에 위임할 수 있다.
 - **Intermediate CA**: Root의 서명을 받아 실제 리프 인증서 발급 업무를 수행한다. Root가 손상되지 않아도 Intermediate만 폐기하고 재발급할 수 있어 피해 범위를 격리한다.
-- **Leaf 인증서**: 실제 서버/서비스가 사용하는 인증서. 검증자는 Leaf → Intermediate → Root 순으로 서명을 거슬러 올라가며, 최종적으로 자신의 신뢰 저장소(trust store)에 있는 Root와 일치하는지 확인한다.
-- 서버는 Leaf 인증서만 배포하면 안 되고, 검증자가 Intermediate를 별도로 갖고 있지 않을 수 있으므로 **Leaf + Intermediate 체인 전체**를 함께 전송해야 한다(TLS Certificate 메시지).
+- **Leaf 인증서** — 실제 서버나 서비스가 사용하는 인증서다. 검증자는 리프와 중간 CA 인증서로 경로를 구성해 로컬에서 신뢰하도록 등록한 앵커까지 검증한다.
+- 서버는 리프와 클라이언트가 경로를 구성하는 데 필요한 중간 인증서를 TLS `Certificate` 메시지로 제공한다. 상대가 이미 보유한다고 알려진 신뢰 앵커는 생략할 수 있다. 서버가 루트 인증서를 함께 보내는 것만으로 클라이언트의 신뢰 정책이 바뀌지는 않는다.
 
 ### 인증서 발급 절차 (예: ACME 프로토콜)
 
@@ -102,11 +102,11 @@ ECDSA는 동일 보안 강도에서 키와 서명 크기가 작아 핸드셰이�
 
 ## 참고 자료
 
-- [RFC 5280: X.509 PKI](https://www.rfc-editor.org/rfc/rfc5280.html) — 경로 검증·확장·CRL.
+- [RFC 5280: X.509 PKI](https://www.rfc-editor.org/rfc/rfc5280.html#section-6.1.1) — 경로 검증·인증서 확장·CRL과 §6.1.1의 신뢰 앵커 입력.
 - [RFC 8555: ACME](https://www.rfc-editor.org/rfc/rfc8555.html) — newOrder·authorization·finalize CSR 순서.
 - [CA/Browser Forum TLS Baseline Requirements](https://cabforum.org/working-groups/server/baseline-requirements/requirements/) — §6.3.2 공개 신뢰 subscriber 인증서 유효기간.
 - [Let’s Encrypt Ending OCSP Support](https://letsencrypt.org/2024/12/05/ending-ocsp/) — OCSP 종료와 CRL 사용.
-- [RFC 8446: TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446.html) — signature_algorithms·인증서 체인.
+- [RFC 8446 §4.2.3·§4.4.2](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.4.2) — TLS 1.3의 서명 알고리즘, 인증서 체인 순서와 신뢰 앵커 생략 조건.
 - [RFC 9525 §1.3·§6](https://www.rfc-editor.org/rfc/rfc9525.html) — TLS 서버 이름 검증: SAN·CN 배제·와일드카드·IP 식별자; 클라이언트 업무 신원 매핑과 구분.
 - [Java SE 25 JSSE Guide](https://docs.oracle.com/en/java/javase/25/security/java-secure-socket-extension-jsse-reference-guide.html) — Java SE 25 raw TLS의 신원 검증 책임.
 - [SSLParameters endpoint identification](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/javax/net/ssl/SSLParameters.html#setEndpointIdentificationAlgorithm(java.lang.String)) — Java SE 25 SSLParameters의 HTTPS endpoint identification 설정.

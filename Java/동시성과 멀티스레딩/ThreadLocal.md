@@ -2,7 +2,7 @@
 category: "Java/동시성과 멀티스레딩"
 tags: ["java", "threadlocal", "concurrency", "memory-leak"]
 aliases: ["스레드 로컬"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # ThreadLocal
@@ -32,15 +32,15 @@ public class RequestContext {
 
     public static void set(String id) { traceId.set(id); }
     public static String get() { return traceId.get(); }
-    public static void clear() { traceId.remove(); } // 반드시 필요
+    public static void clear() { traceId.remove(); } // 이 요청이 설정한 바인딩을 정리
 }
 ```
 
 - `set(value)`: 현재 스레드의 `ThreadLocalMap`에 `(this, value)`를 저장.
-- `get()`: 현재 스레드의 맵에서 값을 조회, 없으면 `initialValue()`(기본 null) 반환.
-- `remove()`: 현재 스레드의 맵에서 항목 제거.
+- `get()`: 현재 스레드에 값이 없으면 `initialValue()`(기본 `null`)로 초기화한 뒤 값을 반환한다.
+- `remove()`: 현재 스레드의 항목을 제거한다. 다음 `get()`은 다시 초기화한다. `set(null)`은 값으로 `null`을 저장하므로 다음 `get()`에서 초기화하지 않는다.
 
-`InheritableThreadLocal`은 부모 스레드의 값을 자식 스레드 생성 시점에 복사해 전파한다는 점에서 다르며, 스레드 풀 환경에서는 스레드가 재사용되므로 부모-자식 관계가 요청마다 형성되지 않아 기대한 대로 동작하지 않을 수 있다.
+`InheritableThreadLocal`은 자식 스레드를 만드는 시점의 부모 값으로 자식의 초기 바인딩을 정한다. 생성된 스레드를 나중에 `start()`하더라도 그 사이에 부모 바인딩을 바꾼 결과는 다시 상속하지 않는다.
 
 ## 실무 관점
 - **메모리 누수(memory leak)의 대표 원인**이다. `ThreadLocalMap`의 키는 약한 참조라 `ThreadLocal` 객체 자체는 GC될 수 있지만, 값(value)은 강한 참조로 남아있다. 스레드 풀처럼 스레드가 반영구적으로 재사용되는 환경에서 `remove()`를 호출하지 않으면, 키가 사라진 뒤에도(`null` 키) 값 객체가 다음 정리 기회나 스레드 종료까지 남을 수 있다. `try-finally`로 `remove()`를 강제하는 습관이 필수다.
@@ -58,7 +58,7 @@ public class RequestContext {
 - `SimpleDateFormat`처럼 스레드 안전하지 않은 클래스를 스레드마다 하나씩 캐싱해 재사용하는 용도로도 쓰였으나, 현재는 스레드 안전한 `DateTimeFormatter`(java.time) 사용이 권장되므로 이 용도의 필요성은 줄었다.
 
 ### 중첩 호출에서는 정리보다 이전 문맥 복원이 먼저다
-위 `set`/`finally remove` 예제는 그 경계가 값의 수명을 소유할 때 적절하다. 이미 값이 있는 스레드에서 중첩 호출이 같은 키를 바꾼 뒤 무조건 `remove()`하면 바깥 호출의 문맥도 사라진다. 작업 데코레이터가 `CallerRunsPolicy`로 호출 스레드에서 실행되는 경우에도 같은 문제가 생길 수 있다.
+재사용되는 풀 워커에서 `remove()` 없이 요청을 끝내면 다음 요청이 같은 값을 읽을 수 있다. 위 `set`/`finally remove` 예제는 그 경계가 값의 수명을 소유할 때 적절하며, 요청이 예외로 끝나도 제거가 실행된다. 이미 값이 있는 스레드에서 중첩 호출이 같은 키를 바꾼 뒤 무조건 `remove()`하면 바깥 호출의 문맥도 사라진다. 작업 데코레이터가 `CallerRunsPolicy`로 호출 스레드에서 실행되는 경우에도 같은 문제가 생길 수 있다.
 
 ```java
 // 기본 초기값 null, null은 문맥 없음이라는 애플리케이션 규칙
@@ -80,7 +80,9 @@ try {
 키(`ThreadLocal` 인스턴스)는 약한 참조이므로 외부에서 그 `ThreadLocal`을 더 이상 참조하지 않으면 GC 대상이 되어 다음 GC 때 회수될 수 있다. 하지만 그 키에 매핑된 **값(value)은 강한 참조**로 `ThreadLocalMap` 안에 남아있다. 키가 `null`이 되어도 즉시 청소되지 않으며, 이후 같은 스레드의 `get()`/`set()`/`remove()`가 실행하는 일부 탐색·정리 경로에서 stale entry가 제거될 수 있다. 다른 ThreadLocal 접근 중에도 정리될 수 있지만 매 접근마다 전체 청소를 보장하지 않으므로, 정리 기회를 만나지 못한 값은 스레드 종료까지 남을 수 있다. 키에 접근할 수 있을 때 값의 수명을 소유한 경계에서 명시적으로 `remove()`해야 한다. 스레드 풀에서 스레드가 반영구적으로 살아있으면 이런 잔존 값이 누적되어 누수로 이어질 수 있다.
 
 ### Q. `InheritableThreadLocal`을 스레드 풀 환경에서 쓰면 왜 기대와 다르게 동작하는가?
-`InheritableThreadLocal`은 자식 스레드가 **생성되는 시점**에 부모 스레드의 값을 복사한다. 스레드 풀의 워커 스레드는 보통 작업 제출에 따라 지연 생성되거나 명시적으로 미리 시작되며, 이후 요청마다 재사용될 뿐 새로 생성되지 않는다. 따라서 요청을 처리하는 스레드(부모, 예: 톰캣 워커)가 바뀔 때마다 그 값을 풀의 워커 스레드가 새로 상속받는 것이 아니라, 풀의 워커 스레드가 최초 생성될 때 상속받은 값(혹은 null)이 계속 유지되어 요청 간 값이 뒤섞이거나 예상과 다른 값을 보게 된다.
+Java SE 25에서 `InheritableThreadLocal`은 자식 스레드를 **생성하는 시점**에 초기 바인딩을 정한다. 기본 `childValue`는 부모가 가진 값을 그대로 반환하므로, 가변 객체라면 부모와 자식이 같은 객체를 참조한다. 스레드 풀의 워커 스레드는 보통 작업 제출에 따라 지연 생성되거나 명시적으로 미리 시작되며, 이후 요청마다 재사용될 뿐 새로 생성되지 않는다. 따라서 요청을 처리하는 스레드(부모, 예: 톰캣 워커)가 바뀔 때마다 그 값을 풀의 워커 스레드가 새로 상속받는 것이 아니라, 풀의 워커 스레드가 최초 생성될 때 상속받은 값(혹은 null)이 계속 유지되어 요청 간 값이 뒤섞이거나 예상과 다른 값을 보게 된다.
+
+가상 스레드도 기본적으로 상속이 켜져 있다. `newVirtualThreadPerTaskExecutor()`는 작업마다 스레드를 생성하므로 스레드 재사용 문제는 줄지만, 호출 쪽의 상속 가능한 바인딩이 새 작업으로 전파될 수 있다. 이 전파를 끄려면 `Executors.newThreadPerTaskExecutor(Thread.ofVirtual().inheritInheritableThreadLocals(false).factory())`처럼 스레드 팩토리에 명시한다.
 
 ### Q. `ThreadLocal`과 `ScopedValue`(JEP 506)의 근본적인 설계 차이는 무엇인가?
 `ThreadLocal`은 언제든 `set()`으로 값을 변경할 수 있는 가변(mutable) 상태이고, 값의 생명주기가 명시적인 `remove()` 호출에 의존한다. `ScopedValue`는 `ScopedValue.where(key, value).run(...)` 형태로 특정 코드 블록(동적 스코프) 동안 참조 바인딩이 유지되며, 그 블록을 벗어나면 자동으로 바인딩이 해제된다. 이 덕분에 값의 생명주기가 코드 구조와 일치해 바인딩 정리 누락을 줄인다. 값 객체의 깊은 불변성을 강제하거나 다른 곳에 저장한 참조까지 회수하는 것은 아니다. 자식 스레드 전파는 임의 Thread/Executor 전체가 아니라 StructuredTaskScope의 구조화된 경로에서 지원된다. `ScopedValue`는 중첩 범위에서 새 값에 재바인딩할 수 있고, 그 범위가 끝나면 바깥 값이 복원된다. 호출자의 값을 영구 갱신하는 용도로는 적합하지 않다. 자세한 계약과 예제는 [[ScopedValue]]를 참고한다.
@@ -100,6 +102,9 @@ try {
 ## 참고 자료
 
 - [Java SE 25 ThreadLocal](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/ThreadLocal.html) — get·initialValue·set·remove와 제거 후 재초기화.
+- [Java SE 25 InheritableThreadLocal](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/InheritableThreadLocal.html) — 생성 시 상속과 기본 `childValue`의 참조 공유.
+- [Java SE 25 Thread.Builder](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Thread.Builder.html) — `inheritInheritableThreadLocals`의 기본값과 설정.
+- [Java SE 25 Executors](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/Executors.html) — 지정 팩토리 또는 가상 스레드를 사용하는 작업별 실행기.
 - [OpenJDK jdk-25-ga ThreadLocal](https://raw.githubusercontent.com/openjdk/jdk/jdk-25-ga/src/java.base/share/classes/java/lang/ThreadLocal.java) — 약한 키·강한 값과 접근 경로별 stale entry 정리.
 - [Java SE 25 ScopedValue](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/ScopedValue.html) — 동적 바인딩·재바인딩·구조화된 상속.
 - [JEP 506](https://openjdk.org/jeps/506) — 버전 이력·Java 25 정식화.

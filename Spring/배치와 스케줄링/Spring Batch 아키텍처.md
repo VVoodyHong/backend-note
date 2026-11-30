@@ -2,7 +2,7 @@
 category: "Spring/배치와 스케줄링"
 tags: ["spring", "spring-batch", "batch-processing", "job", "chunk"]
 aliases: ["Spring Batch", "스프링 배치"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Spring Batch 아키텍처
@@ -59,8 +59,10 @@ public Step importStep(JobRepository jobRepository,
 
 ## 실무 관점
 - **chunk vs tasklet 선택**: 수백만 건 단위의 읽기-가공-쓰기 파이프라인은 chunk 지향으로, 파일 압축/이동/알림 발송처럼 단일 동작은 tasklet으로 구현한다. tasklet을 chunk처럼 반복 로직으로 억지로 구현하면 재시작/스킵 정책의 이점을 못 살린다.
-- **멱등성 설계**: 재시작이 핵심 기능이므로 `ItemWriter`가 같은 데이터를 두 번 써도 안전하도록(upsert, 유니크 제약 활용) 설계해야 한다. 그렇지 않으면 재시작 시 중복 삽입 장애로 이어진다. 새 identifying 파라미터로 새 인스턴스를 만들지, 동일 파라미터로 실패한 인스턴스를 재시작할지 구분한다. **Batch 5**의 `JobLauncher.run`은 incrementer 등록만으로 전달 파라미터를 자동 증가시키지 않는다. **Batch 6.0.5의 `JobOperator.start(Job, JobParameters)`**는 incrementer가 있으면 다음 인스턴스의 파라미터를 계산하며, 전달한 파라미터는 경고와 함께 무시한다. 반면 6.0.5에서도 `TaskExecutorJobLauncher.run`과 새 operator에서 상속한 `run`은 전달값을 사용한다. 날짜·처리 범위가 사라지지 않도록 버전뿐 아니라 실제 호출 API와 incrementer 설정을 확인한다.
-- **재시작과 처음부터 재처리를 구분한다**: Batch 5.2에서 완료된 Step은 실패 잡을 재시작할 때 기본적으로 건너뛴다. `allowStartIfComplete(true)`는 완료 Step도 다시 실행하게 하므로, 입력 파일 삭제·작업 테이블 초기화 Step에 무심코 적용하면 재시작에 필요한 상태를 지울 수 있다. 매번 새 `run.id`로 실행하는 것은 기존 체크포인트를 이어가는 재시작과 다르다. 운영 요청에는 JobInstance·실패 Step·입력 범위·이미 커밋된 업무 데이터를 함께 확인한다.
+- **멱등성 설계**: 재시작 중 같은 데이터를 다시 써도 안전하도록 upsert나 유니크 제약을 이용한다. 새 identifying 파라미터로 새 인스턴스를 만들지, 동일 파라미터로 실패한 인스턴스를 재시작할지 구분한다. Batch 5의 `JobLauncher.run`은 전달받은 파라미터를 사용하며, incrementer를 등록해도 자동 증가시키지 않는다. Batch 6.0.5·6.1.0의 `JobOperator.start(Job, JobParameters)`는 incrementer가 있으면 다음 인스턴스의 파라미터를 계산하며 전달값은 무시한다. `TaskExecutorJobLauncher.run`과 이를 상속한 operator의 `run`은 전달값을 사용한다.
+- **재시작과 처음부터 재처리를 구분한다**: Batch 5.2에서 완료된 Step은 실패 잡을 재시작할 때 기본적으로 건너뛴다. `allowStartIfComplete(true)`는 완료 Step도 다시 실행하므로, 입력 파일 삭제·작업 테이블 초기화 Step에 적용하면 재시작에 필요한 상태를 지울 수 있다. 식별값인 `run.id`를 바꿔 실행하면 새 인스턴스의 체크포인트에서 시작한다.
+- **체크포인트와 실행 인자** — Batch 6.0.5·6.1.0의 `restart(JobExecution)`는 지정한 실행에 저장된 인자로 같은 인스턴스를 재시작한다. `run()`에 이전과 같은 identifying 값을 넘기면서 non-identifying 값만 바꾸면 새 실행에는 바뀐 값이 전달되고, Step은 이전 체크포인트를 이어갈 수 있다. 예를 들어 식별에 쓰이지 않는 입력 파일명을 바꾸면 새 파일에서 이전 읽기 위치를 사용할 수 있다. 체크포인트와 묶여야 하는 입력은 재시작 시 유지하거나 인스턴스 식별값으로 관리한다.
+- **재시작이 느린 경우**: JDBC 저장소에서 Batch 6.0.4의 재시작은 같은 JobInstance의 과거 실행과 Step을 모두 읽었으므로 실패와 재시작이 누적될수록 메타데이터 조회 비용이 늘었다. Batch 6.0.6·6.1에서는 마지막 실행만 확인하도록 변경됐다. 재시작 지연을 분석할 때 메타데이터 조회 시간과 실제 Step 실행 시간을 나눠 본다. 6.1에서 JDBC 저장소 DAO를 직접 생성하는 코드는 새 필수 `JdbcClient` 생성자에 맞춰야 한다. 저장소 애너테이션이나 표준 팩토리로 구성하는 경우 팩토리가 DAO를 생성한다.
 - **Batch 5 → 6 전환 전 실패 실행 정리**: 파라미터 직렬화 형식이 달라 Batch 5에서 시작한 실패 인스턴스를 Batch 6으로 재시작할 수 없다. 전환 전에 기존 버전에서 재시작해 완료하거나, 업무 데이터의 잔여 처리를 결정한 뒤 포기(abandon)한다. 메타데이터의 포기 상태가 이미 커밋된 업무 데이터를 되돌리는 것은 아니다.
 - **확장 패턴**: 처리 로직 자체가 무거우면 원격 청킹(remote chunking, 매니저가 읽고 워커에 처리를 위임), 읽기 자체가 병목이면 파티셔닝(partitioning, 워커마다 독립적인 데이터 슬라이스를 읽고 처리)을 선택한다. 두 방식을 혼동해 적용하면 오히려 네트워크 비용만 늘어나는 역효과가 난다.
 - **스케줄링 연동**: Spring Batch 자체는 스케줄링 기능이 없다. [[Spring Scheduling]]의 `@Scheduled`나 외부 스케줄러(Quartz, k8s CronJob)가 `JobLauncher`를 호출하는 트리거 역할을 한다.
@@ -90,7 +92,7 @@ A. Boot 3의 배치 자동 구성 대신 EnableBatchProcessing을 선택하면 �
 
 ## 참고 자료
 
-적용 범위: 코드와 청크 설명은 Spring Batch 5.2.6. Batch 6.0.5의 start/run·incrementer 차이는 고정 소스 기준.
+적용 범위: 코드와 청크 설명은 Spring Batch 5.2.6. 실행·재시작 인자와 체크포인트는 Batch 6.0.5·6.1.0, 재시작 조회 변경은 6.0.6·6.1, JDBC DAO 전환은 6.1 기준.
 
 - [Chunk Processing 5.2](https://docs.spring.io/spring-batch/reference/5.2/step/chunk-oriented-processing.html) — read/process/write와 읽기 개수 기준 청크 커밋.
 - [Configuring a JobRepository 5.2](https://docs.spring.io/spring-batch/reference/5.2/job/configuring-repository.html) — JobRepository 메타데이터 트랜잭션과 create 격리 수준.
@@ -98,7 +100,10 @@ A. Boot 3의 배치 자동 구성 대신 EnableBatchProcessing을 선택하면 �
 - [Batch 5.2 롤백](https://docs.spring.io/spring-batch/reference/5.2/step/chunk-oriented-processing/controlling-rollback.html) — reader buffering과 skip 예외.
 - [Batch 5.2 변경](https://docs.spring.io/spring-batch/reference/5.2/whatsnew.html) — Mongo와 Resourceless 저장소.
 - [Batch 5 migration](https://github.com/spring-projects/spring-batch/wiki/Spring-Batch-5.0-Migration-Guide) — 빌더 factory 폐기와 API 전환.
-- [Batch 6 변경](https://docs.spring.io/spring-batch/reference/whatsnew.html) — 6의 저장소 구성·운영 인터페이스·새 청크 모델.
+- [Batch 6.0 변경](https://docs.spring.io/spring-batch/reference/6.0/whatsnew.html) — 저장소 구성·운영 인터페이스·새 청크 모델.
+- [Batch 6.1 변경](https://docs.spring.io/spring-batch/reference/whatsnew.html) — 재시작 시 마지막 실행 조회, JDBC DAO 생성자 변경, 6.0.6 백포트 범위.
 - [Batch 6.0 Migration Guide](https://github.com/spring-projects/spring-batch/wiki/Spring-Batch-6.0-Migration-Guide) — JobParametersIncrementer 변경과 v5 실패 인스턴스의 재시작 제한. start/run 세부 동작은 고정 소스 기준.
 - [SimpleJobOperator 6.0.5](https://raw.githubusercontent.com/spring-projects/spring-batch/v6.0.5/spring-batch-core/src/main/java/org/springframework/batch/core/launch/support/SimpleJobOperator.java) — start의 incrementer 분기와 TaskExecutorJobOperator의 호출 경로.
 - [TaskExecutorJobLauncher 6.0.5](https://raw.githubusercontent.com/spring-projects/spring-batch/v6.0.5/spring-batch-core/src/main/java/org/springframework/batch/core/launch/support/TaskExecutorJobLauncher.java) — run의 전달 파라미터 사용.
+- [SimpleJobOperator 6.1.0](https://raw.githubusercontent.com/spring-projects/spring-batch/v6.1.0/spring-batch-core/src/main/java/org/springframework/batch/core/launch/support/SimpleJobOperator.java) — incrementer가 있는 start와 저장된 인자를 사용하는 restart.
+- [TaskExecutorJobLauncher 6.1.0](https://raw.githubusercontent.com/spring-projects/spring-batch/v6.1.0/spring-batch-core/src/main/java/org/springframework/batch/core/launch/support/TaskExecutorJobLauncher.java) — 기존 인스턴스를 찾은 뒤 전달 인자와 저장된 컨텍스트로 새 실행 생성.

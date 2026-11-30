@@ -1,7 +1,7 @@
 ---
 category: "데이터베이스/고급 쿼리와 모델링"
 tags: ["database", "erd", "data-modeling", "many-to-many", "jpa", "schema-design"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # ERD 설계와 다대다 관계 처리
@@ -112,6 +112,5 @@ Hibernate의 `@ManyToMany` 컬렉션은 기본적으로 컬렉션 전체를 하�
 ## 참고 자료
 
 - [PostgreSQL 18 Constraints](https://www.postgresql.org/docs/18/ddl-constraints.html) — 복합 PK·FK·UNIQUE·다대다 연결 테이블·삭제 정책, nullable·MATCH FULL과 자식 인덱스 비자동 생성.
-- [Hibernate ORM 7.1 Many-to-many](https://docs.hibernate.org/orm/7.1/userguide/html_single/#associations-many-to-many) — Hibernate ORM 7.1.36.Final: 연결 엔티티·컬렉션 삭제 SQL, REMOVE/ALL 전파와 공유 엔티티 삭제 위험.
+- [Hibernate ORM 7.1 User Guide](https://docs.hibernate.org/orm/7.1/userguide/html_single/) — 7.1.36.Final의 Many-to-many 절에서 연결 엔티티·컬렉션 삭제 SQL과 REMOVE/ALL 전파 범위, `@OnDelete` 절에서 FK의 DB 수준 삭제와 ORM 상태 전파를 설명한다.
 - [MySQL 8.4 Foreign Key Constraints](https://dev.mysql.com/doc/refman/8.4/en/create-table-foreign-keys.html) — InnoDB FK의 인덱스 순서와 자동 생성.
-- [Hibernate ORM 7.1 @OnDelete](https://docs.hibernate.org/orm/7.1/userguide/html_single/#pc-cascade-on-delete) — Hibernate ORM 7.1.36.Final: FK의 DB 수준 삭제와 ORM 상태 전파의 구분.

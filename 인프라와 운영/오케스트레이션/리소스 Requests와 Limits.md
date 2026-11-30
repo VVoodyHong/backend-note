@@ -2,7 +2,7 @@
 category: "인프라와 운영/오케스트레이션"
 tags: ["operations", "kubernetes", "resource-management", "qos", "autoscaling"]
 aliases: ["Kubernetes 리소스 요청과 제한"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # 리소스 Requests와 Limits
@@ -22,6 +22,10 @@ CPU와 메모리는 커널 수준에서 압축 가능한(compressible) 자원이
 | 압축 가능 여부 | 가능(느려질 뿐 죽지 않음) | 불가능 |
 | limit 초과 시 | cgroup CFS bandwidth로 스로틀링(사용 가능 시간을 나눠 지연시킴) | 회수·할당 실패 또는 OOM kill; 즉시 종료 보장은 아님 |
 | 측정 단위 | millicore(예: `500m` = 0.5 core) | 바이트(`Mi`, `Gi`) |
+
+### 스케줄러가 사용하는 Pod의 유효 요청량
+
+Kubernetes v1.37.2에서 컨테이너별 requests만 사용하면, 리소스마다 초기화 단계와 정상 실행 단계의 요청량 중 최댓값을 선택한다. 일반 init 컨테이너는 순서대로 실행되며, 각 단계의 요청량에는 이미 시작한 재시작 가능 init 컨테이너(native sidecar)의 requests가 더해진다. 정상 실행 단계에서는 앱 컨테이너와 계속 실행되는 사이드카의 requests를 합한다. 예를 들어 사이드카 `100m` 뒤에 일반 init `400m`이 있고 정상 실행 단계가 `300m`이라면 유효 CPU 요청량은 `500m`이다. Pod 오버헤드가 있으면 이 값에 더한다. 지원 리소스가 Pod 수준 requests에 명시된 경우에는 해당 값이 컨테이너 합산값을 대체한다.
 
 ### QoS 클래스 결정 규칙
 ```mermaid
@@ -63,12 +67,14 @@ spec:
     requests.memory: 40Gi
     limits.cpu: "40"
 ```
-`LimitRange`는 requests/limits를 명시하지 않은 Pod에 기본값을 주입하고 상한/하한을 강제하며, `ResourceQuota`는 네임스페이스 전체가 소비할 수 있는 총량을 제한한다.
+`LimitRange`는 requests/limits를 명시하지 않은 Pod에 기본값을 주입하고 상한/하한을 강제하며, `ResourceQuota`는 네임스페이스 전체가 소비할 수 있는 총량을 제한한다. 새 `LimitRange`가 기존 Pod의 requests/limits를 소급해 바꾸지는 않는다.
+
+Pod 수의 `pods` quota에는 `Succeeded`·`Failed` 상태가 들어가지 않는다. API에 보관 중인 완료 Pod까지 제한하려면 `count/pods`를 쓴다. `Terminating`·`NotTerminating` 범위는 Pod의 `spec.activeDeadlineSeconds` 설정 유무로 나뉜다. 삭제 중인 Pod의 `deletionTimestamp`는 이 범위 판정에 쓰이지 않는다.
 
 ### In-place Pod Resize
 과거에는 requests/limits를 바꾸려면 Pod를 삭제 후 재생성해야 했다. In-place Pod Resize 기능은 실행 중인 Pod의 CPU/메모리 값을 컨테이너 재시작 없이 변경할 수 있게 하며, Kubernetes 1.27에서 알파로 도입되어 1.33에서 베타로 기본 활성화됐고 1.35에서 정식(stable) 기능으로 승격됐다. `spec.containers[*].resources`가 desired 값을 나타내고 실제 적용된 값은 `status.containerStatuses[*].resources`에 별도로 노출된다. 단, 이 리사이즈로 인해 QoS 클래스 자체가 바뀌는 변경(예: Burstable → Guaranteed)은 API 서버가 거부하므로, 그 경우는 여전히 롤링 업데이트가 필요하다.
 
-QoS 도식은 컨테이너 단위 CPU·메모리 설정을 기준으로 한다. v1.34+ Pod-level resources를 쓰면 Pod 수준 설정도 QoS 판정에 영향을 주므로 별도로 확인한다. v1.37 MemoryQoS 기능의 존재와 memory.high 기반 throttling 활성화는 다르며 기본 kubelet은 메모리 throttling/protection을 켜지 않는다. request는 해당 limit 이하이어야 한다. Linux CPU quota period의 kubelet 기본값은 100ms이며 CPU 관측 평균 구간과 다르다. in-place resize도 resizePolicy=RestartContainer면 재시작하며 부족한 노드 용량·지원 제한으로 보류될 수 있다. VPA는 독립적으로 설치되는 구성요소로 API/source의 기능을 설치 버전 CRD와 대조해야 한다.
+QoS 도식은 컨테이너 단위 CPU·메모리 설정을 기준으로 한다. v1.34+ Pod-level resources를 쓰면 Pod 수준 설정도 QoS 판정에 영향을 주므로 별도로 확인한다. v1.37 MemoryQoS 기능의 존재와 memory.high 기반 throttling 활성화는 다르며 기본 kubelet은 메모리 throttling/protection을 켜지 않는다. request는 해당 limit 이하이어야 한다. Linux CPU quota period의 kubelet 기본값은 100ms이며 CPU 관측 평균 구간과 다르다. in-place resize도 resizePolicy=RestartContainer면 재시작하며 부족한 노드 용량·지원 제한으로 보류될 수 있다. VPA는 별도로 설치한다. VPA 1.8.1의 `InPlaceOrRecreate`는 제자리에서 반영할 수 없으면 축출로 전환할 수 있다. `InPlace`는 VPA 기능 게이트를 활성화하고 축출 없이 재시도한다. 각 모드의 적용 범위는 [[오토스케일링#VPA (Vertical Pod Autoscaler)]]를 참고한다.
 
 ## 실무 관점
 - **requests 미설정의 연쇄 문제**: CPU·메모리 requests/limits가 모두 없으면 BestEffort가 되어 스케줄링 예측 가능성이 떨어질 뿐 아니라, 나중에 VPA(Vertical Pod Autoscaler)가 값을 채워 넣으려 할 때 QoS 클래스가 바뀌면서 Pod가 리사이즈가 아니라 삭제 후 재생성되는 부작용도 있다. 처음부터 대략적인 값이라도 명시하는 것이 원칙이다.
@@ -83,6 +89,12 @@ QoS 도식은 컨테이너 단위 CPU·메모리 설정을 기준으로 한다. 
 `emptyDir.medium: Memory`는 메모리 기반 파일 시스템(tmpfs)을 사용하며, kubelet은 그 사용량을 로컬 ephemeral-storage가 아니라 컨테이너 메모리 사용량으로 추적한다. JVM heap이 여유로워도 직접 버퍼·스레드 스택·기타 네이티브 메모리와 이런 볼륨 사용량이 겹치면 컨테이너 메모리 한도에 도달할 수 있다. heap 그래프만으로 OOM 원인을 제외하지 않는다.
 
 메모리 기반 `emptyDir` 파일은 Java GC가 지워주지 않는다. 파일의 `sizeLimit`, 생성량·삭제 시점, 컨테이너 memory limit을 함께 설계하고 실패한 업로드·압축 작업의 임시 파일도 정리한다. `sizeLimit`을 지정하지 않으면 볼륨이 Pod 메모리 한도까지 자랄 수 있고, 메모리 한도조차 없으면 노드 메모리를 고갈시킬 수 있다. 볼륨 상한과 heap 상한을 각각 최대 메모리 한도와 같게 설정해도 둘이 동시에 그만큼 쓸 수 있다는 보장은 없다.
+
+### 노드의 스왑 사용과 컨테이너의 스왑 사용을 구분한다
+
+Kubernetes v1.37의 Linux 노드에서 `failSwapOn: false`는 스왑이 있는 노드에서 kubelet이 시작하도록 허용하는 설정이다. 워크로드의 스왑 사용은 `memorySwap.swapBehavior`가 제어하고 기본값은 `NoSwap`이다. 이 조합에서는 노드 서비스가 스왑을 쓸 수 있어도 Kubernetes 워크로드에는 허용되지 않는다.
+
+`LimitedSwap`을 사용할 때는 노드와 컨테이너의 스왑 지표를 구분해 본다. 메모리 압박에서 지연이 늘었다면 OOM과 재시작 횟수 외에도 kubelet이 노출하는 컨테이너 스왑 사용량과 애플리케이션 지연을 함께 확인한다.
 
 ### 메모리가 남아 있어도 디스크 사용량 때문에 축출될 수 있다
 
@@ -120,12 +132,14 @@ A. 먼저 quota가 제한하는 리소스와 Pod에 최종 적용되는 requests
 
 ## 참고 자료
 
+- [Kubernetes Swap Memory Management](https://kubernetes.io/docs/concepts/cluster-administration/swap-memory-management/) — Kubernetes v1.37 Linux의 `failSwapOn`, `NoSwap` 기본값, `LimitedSwap`과 관측 지표.
 - [Kubernetes Resource Management](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/) — v1.37 문서·requests/limits·defaulting·Pod-level resources; 메모리 emptyDir 집계·sizeLimit·언어 GC와 파일 수명 구분.
+- [Kubernetes v1.37.2 Pod 리소스 계산](https://github.com/kubernetes/kubernetes/blob/v1.37.2/staging/src/k8s.io/component-helpers/resource/helpers.go) — `PodRequests`와 `AggregateContainerRequests`의 init·사이드카 합산, Pod-level requests와 오버헤드.
 - [Kubernetes Node pressure eviction](https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/) — requests 초과·priority·사용량 순서.
 - [Kubernetes In-place resize](https://kubernetes.io/docs/tasks/configure-pod-container/resize-container-resources/) — v1.35 stable·v1.37 제약·resizePolicy.
-- [VPA API source](https://raw.githubusercontent.com/kubernetes/autoscaler/master/vertical-pod-autoscaler/docs/api.md) — master 브랜치의 updateMode 값과 의미.
+- [VPA 1.8.1 API](https://raw.githubusercontent.com/kubernetes/autoscaler/vertical-pod-autoscaler-1.8.1/vertical-pod-autoscaler/docs/api.md) — 제자리 변경과 축출을 제어하는 `updateMode`.
 - [Kubernetes Pod QoS](https://kubernetes.io/docs/concepts/workloads/pods/pod-qos/) — v1.37·Pod-level 조건·MemoryQoS 선택 설정.
 - [Kubernetes Local ephemeral storage](https://kubernetes.io/docs/concepts/storage/ephemeral-storage/) — Kubernetes v1.37의 ephemeral storage 집계·한도·축출·파일 시스템 배치·열린 삭제 파일 스캔 제약.
-- [ResourceQuota](https://kubernetes.io/docs/concepts/policy/resource-quotas/) — Kubernetes v1.37의 quota 위반 403·Deployment와 하위 Pod 생성 구분.
+- [ResourceQuota](https://kubernetes.io/docs/concepts/policy/resource-quotas/) — Kubernetes v1.37의 quota 위반 403, Deployment의 Pod 생성, Pod 객체 수와 범위 조건.
 - [네임스페이스 CPU 기본값](https://kubernetes.io/docs/tasks/administer-cluster/manage-resources/cpu-default-namespace/) — Kubernetes v1.37 일반 컨테이너 CPU/메모리 requests/limits 기본값 주입.
-- [LimitRange admission](https://kubernetes.io/docs/concepts/policy/limit-range/#limitrange-and-admission-checks-for-pods) — Kubernetes v1.37 기본값 주입 후 requests/limits 충돌·admission 거부.
+- [LimitRange admission](https://kubernetes.io/docs/concepts/policy/limit-range/#limitrange-and-admission-checks-for-pods) — Kubernetes v1.37의 admission 기본값, requests/limits 충돌과 기존 Pod에 대한 적용 범위.

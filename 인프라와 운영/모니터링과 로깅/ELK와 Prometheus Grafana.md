@@ -1,7 +1,7 @@
 ---
 category: "인프라와 운영/모니터링과 로깅"
 tags: ["operations", "elk", "elasticsearch", "prometheus", "grafana", "logging"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # ELK와 Prometheus Grafana
@@ -83,6 +83,29 @@ Prometheus 3.5.0 설정 계약에서 `metric_relabel_configs`는 저장 직전 �
 
 높은 카디널리티 라벨만 `labeldrop`하면 해결된다고 가정하지 않는다. 서로 다른 시계열이 같은 라벨 집합으로 충돌할 수 있으며 이 처리는 합산 연산이 아니다. 원천 계측에서 집계 단위를 고치거나 불필요한 메트릭 전체를 제외하고, 라벨 제거 후에도 시계열 식별이 유일한지 확인한다. Prometheus 3.5.0의 단순 gauge 시험에서는 식별 라벨 제거 뒤 값 하나만 남아도 `up=1`이었다. 수집 성공 지표만으로 모든 샘플의 보존이나 올바른 집계를 보증하지 않는다.
 
+### 수집 실패와 시계열 누락의 경보를 분리한다
+
+Prometheus 3.16.0에서 `up{job="api"} == 0`은 수집 실패를 잡는다. 파일 기반 서비스 디스커버리에서 정상 대상이 제거되면 `up`은 `0`을 거치지 않고 현재 쿼리에서 사라질 수 있다. 수집이 성공해 `up=1`이어도 이전에 있던 업무 메트릭만 누락될 수 있다. 대상과 업무 메트릭의 존재 여부를 각각 확인한다.
+
+일반 샘플은 누락이나 수집 실패로 만료 표식(staleness marker)이 기록되면 즉시 벡터에서 빠진다. 구간 함수는 조회 범위에 남아 있는 이전 샘플을 계속 사용할 수 있다. exporter가 직접 찍은 시각을 `honor_timestamps`로 보존하면, 기본 `track_timestamps_staleness: false`에서는 마지막 값이 룩백(lookback) 범위 안에 있는 동안 즉시 벡터에 남을 수 있다. 기본 룩백은 5분이다. 시각을 보존하면서 누락을 즉시 반영해야 하면 대상 수집 설정에서 `track_timestamps_staleness: true`를 검토한다.
+
+예를 들어 `absent_over_time(http_requests_total{job="api"}[10m])`은 해당 범위에 일치하는 샘플이 하나도 없을 때만 결과를 반환한다. 한 복제본의 메트릭만 사라지는 경우까지 감지하려면 기대하는 대상 집합과 관측된 대상을 비교해야 한다. 트래픽이 있어야 처음 생성되는 메트릭은 무트래픽과 계측 누락을 구별할 수 있도록 초기화된 counter나 별도의 상태 지표를 사용한다. 대시보드에서 누락값을 일괄 0으로 채우면 이 차이가 사라진다.
+
+Grafana 13.3.2의 Grafana 관리형 경보에서 일부 라벨 조합만 사라지면 기본적으로 첫 누락 평가에 직전 상태를 유지하고, 두 번째 연속 누락에서 해당 인스턴스를 `Normal (MissingSeries)`로 종료한다. `MissingSeries`의 해소는 측정값 회복과 구분한다. 모든 시계열이 사라진 경우에는 규칙의 `No Data` 설정이, 쿼리 자체가 실패한 경우에는 `Error` 설정이 적용된다. 개별 대상의 누락을 경보 조건으로 삼으려면 기대하는 라벨 집합을 별도로 정의한다.
+
+### 히스토그램은 버킷을 합산한 뒤 백분위수를 계산한다
+
+서비스 전체의 p99가 필요하면 인스턴스별 p99를 평균 내는 대신 요청 지연 분포를 먼저 합산한다. 클래식 히스토그램(classic histogram)은 `le`가 버킷 상한을 나타내므로 합산할 때 남겨야 한다. 네이티브 히스토그램(native histogram)은 샘플 자체에 버킷이 들어 있어 집계에 `le`가 필요 없다.
+
+```promql
+histogram_quantile(0.99, sum by (job, le) (rate(http_request_duration_seconds_bucket[5m])))
+histogram_quantile(0.99, sum by (job) (rate(http_request_duration_seconds[5m])))
+```
+
+두 표현식은 각각 클래식과 네이티브 데이터를 전제로 한다. Prometheus 3.16.0에서 `scrape_native_histograms`의 기본값은 `false`다. `true`로 바꾸면 별도 프로토콜 순서를 지정하지 않은 대상에서 `PrometheusProto`를 우선 협상한다. 대상이 두 형식을 함께 노출하고 기존 `_bucket` 쿼리를 유지해야 하면 `always_scrape_classic_histograms`도 설정한다. 네이티브 형식만 보내는 대상에는 이 설정으로 기존 버킷이 생기지 않는다. `scrape_protocols`를 따로 지정했다면 대상이 실제로 선택한 응답의 `Content-Type`도 확인한다. 텍스트 응답에 클래식 버킷만 있는 경우 `convert_classic_histograms_to_nhcb`로 해당 버킷 경계를 가진 네이티브 표본을 만들 수 있다. 이 변환으로 원래 버킷 안의 분포 정보가 추가되지는 않는다.
+
+전환 중 같은 시계열의 한 조회 구간에 실수(float) 샘플과 네이티브 히스토그램 샘플이 섞이면 `rate()`가 그 시계열을 결과에서 제외하고 경고를 반환한다. 또한 하나의 `sum` 집계 그룹에 사용자 정의 버킷(NHCB)과 표준 지수 버킷의 네이티브 샘플이 함께 들어오면 그 그룹도 제외될 수 있다. 전환 직후 결과 수가 줄면 수집 프로토콜과 저장된 샘플 형식·버킷 유형, 쿼리 경고를 함께 확인한다.
+
 ## 심화 Q&A
 
 ### Q. Prometheus의 Pull 방식이 Push 방식보다 갖는 구조적 장점은 무엇인가?
@@ -110,12 +133,18 @@ Filebeat도 자체 필터(ingest node processor 연계 등)로 간단한 파싱�
 
 ## 참고 자료
 
-- [Prometheus Query functions](https://prometheus.io/docs/prometheus/latest/querying/functions/) — rate/increase의 reset 보정과 집계 순서.
+- [Prometheus v3.5.0 Query functions](https://github.com/prometheus/prometheus/blob/v3.5.0/docs/querying/functions.md) — `rate`·`increase`의 리셋 보정과 집계 순서, `absent_over_time`의 부재 조건, `histogram_quantile`의 클래식·네이티브 집계와 혼합 샘플 처리.
+- [Prometheus Jobs and instances](https://prometheus.io/docs/concepts/jobs_instances/) — 대상별 `up`의 수집 성공·실패 의미.
+- [Grafana Stale alert instances](https://grafana.com/docs/grafana/latest/alerting/fundamentals/alert-rule-evaluation/stale-alert-instances/) — 13.3의 일부 시계열 누락과 `MissingSeries` 해소 기준.
+- [Grafana No Data and Error states](https://grafana.com/docs/grafana/latest/alerting/fundamentals/alert-rule-evaluation/nodata-and-error-states/) — 13.3의 경보 규칙 전체 누락과 데이터 소스 오류 처리.
+- [Prometheus Querying basics](https://prometheus.io/docs/prometheus/latest/querying/basics/#staleness) — 3.16.0의 만료 표식과 기본 룩백, exporter 자체 시각의 예외.
+- [Prometheus Instrumentation](https://prometheus.io/docs/practices/instrumentation/#avoid-missing-metrics) — 알려진 계측 시계열의 기본값 초기화.
 - [Prometheus Pushgateway](https://prometheus.io/docs/practices/pushing/) — service-level batch와 stale series 삭제.
 - [Elasticsearch Data streams](https://www.elastic.co/docs/manage-data/data-store/data-streams) — append-only 로그·rollover.
 - [Grafana Loki Overview](https://grafana.com/docs/loki/latest/get-started/overview/) — label index·chunk 저장.
 - [Prometheus naming 지침](https://prometheus.io/docs/practices/naming/#labels) — 라벨 조합별 시계열과 무제한 ID 라벨의 위험.
 - [Prometheus v3.5.0 고정 configuration 문서](https://raw.githubusercontent.com/prometheus/prometheus/v3.5.0/docs/configuration/configuration.md) — Prometheus 3.5.0의 metric_relabel_configs·sample_limit·labeldrop 제약.
-- [Prometheus configuration](https://prometheus.io/docs/prometheus/latest/configuration/configuration/) — metric relabel과 샘플 제한의 수집 경계.
+- [Prometheus configuration](https://prometheus.io/docs/prometheus/latest/configuration/configuration/) — 3.16.0의 명시적 샘플 시각 처리, 네이티브 히스토그램 수집·프로토콜 협상·클래식 버킷 병행과 NHCB 변환.
+- [Prometheus Native Histograms](https://prometheus.io/docs/specs/native_histograms/) — 표준 지수 버킷과 NHCB의 집계 호환성.
 - [Prometheus v3.5.0 공식 배포](https://github.com/prometheus/prometheus/releases/tag/v3.5.0) — Prometheus 3.5.0 배포본; 수집 동작의 적용 버전.
 - [v3.5.0 scrape 소스](https://raw.githubusercontent.com/prometheus/prometheus/v3.5.0/scrape/scrape.go) — Prometheus 3.5.0의 중복 timestamp 샘플 오류 처리; labeldrop을 합산으로 해석하지 않는 근거.

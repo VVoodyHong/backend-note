@@ -2,7 +2,7 @@
 category: "Spring/AOP"
 tags: ["spring", "aop", "proxy", "spring-framework", "di"]
 aliases: ["Spring AOP", "스프링 AOP"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # 프록시 기반 AOP 동작 원리
@@ -40,6 +40,7 @@ sequenceDiagram
 - **프록시를 거치지 않는 호출은 부가 기능이 적용되지 않는다.** 같은 클래스 내부에서 `this.method()` 형태로 자기 자신의 다른 메서드를 호출하면 프록시를 우회하므로 self-invocation 문제가 발생한다.
 - **프록시 종류와 어드바이스의 정책에 따라 가시성이 다르다.** JDK 프록시는 public 인터페이스 메서드 호출을 가로챈다. CGLIB는 프록시를 통한 public·protected 호출과 접근 가능한 package-private 호출도 가로챌 수 있다. public만 대상으로 삼으려면 포인트컷에 이를 명시한다. `private`·`final` 메서드는 클래스 기반 프록시로 가로챌 수 없으며, `@Transactional` 등 개별 기능의 메타데이터 처리 정책도 별도로 확인한다.
 - **자동 프록시는 컨테이너가 관리하는 대상에 적용된다.** 직접 `new`로 만든 객체에는 자동 적용되지 않는다. 다만 Spring의 `ProxyFactory`로 수동 생성한 객체를 명시적으로 프록시로 감싸는 것은 가능하다.
+- **`this`와 `target` 포인트컷** — `this(타입)`은 호출자가 받은 프록시의 타입을, `target(타입)`은 그 뒤에서 호출되는 대상 객체의 타입을 본다. 예를 들어 `ServiceApi`를 구현한 `ServiceImpl`이 JDK 프록시 뒤에 있으면 `target(ServiceImpl)`은 매칭될 수 있지만 `this(ServiceImpl)`은 매칭되지 않는다. 구현 클래스로 매칭되더라도 실제 호출은 프록시가 노출하는 메서드를 거쳐야 한다.
 
 ## 실무 관점
 - `@Transactional`, `@Async`, `@Cacheable`, `@Retryable` 등 스프링의 선언적 기능 대부분이 이 프록시 기반 AOP 위에서 동작한다. 따라서 이 원리를 모르면 "왜 트랜잭션이 안 걸리지?" 같은 문제를 self-invocation으로 오인하거나 반대로 놓치는 경우가 많다.
@@ -74,7 +75,7 @@ Spring AOP는 런타임 프록시 기반으로 메서드 실행 조인포인트(
 
 적용 범위: Spring Framework 7.0·7.0.9의 프록시 AOP. 선언적 기능별 메서드 가시성 정책은 별도.
 
-- [Proxying Mechanisms](https://docs.spring.io/spring-framework/reference/core/aop/proxying.html) — 자기 호출·프록시 종류·final/private 제약과 수동 ProxyFactory 구성.
-- [Declaring a Pointcut](https://docs.spring.io/spring-framework/reference/core/aop/ataspectj/pointcuts.html) — CGLIB의 protected/package-visible 메서드 지원.
-- [Declaring Advice](https://docs.spring.io/spring-framework/reference/core/aop/ataspectj/advice.html) — 정상 반환의 AfterReturning·예외의 AfterThrowing·finally 성격의 After.
-- [Task Execution and Scheduling](https://docs.spring.io/spring-framework/reference/integration/scheduling.html) — 실행기 위임과 CallerRunsPolicy의 제출 스레드 실행.
+- [Proxying Mechanisms — Framework 7.0.9](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.0.9/framework-docs/modules/ROOT/pages/core/aop/proxying.adoc) — 자기 호출·프록시 종류·final/private 제약과 수동 ProxyFactory 구성.
+- [Declaring a Pointcut — Framework 7.0.9](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.0.9/framework-docs/modules/ROOT/pages/core/aop/ataspectj/pointcuts.adoc) — 프록시·대상 타입을 검사하는 this·target과 CGLIB 가시성.
+- [Declaring Advice — Framework 7.0.9](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.0.9/framework-docs/modules/ROOT/pages/core/aop/ataspectj/advice.adoc) — 정상 반환의 AfterReturning·예외의 AfterThrowing·finally 성격의 After.
+- [Task Execution and Scheduling — Framework 7.0.9](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.0.9/framework-docs/modules/ROOT/pages/integration/scheduling.adoc) — 실행기 위임과 CallerRunsPolicy의 제출 스레드 실행.

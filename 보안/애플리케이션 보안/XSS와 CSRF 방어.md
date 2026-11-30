@@ -1,7 +1,7 @@
 ---
 category: "보안/애플리케이션 보안"
 tags: ["security", "xss", "csrf", "시큐어코딩", "spring-security"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # XSS와 CSRF 방어
@@ -76,7 +76,7 @@ HTML 본문용 escape는 JavaScript·CSS·URL·HTML 속성 문맥을 모두 보�
 - **프론트엔드 프레임워크(React, Vue)는 기본적으로 JSX/템플릿 바인딩 시 자동 이스케이프를 제공**하지만, `dangerouslySetInnerHTML`(React), `v-html`(Vue) 사용 시 이스케이프가 해제되므로 반드시 Sanitizer를 거쳐야 한다.
 - CSRF 토큰의 세션 내 재사용은 synchronizer token의 정상 설계다. 인증 성공·로그아웃 등 보안 컨텍스트 변경 때 기존 토큰을 폐기/갱신하고 SPA가 새 토큰을 다시 얻도록 구성해야 한다.
 - 흔한 실수: `SameSite=Lax`만 믿고 CSRF 토큰 검증을 완전히 제거하는 것. `Lax`는 최상위 GET 내비게이션(링크 클릭)에는 쿠키를 첨부하므로, GET 요청으로 상태를 변경하는 API(안전성 위반 설계)가 있다면 여전히 취약할 수 있다.
-- CDN이나 CSP 리포트 엔드포인트(`report-uri`, `report-to`)를 활용해 실제 운영 환경에서 위반된 CSP 정책을 수집하면 XSS 시도를 조기에 탐지할 수 있다.
+- **CSP 정책 전환**: CSP Level 3의 `Content-Security-Policy-Report-Only` 응답 헤더로 새 정책의 위반 보고를 확인할 수 있다. 이 헤더는 브라우저 로딩을 차단하지 않는다. 실제 차단은 `Content-Security-Policy`로 적용하고, 보고는 정상 리소스가 정책과 충돌하는지 확인하는 신호로 사용한다.
 - 관련 사고 패턴: 관리자 페이지처럼 민감한 기능일수록 CSRF 방어를 소홀히 하는 경우가 많다(내부용이라 안전할 것이라는 오판). 내부 사용자도 피싱 링크를 클릭하면 동일하게 노출된다.
 
 ## 심화 Q&A
@@ -91,7 +91,7 @@ A. 이론적으로는 크로스 사이트 요청에 쿠키가 전혀 첨부되�
 A. Stored XSS는 한 번 저장한 입력이 여러 사용자에게 반복 노출될 수 있어 피해 범위와 지속성이 커지기 쉽다. 그렇다고 Reflected XSS가 반드시 직접 링크 클릭을 요구하거나 피해가 더 작다는 뜻은 아니다. 조작된 폼 제출이나 공격자 사이트 방문에서 취약한 응답을 열게 하는 경로도 있다. 두 유형 모두 실행된 페이지의 권한으로 동작하므로, 저장 여부만으로 심각도를 정하지 않고 도달 가능한 사용자·관리자 권한·노출 데이터·실행 조건을 함께 평가한다.
 
 ### Q. CSP(Content Security Policy)를 `script-src 'unsafe-inline'`으로 설정하면 어떤 문제가 생기는가?
-A. `unsafe-inline`을 허용하면 인라인 `<script>` 태그 실행이 허용되어, CSP가 막고자 하는 핵심 공격 벡터(주입된 인라인 스크립트 실행)를 그대로 열어두는 셈이 된다. Nonce(`script-src 'nonce-{random}'`)나 해시 기반 허용 방식을 사용해 서버가 발급한 신뢰할 수 있는 인라인 스크립트만 실행되도록 제한하는 것이 CSP 도입 취지에 맞다.
+A. CSP Level 3에서 `script-src`에 `'unsafe-inline'`만 두면 인라인 스크립트 실행을 허용한다. 같은 소스 목록에 nonce나 해시 출처가 있으면 이를 지원하는 브라우저는 `'unsafe-inline'`을 일괄 허용 규칙으로 적용하지 않는다. 실제 배포 정책과 지원 브라우저에서 승인한 스크립트만 실행되는지 확인한다.
 
 ### Q. 모바일 앱이나 서버 간 통신(server-to-server)에서는 CSRF를 신경 쓰지 않아도 되는 이유는?
 A. CSRF는 "브라우저가 쿠키를 자동으로 첨부하는 특성"을 전제로 성립하는 공격이다. 네이티브 모바일 앱이나 서버 간 API 호출은 브라우저의 쿠키 자동 첨부 메커니즘을 거치지 않고 명시적으로 인증 토큰을 구성해 전송하므로, 일반적인 브라우저 CSRF의 자동 자격 증명 전송 조건은 성립하지 않는다. 앱의 딥링크·WebView·외부 입력은 별도 평가한다. 다만 앱 내에 WebView를 임베드해 쿠키 기반 세션을 공유하는 하이브리드 구조라면 다시 CSRF 위협이 발생할 수 있다.
@@ -106,6 +106,7 @@ A. 자동으로 보장되지는 않는다. 사전 요청(Preflight)이 필요한
 
 ## 참고 자료
 
+- [Content Security Policy Level 3](https://www.w3.org/TR/CSP3/) — 보고 전용과 강제 헤더, 소스 목록의 인라인 허용 판정.
 - [OWASP Cross Site Scripting Prevention](https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html) — 출력 문맥·sanitizer·안전한 sink.
 - [OWASP Cross-Site Request Forgery Prevention](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html) — SameSite·token·CORS·simple request·custom header/preflight·client-side CSRF 경계.
 - [Spring Security CSRF](https://docs.spring.io/spring-security/reference/servlet/exploits/csrf.html) — 7.x safe methods·token lifecycle·DSL; Spring Security의 자동 자격증명·로그인/로그아웃 CSRF 보호.

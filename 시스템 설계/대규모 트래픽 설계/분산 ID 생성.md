@@ -1,7 +1,7 @@
 ---
 category: "시스템 설계/대규모 트래픽 설계"
 tags: ["system-design", "distributed-systems", "id-generation", "snowflake", "uuid"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # 분산 ID 생성
@@ -52,6 +52,8 @@ long id = (ts << 22) | (nodeId << 12) | sequence;
 
 상위 48비트로 대략적인 시간순 정렬이 가능해 v4보다 인덱스 지역성을 개선할 수 있다. 나머지 74비트는 랜덤으로 채우거나, 선택적인 sub-millisecond 시간(최대 12비트)·카운터·랜덤 조합을 쓸 수 있다. 같은 밀리초 안의 단조성은 구현 선택이며, 노드 간 시계 차이 때문에 전역 실제 생성 순서는 보장되지 않는다. UUID 저장 타입·문자열 형태는 v4와 같지만 v4만 허용하던 검증기·버전 가정은 바꿔야 한다.
 
+UUIDv7은 RFC 9562 §6.11의 바이트 정렬과 정규화한 문자열의 사전식 정렬을 지원한다. 밀리초 안의 순서, 머신 간 시계 차이, 데이터베이스 커밋 순서는 별도의 조건이다. `id`를 이벤트 발행 커서로 사용하기 전에 실제 커밋 순서와 늦게 도착한 행을 어떻게 처리할지 정한다. [[트랜잭셔널 아웃박스]]는 할당된 ID보다 늦게 커밋되는 행의 누락 문제를 다룬다.
+
 ### DB 구간 할당 방식
 
 여러 애플리케이션 노드가 매번 DB에 접근하지 않고, 한 번에 "1000~2000번 구간"처럼 번호 구간을 미리 할당받아 메모리에서 소진하는 방식이다. Meituan Leaf의 segment 모드가 이 방식의 사례다. DB 부하를 줄이지만 노드별 구간이 병렬로 소진되므로 전역 발급 순서나 연속 번호를 보장하지 않는다. 예를 들어 노드 A의 1001이 노드 B의 2001보다 늦게 발급될 수 있다. 단, 서버가 재시작되면 할당받은 구간 중 사용하지 않은 번호가 버려져 ID에 공백(gap)이 생길 수 있다.
@@ -99,7 +101,7 @@ Snowflake ID는 타임스탬프가 상위 비트에 그대로 드러나므로 �
 
 ## 참고 자료
 
-- [RFC 9562](https://www.rfc-editor.org/rfc/rfc9562.html) — UUID v4/v7 비트 구조·단조성 선택·정렬·보안 고려; UUIDv7 밀리초 내 추가 단조성 선택·카운터 overflow.
+- [RFC 9562](https://www.rfc-editor.org/rfc/rfc9562.html) — UUID v4/v7 비트 구조, 밀리초 내 단조성 선택과 카운터 오버플로, §6.11의 바이트·문자열 정렬, 보안 범위.
 - [Twitter Snowflake IdWorker](https://raw.githubusercontent.com/twitter-archive/snowflake/snowflake-2010/src/main/scala/com/twitter/service/snowflake/IdWorker.scala) — IdWorker 구현의 비트 배치·시계 역행·동기화·시퀀스 넘침.
 - [Meituan Leaf](https://github.com/Meituan-Dianping/Leaf) — segment 모드의 DB 구간 할당 및 Snowflake 모드 구분.
 - [PostgreSQL UUID Functions](https://www.postgresql.org/docs/18/functions-uuid.html) — 18 uuidv7 생성 함수.

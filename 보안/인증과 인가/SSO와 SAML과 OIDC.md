@@ -2,7 +2,7 @@
 category: "보안/인증과 인가"
 tags: ["security", "sso", "saml", "oidc", "federation", "identity"]
 aliases: ["Single Sign-On", "SSO", "SAML", "OIDC"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # SSO와 SAML과 OIDC
@@ -92,6 +92,14 @@ UserInfo를 추가로 조회했다면 응답의 `sub`가 이미 검증한 ID Tok
 
 허용 인증 경과 시간을 `max_age`로 요청하면 반환 ID Token에 `auth_time`이 포함되어야 한다. 클라이언트는 기존 ID Token 검증에 더해 이 값을 자신의 재인증 정책과 대조한다. 로그인 화면을 거쳤다는 UI 흐름이나 로컬 세션 생성 시각만으로 최근 인증 조건을 충족했다고 판단하지 않는다. 재인증의 신선도와 MFA 등 인증 강도는 별도 조건이므로, 후자가 필요하면 IdP와 합의한 인증 컨텍스트도 검증한다.
 
+### OIDC 로그아웃의 적용 범위
+
+애플리케이션(Relying Party, RP)의 로컬 세션을 지워도 OpenID Provider(OP)의 브라우저 세션이 남으면 다음 로그인 요청에서 사용자 입력 없이 인증될 수 있다. RP-Initiated Logout을 지원한다면 로컬 세션을 종료하고, OP의 `end_session_endpoint`로 로그아웃을 요청한다. 로그아웃 뒤 복귀 주소는 OP에 미리 등록한 `post_logout_redirect_uri`를 사용한다.
+
+여러 RP의 로컬 세션을 끝내려면 OP의 로그아웃 통지와 각 RP의 처리가 필요하다. Front-Channel Logout은 브라우저를 경유하므로 iframe에서 쿠키 등 사이트 데이터가 제한되면 실패할 수 있다. Back-Channel Logout은 OP가 RP에 서명된 Logout Token을 직접 전달한다. RP는 서명·`iss`·`aud`·`iat`·`exp`를 검증한다. `events`에는 Back-Channel Logout 이벤트가 있어야 하고, `nonce`는 없어야 한다. 명세는 다른 용도의 JWT와 혼동을 줄이도록 헤더의 `typ`에 `logout+jwt`를 명시할 것을 권장한다. `sid`가 있으면 해당 OP 세션에 연결된 로컬 세션을 찾아 폐기하고, `sid` 없이 `sub`만 있으면 해당 `iss`와 `sub`에 연결된 RP 세션 전체가 대상이다.
+
+두 브라우저나 기기에서 로그인한 상태로 단일 세션 종료와 사용자 전체 종료를 각각 시험한다. 명세는 로그아웃한 세션에서 `offline_access` 없이 발급한 Refresh Token의 폐기를 권장한다. `offline_access`를 허용해 발급한 토큰은 일반적으로 유지한다. 이미 발급된 Access Token의 사용 가능 여부는 리소스 서버의 토큰 만료·폐기 정책에 달려 있다. [[세션 기반 인증과 토큰 기반 인증 비교]]에서 세션과 토큰의 수명 경계를 이어서 다룬다.
+
 ## 심화 Q&A
 
 ### Q. SAML과 OIDC 중 하나가 기술적으로 완전히 대체하지 못하고 공존하는 이유는?
@@ -126,6 +134,9 @@ A. SAML Web Browser SSO는 브라우저 중심 프로파일이라 모바일 앱�
 ## 참고 자료
 
 - [OIDC Core 1.0 errata set 2](https://openid.net/specs/openid-connect-core-1_0.html) — Core 1.0 errata 2의 code flow·ID token·iss/sub·UserInfo·pairwise sector·이메일 식별자·auth_time/acr/max_age·refresh 재인증 계약.
+- [OIDC RP-Initiated Logout 1.0](https://openid.net/specs/openid-connect-rpinitiated-1_0.html) — OP 로그아웃 요청과 등록된 복귀 주소.
+- [OIDC Front-Channel Logout 1.0](https://openid.net/specs/openid-connect-frontchannel-1_0.html) — 브라우저를 통한 로그아웃 통지와 서드파티 사이트 데이터 제한.
+- [OIDC Back-Channel Logout 1.0 errata set 1](https://openid.net/specs/openid-connect-backchannel-1_0.html) — Logout Token 검증·sid/sub별 로컬 세션 종료 범위.
 - [RFC 9700: OAuth Security BCP](https://www.rfc-editor.org/rfc/rfc9700.html) — code·PKCE·redirect URI·CSRF.
 - [RFC 8252: OAuth for Native Apps](https://www.rfc-editor.org/rfc/rfc8252.html) — 외부 사용자 에이전트.
 - [OWASP SAML Security](https://cheatsheetseries.owasp.org/cheatsheets/SAML_Security_Cheat_Sheet.html) — 서명·Audience·Recipient·InResponseTo·재생 검증.

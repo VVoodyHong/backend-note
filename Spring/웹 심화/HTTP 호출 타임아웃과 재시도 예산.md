@@ -2,7 +2,7 @@
 category: "Spring/웹 심화"
 tags: ["spring", "http-client", "webclient", "timeout", "retry", "안정성"]
 aliases: ["HTTP 타임아웃", "재시도 예산"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # HTTP 호출 타임아웃과 재시도 예산
@@ -63,10 +63,11 @@ RFC 9110의 `Retry-After`는 HTTP 날짜(`HTTP-date`) 또는 음이 아닌 정�
 
 - **중복 실행**: 응답을 못 받았어도 원격 서버가 커밋했을 수 있다. 주문·결제·상태 변경은 [[멱등성 키 설계]]처럼 중복 요청을 구별할 계약이 필요하다.
 - **재시도 위치**: 게이트웨이·서비스·SDK가 각자 재시도하면 시도 수가 곱해질 수 있다. 기본 자동 재시도까지 포함해 한 요청의 실제 시도 수를 측정한다. Reactor Netty도 특정 연결 reset에 한 번 재시도하는 동작을 제공한다.
-- **부하 제한**: 풀 크기·대기열·동시 호출 제한을 함께 둔다. 모든 요청이 즉시 재시도하면 실패한 서버에 부하가 집중되므로 백오프(Backoff)와 지터(Jitter)를 사용한다.
+- **부하 제한** — Reactor Netty 1.3.8에서 `maxConnections`는 연결 풀의 연결 상한이고, `pendingAcquireMaxCount`와 `pendingAcquireTimeout`은 연결을 기다릴 수 있는 요청 수와 시간의 상한이다. `pendingAcquireMaxCount=-1`은 대기 요청 수를 무제한으로 둔다. 동시 호출 수, 대기열, 대기 시간을 함께 제한한다. 포화로 연결을 구하지 못한 요청을 같은 풀에 즉시 재시도하면 대기와 실패가 늘어날 수 있다. 복구 가능성을 확인한 오류에 백오프(Backoff)와 지터(Jitter)를 적용한다.
 - **취소의 범위**: 로컬 구독 취소는 원격 트랜잭션 롤백 명령이 아니다. 호출자가 포기한 뒤에도 원격 작업이 완료될 수 있다. 완료 여부 조회와 재조정 경로를 마련한다.
 - **관측**: 풀 대기·연결·응답 지연·시도 횟수·전체 지연을 나눠 본다. 최종 성공률만 보면 재시도가 가린 성능 저하를 놓친다.
 - **구현별 차이**: RestClient도 같은 설계 원칙을 따르지만 요청 팩토리별 설정 API와 취소 효과가 다르다. Reactor의 연산자 이름을 동기 클라이언트의 설정값에 그대로 대응시키지 않는다.
+- **Framework 7.1의 0초 설정**: Spring HTTP 클라이언트 지원의 연결·읽기·블로킹 타임아웃에서 값 0은 시간 제한을 끈다. 이전 버전의 Jetty 요청 팩토리는 읽기 제한 `Duration.ZERO`에서 요청을 실패시켰고, 리액티브 HTTP 서비스 어댑터의 블로킹 제한에도 같은 차이가 있었다. 7.1에서는 음수와 0밀리초로 잘리는 하위 밀리초 값도 거부한다. 설정을 생략한 기본값과 명시적인 0을 구분하고, 장애 시에도 상위 요청 데드라인이 적용되는지 검증한다.
 
 ## 심화 Q&A
 
@@ -92,12 +93,13 @@ A. 원격 작업이 아직 실행 중이면 같은 작업이 겹치고, 풀 대�
 
 ## 참고 자료
 
-적용 범위: Spring Framework 7.0.9, Reactor Netty 1.3.7, Reactor Core 3.8.7 및 HTTP RFC 9110.
+적용 범위: Spring Framework 7.0.9·7.1, Reactor Netty 1.3.7의 제한 기본값과 1.3.8의 풀 대기열 계약, Reactor Core 3.8.7 및 HTTP RFC 9110.
 
-- [Reactor Netty HTTP Client](https://projectreactor.io/docs/netty/release/reference/http-client.html#timeout-configuration) — 연결·풀·응답 제한의 범위와 기본값.
-- [HttpClient API](https://projectreactor.io/docs/netty/release/api/reactor/netty/http/client/HttpClient.html) — responseTimeout과 disableRetry.
-- [Mono API](https://projectreactor.io/docs/core/release/api/reactor/core/publisher/Mono.html) — timeout과 재구독.
-- [Flux API](https://projectreactor.io/docs/core/release/api/reactor/core/publisher/Flux.html) — timeout과 재구독.
-- [RetryBackoffSpec](https://projectreactor.io/docs/core/release/api/reactor/util/retry/RetryBackoffSpec.html) — 재시도 횟수·필터·백오프·지터.
-- [RFC 9110 §9.2.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.2) — 멱등성과 자동 재시도 조건.
-- [RFC 9110 §10.2.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3) — Retry-After의 날짜/초 형식·단위·응답 수신 기준.
+- [Spring Framework 7.1 릴리스 노트](https://github.com/spring-projects/spring-framework/wiki/Spring-Framework-7.1-Release-Notes#consistent-handling-of-0-timeouts-in-http-clients) — Spring HTTP 클라이언트의 0·음수·하위 밀리초 타임아웃 처리.
+- [Reactor Netty 1.3.7 HTTP Client](https://projectreactor.io/docs/netty/1.3.7/reference/http-client.html#timeout-configuration) — 연결·풀·응답 제한의 범위와 기본값.
+- [ConnectionProvider 1.3.8 소스](https://github.com/reactor/reactor-netty/blob/v1.3.8/reactor-netty-core/src/main/java/reactor/netty/resources/ConnectionProvider.java) — 대기열 수·시간 한도와 무제한 대기열 설정.
+- [Reactor Netty 1.3.8 HttpClient API](https://projectreactor.io/docs/netty/1.3.8/api/reactor/netty/http/client/HttpClient.html) — responseTimeout과 disableRetry.
+- [Mono 3.8.7 API](https://projectreactor.io/docs/core/3.8.7/api/reactor/core/publisher/Mono.html) — timeout과 재구독.
+- [Flux 3.8.7 API](https://projectreactor.io/docs/core/3.8.7/api/reactor/core/publisher/Flux.html) — timeout과 재구독.
+- [RetryBackoffSpec 3.8.7 API](https://projectreactor.io/docs/core/3.8.7/api/reactor/util/retry/RetryBackoffSpec.html) — 재시도 횟수·필터·백오프·지터.
+- [RFC 9110 §9.2.2·§10.2.3](https://www.rfc-editor.org/rfc/rfc9110.html) — 멱등성과 자동 재시도 조건, Retry-After의 날짜·초 형식과 응답 수신 기준.

@@ -2,7 +2,7 @@
 category: "인프라와 운영/관측성 심화"
 tags: ["operations", "observability", "distributed-tracing", "opentelemetry", "context-propagation"]
 aliases: ["Trace Context Propagation", "트레이스 컨텍스트 전파"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # 분산 트레이스 ID 전파
@@ -27,7 +27,7 @@ tracestate: vendora=value1,vendorb=value2   # 벤더별 부가 정보, 순서 �
 ```
 
 - `traceparent`: 트레이스를 식별하는 핵심 정보. 수신 측은 이 parent-id를 부모로 삼아 새 span-id를 발급하고, 자신이 하위 호출로 넘길 때는 자신의 span-id로 갱신해서 내려보낸다.
-- `tracestate`: 벤더 고유 데이터의 컨테이너. 정상 엔트리는 순서를 유지해 전파하는 것이 원칙이지만 용량 제한·신뢰 경계에 따른 제거가 가능하며, 자신이 값을 갱신하면 자기 엔트리를 맨 앞으로 옮긴다(W3C Trace Context 스펙의 "Mutating the tracestate field" 규칙). 헤더 이름 자체는 HTTP 스펙에 따라 대소문자를 구분하지 않으므로 구현체 간 대소문자 표기가 달라도 문제되지 않는다.
+- `tracestate`: 벤더 고유 데이터의 컨테이너. 정상 엔트리는 순서를 유지해 전파하는 것이 원칙이지만 용량 제한·신뢰 경계에 따른 제거가 가능하며, 자신이 값을 갱신하면 자기 엔트리를 맨 앞으로 옮긴다(W3C Trace Context 스펙의 "Mutating the tracestate field" 규칙). 헤더 이름은 대소문자를 구분하지 않는다. W3C Trace Context Level 1은 `tracestate`가 여러 헤더 필드로 도착하면 순서대로 합치도록 요구한다. `traceparent`가 유효하면 잘못된 `tracestate` 값만으로 부모 연결을 끊지 않는다.
 - **Baggage**: `traceparent`/`tracestate`와는 별개의 W3C 스펙(`baggage` 헤더)으로, 스팬을 연결하는 용도가 아니라 "고객 등급", "기능 플래그" 같은 애플리케이션 레벨 키-값을 서비스 경계 너머로 전달하는 용도다. 트레이스 컨텍스트와 혼동하지 않아야 한다.
 
 과거 Zipkin 계열에서 쓰던 B3 포맷(`X-B3-TraceId`, `X-B3-SpanId`, `X-B3-Sampled`)은 헤더 이름과 필드 구조가 달라 W3C 포맷만 이해하는 서비스와 섞이면 트레이스가 그 경계에서 새로 시작된다. 레거시-신규 혼재 기간에는 propagator를 멀티 포맷(B3 + W3C 동시 파싱/전파)으로 설정해야 한다.
@@ -76,9 +76,15 @@ Kafka는 `ProducerRecord.headers()`에 `traceparent`를 바이트 배열로 심�
 
 ### 샘플링 결정의 전파
 
-`trace-flags`의 `01` 비트(sampled)는 최초 진입점에서 결정된 뒤 하위 서비스에서 부모 기반 샘플링 정책으로 존중하는 것이 보통이지만 W3C가 절대 불변으로 규정하지는 않는다. 중간 서비스가 임의로 샘플링 여부를 재결정하면 트레이스 트리의 일부만 남는 반쪽짜리 트레이스가 만들어진다. Head-based 샘플링에서는 이 플래그가 곧 최종 결정이고, Tail-based 샘플링에서는 일단 모든 스팬을 전파/버퍼링한 뒤 수집기(collector) 단에서 사후 결정한다.
+`trace-flags`의 `01` 비트(sampled)는 최초 진입점에서 결정된 뒤 하위 서비스에서 부모 기반 샘플링 정책으로 존중하는 것이 보통이지만 W3C가 절대 불변으로 규정하지는 않는다. 중간 서비스가 임의로 샘플링 여부를 재결정하면 트레이스 트리의 일부만 남는 반쪽짜리 트레이스가 만들어진다. 헤드 샘플링(head sampling)만 쓰고 하위 서비스가 부모 결정을 따르면 루트에서 기록 여부가 정해진다. 테일 샘플링(tail sampling)은 수집기(collector)에 도착한 스팬을 모아 보관 여부를 다시 판단한다. 하위 서비스의 SDK 샘플러나 exporter가 이미 버린 스팬은 수집기가 복구할 수 없다.
 
-traceparent v00의 ID는 정해진 길이의 소문자 16진수이며 all-zero ID는 유효하지 않다. tracestate key의 문법도 소문자 기반이므로 HTTP 헤더 이름의 대소문자 무관 규칙과 구분한다. OpenTelemetry 메시징의 단일 메시지 parent 관계와 여러 메시지의 span links는 계측 규약에 맞춰 선택하며, batch가 반드시 서로 다른 trace라는 가정은 하지 않는다. tail sampling은 head에서 이미 버린 span을 복원할 수 없다.
+Collector Contrib 0.166.0의 `tail_sampling`은 같은 트레이스 ID의 스팬이 한 인스턴스에 모여야 완전한 상태로 판단할 수 있다. 기본 `trace-complete` 전략은 `decision_wait` 타이머에서 그때까지 모은 스팬으로 결정한다. 늦게 온 스팬은 기존 결정이 남아 있으면 이를 따른다. 결정 캐시가 없고 버퍼에서도 결정이 밀려났으면 늦게 도착한 부분만으로 새로 판단해 트레이스 일부만 남을 수 있다. 부하가 `num_traces`를 넘으면 판단 전에 밀려나는 트레이스도 있으므로 스팬 도착 지연과 샘플링 전 축출을 같이 관측한다.
+
+같은 버전의 Collector `load_balancing` exporter는 트레이스에서 기본적으로 `traceID`로 라우팅한다. 라우팅 인스턴스가 같은 백엔드 집합을 보면 서비스가 달라도 같은 ID의 스팬을 같은 대상으로 보낸다. `service`를 키로 쓰거나 백엔드 집합이 바뀌면 한 트레이스가 여러 수집기에 나뉠 수 있다. tail sampling 앞에서 라우팅할 때는 확장·축소 시점의 백엔드 목록과 누락된 스팬을 함께 확인한다.
+
+0.166.0의 `load_balancing` 소스는 바깥쪽 exporter에 기본 메모리 큐를 설정한다. 이 큐가 요청을 받으면 수신 요청이 성공해도, 내부 OTLP exporter가 선택한 백엔드의 장애로 나중에 버릴 수 있다. 바깥 큐 수락, 선택한 백엔드의 전달 결과와 두 exporter 층의 재시도 설정을 따로 본다.
+
+traceparent v00의 ID는 정해진 길이의 소문자 16진수이며 all-zero ID는 유효하지 않다. tracestate key의 문법도 소문자 기반이므로 HTTP 헤더 이름의 대소문자 무관 규칙과 구분한다. OpenTelemetry 메시징의 단일 메시지 parent 관계와 여러 메시지의 span links는 계측 규약에 맞춰 선택하며, 배치에 있는 메시지는 동일하거나 서로 다른 트레이스에 속할 수 있다. 테일 샘플링 수집기를 여러 인스턴스로 띄울 때는 한 trace ID의 스팬을 같은 인스턴스로 보내도록 구성한다.
 
 ## 실무 관점
 - **자동 계측을 우선 신뢰하되 경계 지점을 목록화한다.** Spring Boot Micrometer와 OpenTelemetry Java Agent는 서로 다른 계측 범위를 갖는다. HTTP·JDBC·Kafka·gRPC별 지원·builder 사용·Observation 활성화를 확인해야 하며 Tracing 의존성만으로 모두 계측되지는 않는다. 문제는 항상 "표준을 벗어난 지점"—커스텀 스레드 풀, 직접 만든 큐, 서드파티 SDK 내부 콜백—에서 생긴다.
@@ -88,11 +94,15 @@ traceparent v00의 ID는 정해진 길이의 소문자 16진수이며 all-zero I
 - **튜닝/설정 포인트**: OpenTelemetry SDK의 `propagators` 설정(`tracecontext`, `baggage`, `b3` 등 콤마 구분 나열로 다중 포맷 동시 지원 가능), Spring `ThreadPoolTaskExecutor`에 `TaskDecorator` 등록, WebFlux에서는 Reactor `Context` 기반 전파 확인.
 - **보안 관점**: `baggage` 헤더는 애플리케이션 값을 그대로 실어 나르므로 개인정보나 민감한 값을 담지 않는다. 외부로 나가는 요청에도 그대로 전파되기 때문에 서드파티에 내부 정보가 유출될 수 있다.
 
+OpenTelemetry Go 1.44.0의 `TraceContext`는 `HeaderCarrier`에서 `tracestate`의 첫 값을 읽는다. 여러 헤더 필드를 받을 수 있는 경계에서는 계측이 값을 순서대로 합쳐 전달하는지 확인한다. 같은 버전의 `Baggage`는 `HeaderCarrier`의 전체 값 목록을 이용하므로 두 헤더의 수신 동작을 따로 검증한다.
+
 ### 재사용 워커에서는 주입 뒤 복원까지 확인한다
 
 OpenTelemetry Java 1.55.0에서 `makeCurrent()`가 반환한 `Scope`를 닫으면 이전 컨텍스트가 복원된다. 닫지 않으면 같은 풀 스레드를 쓰는 다음 요청에 앞 요청의 값이 남아 트레이스가 섞일 수 있다. 단순히 trace ID가 보이는지만 확인하지 말고, 예외를 낸 요청 다음에 다른 요청을 같은 워커로 실행해 오염 여부를 검사한다.
 
 기존 예제의 `Context.wrap(Runnable)`은 작업 실행을 try-with-resources로 감싸므로 예외가 나도 scope를 복원한다. 수동 `makeCurrent()`에도 같은 수명 관리를 적용한다. 중첩된 상위 컨텍스트가 있을 수 있으므로 작업 종료 때 무조건 빈 컨텍스트로 덮는 방식으로 대체하지 않는다.
+
+W3C Baggage 후보 권고안 §3.3.2에서 전파해야 하는 범위는 결합된 헤더 문자열이 64개 항목 이하이고 8192바이트 이하인 경우다. 한도를 넘으면 구현이 항목을 버릴 수 있으므로 업무에 필요한 필수 데이터의 전달을 baggage에 의존하지 않는다. 서비스 경계에서는 목적지별로 필요한 항목만 전파한다.
 
 외부에서 받은 baggage에는 값의 발급자를 증명하는 무결성 검사가 기본 제공되지 않는다. 따라서 tenant·role 등의 문자열을 그대로 인가 근거로 쓰지 않고 인증 결과와 서버 측 정책으로 판단한다. 전파할 수 있는 값과 믿고 권한을 부여할 수 있는 값은 구분한다.
 
@@ -125,9 +135,14 @@ tracestate는 트레이싱 벤더/시스템이 스팬 연결과 관련된 자기
 
 ## 참고 자료
 
-- [W3C Trace Context Level 1](https://www.w3.org/TR/trace-context/) — traceparent·tracestate 문법·sampled 변경 규칙.
+- [W3C Trace Context Level 1](https://www.w3.org/TR/trace-context/) — `traceparent`·`tracestate` 검증, 여러 헤더 필드의 결합, sampled 변경 규칙.
+- [W3C Baggage 후보 권고안 §3.3.2](https://www.w3.org/TR/baggage/#limits) — 결합 헤더의 항목 수·바이트 수와 초과분 처리.
 - [OpenTelemetry Context Propagation](https://opentelemetry.io/docs/concepts/context-propagation/) — 프로세스 내외 context·baggage.
+- [OpenTelemetry Go v1.44.0 propagation](https://github.com/open-telemetry/opentelemetry-go/tree/v1.44.0/propagation) — `TraceContext`와 `Baggage`가 헤더 필드 값을 읽는 방식.
 - [OpenTelemetry Messaging Spans](https://opentelemetry.io/docs/specs/semconv/messaging/messaging-spans/) — semantic conventions·batch links; 개발 중 messaging 규약의 Process/Receive link 기본·단일 메시지 parent 선택.
 - [OpenTelemetry Sampling](https://opentelemetry.io/docs/concepts/sampling/) — head/tail sampling 조건.
+- [Collector Contrib Load Balancing Exporter 0.166.0](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.166.0/exporter/loadbalancingexporter/README.md) — `traceID` 기본 라우팅, 백엔드 집합 변경과 exporter 두 층.
+- [Collector Contrib `load_balancing` factory 0.166.0](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/v0.166.0/exporter/loadbalancingexporter/factory.go#L41-L54) — 바깥쪽 exporter의 기본 큐 설정.
+- [Collector Contrib Tail Sampling Processor 0.166.0](https://raw.githubusercontent.com/open-telemetry/opentelemetry-collector-contrib/v0.166.0/processor/tailsamplingprocessor/README.md) — 동일 트레이스 라우팅, 기본 결정 타이머, 버퍼 한도와 지연 스팬의 결정 캐시.
 - [OpenTelemetry Java v1.55.0 Context 고정 소스](https://raw.githubusercontent.com/open-telemetry/opentelemetry-java/v1.55.0/context/src/main/java/io/opentelemetry/context/Context.java) — OpenTelemetry Java 1.55.0의 makeCurrent·Scope.close·wrap과 복원.
 - [OTel Baggage 보안 고려사항](https://opentelemetry.io/docs/concepts/signals/baggage/) — Baggage의 기본 무결성 검사 부재·보안 고려사항.

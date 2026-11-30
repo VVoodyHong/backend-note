@@ -1,7 +1,7 @@
 ---
 category: "Spring/설정과 확장"
 tags: ["spring", "conditional", "bean", "configuration"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # Conditional과 조건부 빈
@@ -68,7 +68,7 @@ ProfileCondition은 ConfigurationCondition이 아닌 일반 Condition이다. 단
 
 ## 실무 관점
 
-- `@ConditionalOnProperty`의 기본 판정은 “값이 존재하고 false가 아님”이다. 임의 문자열도 통과할 수 있으므로 boolean 기능 스위치는 `havingValue="true"`와 누락 정책 `matchIfMissing`을 명시한다. 여러 `name`을 지정하면 전부 만족해야 한다. `values[0]` 같은 컬렉션 원소 속성의 존재를 부모 `values` 조건으로 판정하지 않는다(Boot 4.1.1).
+- `@ConditionalOnProperty`의 기본 판정은 “값이 존재하고 false가 아님”이다. 여러 `name`을 지정하면 모두 만족해야 하고, 부모 이름 조건으로 `values[0]` 같은 컬렉션 원소의 존재를 검사할 수 없다. 기능 스위치는 `havingValue="true"`로 의도를 밝히거나 Boot 3.5 이상에서 `@ConditionalOnBooleanProperty`를 사용한다. 후자는 기본적으로 값이 없으면 매칭하지 않고 `true`일 때만 매칭한다. 누락을 허용해야 하는 기능은 `matchIfMissing`을 명시한다.
 - AOT 모드에서는 빈 존재를 결정하는 프로파일·조건부 속성을 **빌드 시점**에 평가한다. 실행 때 속성만 변경하여 빈 집합을 바꿀 수 있다고 가정하지 않는다. 이미 선택된 빈의 일반 런타임 값 바인딩과는 구분한다. [[Spring AOT와 네이티브 이미지]] 참고.
 
 - 직접 `Condition` 구현체를 만드는 경우는 대부분 사내 공용 스타터(starter)나 라이브러리를 배포할 때다. 애플리케이션 코드 레벨에서는 `@Profile`, `@ConditionalOnProperty` 등 Spring Boot가 제공하는 조건 애노테이션 조합으로 대부분 해결되며, 커스텀 `Condition` 클래스를 직접 작성할 일은 드물다.
@@ -114,4 +114,5 @@ A. `ApplicationContextRunner`는 필요한 설정 클래스와 프로퍼티만 �
 - [ConfigurationPhase API](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/context/annotation/ConfigurationCondition.ConfigurationPhase.html) — parse/register 단계 차이.
 - [자동 구성](https://docs.spring.io/spring-boot/reference/features/developing-auto-configuration.html) — 빈 조건의 권장 위치와 순서.
 - [ConditionalOnProperty API](https://docs.spring.io/spring-boot/api/java/org/springframework/boot/autoconfigure/condition/ConditionalOnProperty.html) — havingValue·matchIfMissing·다중 이름·컬렉션 속성의 한계.
+- [ConditionalOnBooleanProperty API](https://docs.spring.io/spring-boot/api/java/org/springframework/boot/autoconfigure/condition/ConditionalOnBooleanProperty.html) — Boot 3.5 도입과 기본 `true`·누락 조건.
 - [Framework AOT](https://docs.spring.io/spring-framework/reference/core/aot.html) — AOT 빌드 시 빈 집합 결정.

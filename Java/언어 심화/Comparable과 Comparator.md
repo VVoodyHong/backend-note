@@ -1,7 +1,7 @@
 ---
 category: "Java/언어 심화"
 tags: ["java", "comparable", "comparator", "정렬", "컬렉션"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Comparable과 Comparator
@@ -41,7 +41,7 @@ public class Employee implements Comparable<Employee> {
 ```java
 Comparator<Employee> byDeptThenSalaryDesc =
     Comparator.comparing(Employee::getDepartment)
-              .thenComparing(Employee::getSalary, Comparator.reverseOrder());
+              .thenComparing(Comparator.comparingInt(Employee::getSalary).reversed());
 
 employees.sort(byDeptThenSalaryDesc);
 ```
@@ -71,7 +71,7 @@ flowchart LR
 `TreeSet`은 원소의 중복 여부를 `equals()`가 아니라 `compareTo() == 0`으로 판단한다. 예를 들어 이름이 다르지만 우연히 같은 정렬 키(예: 생일)를 가진 두 객체를 `TreeSet`에 넣으면, `equals()`로는 서로 다른 객체임에도 `compareTo()`가 0을 반환해 두 번째 삽입이 무시된다. `List` 기반 코드에서는 정상 동작하다가 `TreeSet`/`TreeMap`으로 자료구조를 바꾸는 순간 이런 데이터 유실이 드러나는 경우가 실무에서 흔하다.
 
 ### Q. Comparator.comparing()으로 만든 정렬 기준이 null 값을 만나면 어떻게 처리해야 하는가?
-키 추출 결과가 `null`일 수 있다면 `Comparator.nullsFirst()`/`Comparator.nullsLast()`로 감싸야 한다. 그렇지 않으면 내부적으로 `Comparable.compareTo()`를 호출하는 시점에 `NullPointerException`이 발생한다. `Comparator.comparing(Employee::getMiddleName, Comparator.nullsLast(Comparator.naturalOrder()))`처럼 명시적으로 null 정책을 선언하는 것이 안전하다.
+키 추출 결과가 `null`일 수 있다면 `Comparator.nullsFirst()`/`Comparator.nullsLast()`로 감싸야 한다. 그렇지 않으면 내부적으로 `Comparable.compareTo()`를 호출하는 시점에 `NullPointerException`이 발생한다. `Comparator.comparing(Employee::getMiddleName, Comparator.nullsLast(Comparator.naturalOrder()))`에서 안쪽 `nullsLast()`는 이름이 `null`인 경우에 적용된다. 직원 객체 자체가 `null`일 수 있다면 완성한 `Comparator<Employee>`도 `Comparator.nullsLast(...)`로 감싼다.
 
 ### Q. thenComparing()을 여러 번 연결할 때 순서가 결과에 어떤 영향을 주는가?
 `thenComparing()`은 앞선 비교 결과가 0(동률)일 때만 다음 기준을 적용한다. 따라서 가장 우선순위가 높은 정렬 기준을 첫 `comparing()`에, 그다음 우선순위를 이어지는 `thenComparing()`에 순서대로 배치해야 한다. 순서를 바꾸면 "부서 우선, 그다음 연봉" 정렬과 "연봉 우선, 그다음 부서" 정렬처럼 완전히 다른 결과가 나온다.

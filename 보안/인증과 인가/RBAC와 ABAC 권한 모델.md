@@ -2,7 +2,7 @@
 category: "보안/인증과 인가"
 tags: ["security", "authorization", "rbac", "abac", "access-control"]
 aliases: ["RBAC", "ABAC"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # RBAC와 ABAC 권한 모델
@@ -89,7 +89,7 @@ A. 초기에는 "관리자/일반 사용자"처럼 역할이 단순하지만, �
 A. ADMIN이 MANAGER의 모든 권한을 자동으로 포함하도록 계층을 두면 역할 수는 줄지만, 하위 역할에 권한을 추가할 때 그 역할을 포함하는 상위 역할에도 의도치 않게 전파되거나, 반대로 특정 하위 권한만 상위에서 제외하고 싶은 예외 상황을 표현하기 어려워진다. 계층이 깊어질수록 실제로 어떤 역할이 어떤 권한을 갖는지 추적하기 어려워지므로, 계층은 얕게 유지하고 세밀한 예외는 별도 정책으로 처리하는 것이 안전하다.
 
 ### Q. ABAC 정책 평가를 애플리케이션 코드에 흩어 두는 것과 외부 정책 엔진(OPA 등)으로 분리하는 것의 트레이드오프는?
-A. 코드에 흩어 두면 초기 구현이 빠르고 별도 인프라가 필요 없지만, 정책이 늘어날수록 여러 서비스에 동일한 규칙이 중복되고 변경 시 배포가 필요해 감사·일관성 확보가 어려워진다. 외부 정책 엔진으로 분리하면 정책을 선언적으로 한 곳에서 관리하고 무중단으로 갱신할 수 있지만, 네트워크 호출 지연(PDP 조회)과 별도 운영 부담이 추가된다. 정책 수가 적고 변경이 드물면 코드 내 구현, 정책이 자주 바뀌고 여러 서비스가 공유해야 하면 외부 엔진이 유리하다.
+A. 코드에 흩어 두면 초기 구현이 빠르고 별도 인프라가 필요 없지만, 정책이 늘어날수록 여러 서비스에 동일한 규칙이 중복되고 변경 시 배포가 필요해 감사·일관성 확보가 어려워진다. 정책 엔진을 사용하면 여러 서비스에서 같은 규칙과 버전을 배포할 수 있다. 평가를 중앙 서비스에 모으면 요청마다 원격 호출 지연과 가용성 의존성이 생긴다. OPA를 애플리케이션 옆에 두면 평가 요청을 로컬에서 처리할 수 있지만, 각 인스턴스에 정책과 속성 데이터의 버전을 배포하고 반영 상태를 확인해야 한다. 정책 수가 적고 변경이 드물면 코드 내 구현, 정책이 자주 바뀌고 여러 서비스가 공유해야 하면 외부 엔진이 유리하다.
 
 ### Q. RBAC 환경에서 권한 상승(privilege escalation) 취약점이 흔히 발생하는 지점은 어디인가?
 A. 프런트엔드에서만 역할별 UI를 숨기고 서버 API 엔드포인트에는 역할 검사를 누락하는 경우, 클라이언트가 요청을 직접 조작해 권한 없는 API를 호출할 수 있다. 또한 역할을 클라이언트가 보낸 요청 파라미터(JWT 클레임 등)에서 그대로 신뢰하고 서버 측 재검증을 생략하면, 토큰을 조작해 역할을 위조하는 공격에 노출된다. 모든 인가 판단은 반드시 서버 측에서, 신뢰할 수 있는 소스(DB 조회 또는 서명 검증된 클레임)로 수행해야 한다.
@@ -108,6 +108,7 @@ A. 매 요청마다 DB에서 권한을 조회하면 정확하지만 지연시간
 
 ## 참고 자료
 
-- [OWASP Authorization](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html) — 모든 요청·객체의 인가·기본 거부·안전한 실패; 정책 캐시와 집행 설계의 근거.
-- [Spring Security Method Security](https://docs.spring.io/spring-security/reference/servlet/authorization/method-security.html) — 7.x @EnableMethodSecurity·hasRole·SpEL.
-- [Spring Security 7.1.1 Method Security: Using Method Parameters](https://docs.spring.io/spring-security/reference/servlet/authorization/method-security.html#using_method_parameters) — Spring Security 7.1.1의 @P·컴파일 파라미터 이름 사용 전제.
+- [NIST SP 800-162](https://csrc.nist.gov/pubs/sp/800/162/upd2/final) — 주체·자원·행위·환경 속성과 정책을 이용한 ABAC의 정의.
+- [OWASP Authorization](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html) — 요청·객체별 인가 검사와 기본 거부 원칙.
+- [Spring Security 7.1 Method Security](https://docs.spring.io/spring-security/reference/7.1/servlet/authorization/method-security.html) — `@EnableMethodSecurity`, `hasRole`, SpEL 및 인자 이름을 해석하는 조건.
+- [OPA Deployment](https://www.openpolicyagent.org/docs/deploy) — 정책 평가를 애플리케이션 가까이 배치하는 구성과 원격 배치의 운영 차이.

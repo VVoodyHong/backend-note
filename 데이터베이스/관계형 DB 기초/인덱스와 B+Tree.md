@@ -2,7 +2,7 @@
 category: "데이터베이스/관계형 DB 기초"
 tags: ["database", "index", "b-plus-tree", "성능튜닝", "rdb"]
 aliases: ["B+Tree", "B+ 트리"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # 인덱스와 B+Tree
@@ -65,6 +65,8 @@ A. 대표적으로 (1) 테이블 통계 정보(statistics)가 오래되어 옵�
 ### Q. 유니크 인덱스(unique index)와 일반 인덱스는 내부 구조상 무엇이 다른가?
 A. 구조 자체는 동일한 B+Tree이지만, 유니크 인덱스는 삽입 시마다 중복 값 검사를 위해 잠금 범위가 넓어질 수 있고(예: InnoDB의 넥스트 키 락과 상호작용), 값의 중복이 없다는 것이 보장되므로 옵티마이저가 유니크 키 전체에 대한 비-NULL 등호 조회는 최대 1건이라고 판단하고 실행 계획을 더 저렴하게 추정한다.
 
+PostgreSQL 19 B-tree에서는 같은 키 값의 여러 인덱스 항목을 키 하나와 행 위치(TID) 목록으로 합치는 중복 제거(deduplication)가 기본 활성화된다. 유니크 인덱스에도 이전 행 버전의 항목이 일시적으로 남아 이 최적화가 적용될 수 있다. `INCLUDE`가 있는 인덱스는 중복 제거를 지원하지 않으므로, 중복이 많은 키에 포함 컬럼을 추가할 때는 커버링 효과와 인덱스 크기를 함께 측정한다.
+
 ### Q. 인덱스가 너무 많은 테이블에서 발생하는 성능 문제를 어떻게 진단하는가?
 A. 쓰기 지연(INSERT/UPDATE/DELETE 응답 시간 증가), 저장 엔진의 redo·WAL 증가(행 기반 binlog가 보조 인덱스 수만큼 직접 늘어나는 것은 아님), 버퍼 풀 캐시 히트율 저하 등의 증상이 나타난다. 쿼리 로그와 통계(`performance_schema`, `pg_stat_user_indexes`)의 사용 빈도 외에도 관찰 기간·제약 유지 여부를 확인해 인덱스 삭제 후보를 정하고, 비슷한 컬럼 조합의 인덱스는 하나의 복합 인덱스로 통합할 수 있는지 검토한다.
 
@@ -82,4 +84,5 @@ A. 쓰기 지연(INSERT/UPDATE/DELETE 응답 시간 증가), 저장 엔진의 re
 - [PostgreSQL 18 Constraints](https://www.postgresql.org/docs/18/ddl-constraints.html) — UNIQUE와 NULL.
 - [PostgreSQL 18 Index Statistics](https://www.postgresql.org/docs/18/monitoring-stats.html#MONITORING-PG-STAT-ALL-INDEXES-VIEW) — 조회 통계의 의미와 관찰 범위.
 - [PostgreSQL 18 Unique Indexes](https://www.postgresql.org/docs/18/indexes-unique.html) — 인덱스의 유일성 보장 역할.
+- [PostgreSQL 19 B-tree Deduplication](https://www.postgresql.org/docs/19/btree.html#BTREE-DEDUPLICATION) — 중복 키의 TID 목록, 유니크 인덱스의 행 버전 처리와 INCLUDE 제약.
 - [MySQL 8.4 InnoDB Multi-Versioning](https://dev.mysql.com/doc/refman/8.4/en/innodb-multi-versioning.html) — 삭제 표시·페이지 변경 시 보조 인덱스에서 clustered index·undo로 가시성 확인.

@@ -1,7 +1,7 @@
 ---
 category: "Java/언어 심화"
 tags: ["java", "enum", "디자인패턴", "타입안전성"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Enum 활용법
@@ -25,10 +25,11 @@ public enum Operation {
 
 각 상수는 실제로는 `Operation`의 익명 하위 클래스 인스턴스이며, 컴파일러는 이를 `public static final Operation PLUS = ...;` 형태로 생성한다. 생성자는 암묵적으로 `private`이라 외부에서 `new Operation(...)`을 호출할 수 없고, 인스턴스는 해당 enum 클래스의 초기화(initialization) 시점에 한 번씩 생성된다. `Operation`은 `apply()`를 `abstract` 메서드로 선언하고 각 상수가 이를 개별 구현하는 구조라서, 컴파일 결과 `abstract class Operation extends Enum<Operation>`이 되고 `PLUS`/`MINUS`/`TIMES`는 각각 이를 상속한 익명 하위 클래스 인스턴스로 생성된다. 아래 `MemberGrade`처럼 구현한 인터페이스의 메서드를 enum 자신이 구현하지 않고 상수별로만 구현하는 경우도 동일하게 `abstract`로 컴파일된다(`javap`으로 직접 확인 가능). 반면 상수별 몸체가 있어도 상속받은 추상 메서드를 enum 클래스 자신이 전부 구현해 두었다면(예: 몸체 안에서 `toString()`만 오버라이드) `abstract`가 아닌 비-`final` 구체 클래스로 컴파일되며, `PENDING, PAID, CANCELLED`처럼 상수별 몸체가 전혀 없는 단순 나열형 enum만 `final` 클래스로 생성된다.
 
-인터페이스를 구현할 수도 있어, 여러 enum이 같은 계약을 공유하거나 enum 자체를 전략(strategy)으로 주입할 수 있다. 다음 `public` 타입은 각각 같은 이름의 파일에 선언한다.
+인터페이스를 구현할 수도 있어, 여러 enum이 같은 계약을 공유하거나 enum 자체를 전략(strategy)으로 주입할 수 있다. 아래 예시는 두 타입을 `MemberGrade.java`에 함께 둔다.
 
 ```java
-public interface DiscountPolicy { int discount(int price); }
+// MemberGrade.java
+interface DiscountPolicy { int discount(int price); }
 
 public enum MemberGrade implements DiscountPolicy {
     BRONZE { public int discount(int price) { return 0; } },
@@ -71,6 +72,8 @@ classDiagram
 
 `new EnumMap<>(map)`도 빈 일반 `Map`에서는 같은 이유로 실패한다. `new EnumMap<Status, String>(Status.class)`를 만든 뒤 `putAll`하면 빈 입력도 처리할 수 있다. 제네릭 선언에 타입 인자가 있다는 사실과 런타임 컬렉션이 enum 타입 정보를 보관한다는 사실을 구분한다.
 
+`EnumMap`은 키 선언 순서로 순회하며 `null` 값을 저장할 수 있다. `get()`이 `null`이면 `containsKey()`로 키 부재와 저장된 `null`을 구분한다. 뷰의 반복자는 약한 일관성(weak consistency)을 제공해 순회 중 변경이 보일 수도 있다. 여러 스레드가 맵에 접근하면서 하나라도 값을 바꾸면 외부에서 동기화한다.
+
 ## 심화 Q&A
 
 ### Q. enum 상수별로 메서드를 오버라이드하는 방식과 하나의 메서드 안에서 switch로 분기하는 방식의 트레이드오프는?
@@ -100,12 +103,10 @@ classDiagram
 
 - [JLS 25 §8.9](https://docs.oracle.com/javase/specs/jls/se25/html/jls-8.html#jls-8.9) — enum의 final/sealed 조건, 상수별 몸체와 생성 제한.
 - [Enum API](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Enum.html) — Java SE 25 name·toString·valueOf·getDeclaringClass·순서·복제 제한.
-- [EnumMap API](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/EnumMap.html) — Java SE 25 배열 표현과 제약.
-- [EnumSet API](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/EnumSet.html) — Java SE 25 비트 벡터 표현.
+- [Java SE 25 EnumMap](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/EnumMap.html) — 배열 표현, 값의 `null`, 순회 순서·일관성·동기화, 복사 생성자의 enum 타입 추론.
+- [Java SE 25 EnumSet](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/EnumSet.html) — 비트 벡터 표현, `copyOf`의 enum 타입 추론과 빈 일반 컬렉션의 제한.
 - [JLS 25 §12.4](https://docs.oracle.com/javase/specs/jls/se25/html/jls-12.html#jls-12.4) — 클래스 초기화 시점.
 - [Java Serialization Specification](https://docs.oracle.com/en/java/javase/25/docs/specs/serialization/serial-arch.html) — Java 25 enum 이름 직렬화와 기존 상수 복원.
 - [Jakarta Persistence 3.2](https://jakarta.ee/specifications/persistence/3.2/jakarta-persistence-spec-3.2.html) — enum 영속화의 ORDINAL/STRING 매핑.
 - [Constructor API](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/reflect/Constructor.html) — Java SE 25 newInstance의 enum 생성 거부.
 - [OpenJDK 25 javac Lower 소스](https://raw.githubusercontent.com/openjdk/jdk/jdk-25-ga/src/jdk.compiler/share/classes/com/sun/tools/javac/comp/Lower.java) — 생성된 enum values 메서드의 방어적 배열 복사.
-- [Java SE 25 EnumSet.copyOf](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/EnumSet.html#copyOf(java.util.Collection)) — 빈 일반 컬렉션의 타입 추론 제한과 EnumSet 복사.
-- [Java SE 25 EnumMap(Map)](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/EnumMap.html#%3Cinit%3E(java.util.Map)) — 빈 일반 Map의 타입 추론 제한과 EnumMap 복사.

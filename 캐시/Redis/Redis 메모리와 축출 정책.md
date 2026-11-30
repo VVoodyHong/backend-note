@@ -2,7 +2,7 @@
 category: "캐시/Redis"
 tags: ["cache", "redis", "memory", "eviction", "운영"]
 aliases: ["Redis Eviction", "maxmemory"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Redis 메모리와 축출 정책
@@ -11,7 +11,7 @@ updated: 2026-11-09
 
 키 축출(eviction)은 Redis가 설정한 메모리 한도에 맞추기 위해 키를 제거하는 동작이다. 유효 기간(Time To Live, TTL)이 끝나 제거되는 만료(expiration)와 다르다. TTL이 남아 있거나 TTL이 없는 키도 정책에 따라 축출될 수 있으므로 캐시 조회 실패는 언제든 처리해야 한다.
 
-`maxmemory`는 키 축출 판단에 사용하는 메모리 한도다. 프로세스의 실제 상주 메모리(Resident Set Size, RSS)나 컨테이너 메모리 상한과 같지 않다. 아래 정책·기본값은 **Redis Open Source 8.4**의 `redis.conf`와 공식 명령 문서를 기준으로 한다. 관리형 제품의 기본값은 별도로 확인한다.
+`maxmemory`는 키 축출 판단에 사용하는 메모리 한도다. 실제 상주 메모리(Resident Set Size, RSS)와 컨테이너 메모리 한도는 별도로 관측한다. 기본값은 Redis Open Source 8.4 기준이며 이후 추가된 정책·명령에는 적용 버전을 표시한다.
 
 ## 동작 원리 / 구조
 
@@ -22,14 +22,23 @@ updated: 2026-11-09
 | `noeviction` | 없음 | 기본 정책. 한도 초과 시 메모리를 더 필요로 하는 쓰기가 오류를 반환하며 읽기는 가능 |
 | `allkeys-lru` / `allkeys-lfu` | TTL 유무와 무관한 키 | 최근 사용 시점 / 사용 빈도를 근사해 선택 |
 | `volatile-lru` / `volatile-lfu` | TTL이 설정된 키 | 해당 후보 안에서 LRU / LFU 적용 |
+| `allkeys-lrm` / `volatile-lrm` | 각각 전체 키 / TTL이 있는 키 | Redis 8.6부터 최근 변경 시점(Least Recently Modified, LRM)을 근사해 선택. 반복 읽기만으로 축출 우선순위가 낮아지지 않음 |
 | `allkeys-random` / `volatile-random` | 전체 키 / TTL이 있는 키 | 무작위 선택 |
 | `volatile-ttl` | TTL이 설정된 키 | 남은 TTL이 짧은 후보를 근사해 선택 |
 
 LRU(Least Recently Used)와 LFU(Least Frequently Used)는 모든 키를 매번 완전 정렬하는 방식이 아니다. 샘플링과 근사 정보로 CPU·메모리 비용을 줄인다. `volatile-*`에서도 제거할 적합한 키가 없으면 메모리가 필요한 쓰기가 실패할 수 있다. 정책을 설정했다는 이유만으로 쓰기 성공이 보장되지는 않는다.
 
-### maxmemory 아래에서도 OOM이 발생하는 이유
+### 개별 키를 축출 후보에서 제외하기
+
+Redis Open Source 8.12의 `BLESS SET key NO-EVICT`는 기존 키를 축출 후보에서 제외한다. 보호 키가 많으면 확보할 공간이 줄어 `maxmemory`를 초과한 뒤 메모리가 필요한 쓰기가 실패할 수 있다. `INFO stats`의 `blessed_keys`로 보호 키 수를 확인한다. `BLESS SCAN 0 NO-EVICT`로 현재 DB의 보호 키 조회를 시작하고 반환된 커서가 `0`이 될 때까지 이어간다. OOM으로 `BLESS SET`이 거부되는 상태에서도 `BLESS CLEAR key NO-EVICT`로 보호를 해제할 수 있다. 보호 플래그는 복제와 영속화에는 반영되지만 `DUMP`에 포함되지 않으므로 `DUMP`·`RESTORE` 기반 이관 후에는 대상의 보호 상태를 다시 확인한다.
+
+Redis 8.12.0 구현에서는 축출 시 보호 키만 계속 샘플링되어 공간을 확보하지 못하면, 명령 실행 전 축출 판단에 쓰는 메모리가 `maxmemory`를 25% 이내로 초과할 때 해당 명령을 허용할 수 있다. `noeviction`은 후보 탐색 전에 별도 분기하므로 이 예외가 적용되지 않는다. 새 명령의 할당량을 미리 더해서 판정하는 방식이 아니므로 125%를 컨테이너 메모리 상한으로 사용하지 않는다.
+
+### maxmemory와 실제 메모리 사용량
 
 축출 판단에서 제외되는 일부 복제·AOF 버퍼가 있으며 `INFO memory`의 `mem_not_counted_for_evict`로 확인한다. 여기에 allocator가 보유한 페이지, 프로세스 오버헤드, 영속화 작업 중 쓰기 시 복사(Copy-on-Write, CoW) 비용이 더해진다. 따라서 물리·컨테이너 한도까지 `maxmemory`로 채우면 축출보다 먼저 운영체제의 메모리 부족(Out Of Memory, OOM)에 노출될 수 있다.
+
+Redis 8.12.0은 공유 복제 버퍼에서 설정된 `repl-backlog-size`와 블록 관리 비용 추정분까지 한도에 포함하고 그 초과분을 제외한다. 활성 AOF 버퍼와 슬롯 마이그레이션의 출력 버퍼도 제외한다. 느린 복제본 때문에 `used_memory`가 `maxmemory`를 넘어도 `used_memory - mem_not_counted_for_evict`가 한도 이하면 메모리 한도로 쓰기가 거부되지 않을 수 있다. 제외된 버퍼도 실제 메모리를 차지한다.
 
 Redis 8.4의 기본 복제본은 `replica-ignore-maxmemory yes`로 자신의 한도에 맞춰 독자적으로 키를 축출하지 않고 원본이 보낸 제거를 따른다. 원본과 복제본의 버퍼·메모리 사용량이 같다고 가정하지 말고 양쪽 여유를 관측한다.
 
@@ -95,7 +104,10 @@ A. 기본 복제본은 독립 축출을 하지 않으며 복제 버퍼와 자료
 ## 참고 자료
 
 - [Redis 8.4 redis.conf](https://raw.githubusercontent.com/redis/redis/8.4/redis.conf) — 지원 정책, 기본 `noeviction`, 근사 알고리즘, `replica-ignore-maxmemory`.
-- [Key Eviction](https://redis.io/docs/latest/develop/reference/eviction/) — 축출 판단·제외 버퍼·정책 선택. Redis Open Source 8.4 정책 범위.
+- [Key Eviction](https://redis.io/docs/latest/develop/reference/eviction/) — 축출 판단·제외 버퍼·정책 선택, Redis 8.6 LRM, 8.12 보호 키와 메모리 여유.
+- [BLESS SET](https://redis.io/docs/latest/commands/bless-set/) — Redis 8.12.0의 축출 보호·쓰기 OOM·복제와 영속화·DUMP/RESTORE 경계.
+- [BLESS SCAN](https://redis.io/docs/latest/commands/bless-scan/) · [BLESS CLEAR](https://redis.io/docs/latest/commands/bless-clear/) — Redis 8.12.0에서 현재 DB의 보호 키 순회와 OOM 상태의 보호 해제.
+- [Redis 8.12.0 evict.c](https://github.com/redis/redis/blob/8.12.0/src/evict.c#L329-L374) · [server.c](https://github.com/redis/redis/blob/8.12.0/src/server.c) — 공유 복제·AOF·슬롯 마이그레이션 버퍼의 제외 범위, 축출 실패 시 보호 키 예외와 명령 실행 전 OOM 판단.
 - [INFO](https://redis.io/docs/latest/commands/info/) — allocator·RSS·축출/만료·CoW 지표.
 - [MEMORY USAGE](https://redis.io/docs/latest/commands/memory-usage/) — 관리 비용 포함과 `SAMPLES`의 추정·전수 조사.
 - [Redis Replication](https://redis.io/docs/latest/operate/oss_and_stack/management/replication/#maxmemory-on-replicas) — 복제본 독립 축출을 기본적으로 하지 않는 이유.

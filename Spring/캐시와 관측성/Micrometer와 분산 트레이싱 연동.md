@@ -1,7 +1,7 @@
 ---
 category: "Spring/캐시와 관측성"
 tags: ["spring", "spring-boot", "micrometer", "observability", "tracing", "opentelemetry"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # Micrometer와 분산 트레이싱 연동
@@ -54,7 +54,7 @@ sequenceDiagram
     SvcA-->>Client: 응답
 ```
 
-자동 전파에는 Boot가 구성한 `RestTemplateBuilder`, `WebClient.Builder`, `RestClient.Builder`로 만든 클라이언트가 필요하다. Feign도 관측 capability와 registry가 연결돼야 한다. 전파 헤더(W3C/B3)는 트레이서 구현체와 별개의 설정이다. Kafka 등 메시징은 해당 클라이언트·리스너의 observation 옵션을 켜야 하며, MDC의 `traceId`/`spanId`는 로그 패턴에 포함해 로그와 트레이스를 연결한다.
+Boot의 HTTP 자동 전파를 받으려면 자동 구성된 `WebClient.Builder`나 `RestClient.Builder`로 클라이언트를 만든다. 기존 `RestTemplateBuilder` 지원은 Boot 4.2에서 deprecated다. Feign도 관측 capability와 registry가 연결돼야 한다. 전파 헤더(W3C/B3)는 트레이서 구현체와 별개의 설정이다. Kafka 등 메시징은 해당 클라이언트·리스너의 observation 옵션을 켜야 하며, MDC의 `traceId`/`spanId`는 로그 패턴에 포함해 로그와 트레이스를 연결한다.
 
 ### 설정 예시 (Spring Boot 3.5, OTLP HTTP 기준)
 
@@ -87,7 +87,7 @@ class OrderController {
 }
 ```
 
-Boot 4.1의 OTLP endpoint 키는 `management.opentelemetry.tracing.export.otlp.endpoint`다. 위 3.5 설정을 그대로 복사하지 않는다.
+Boot 4.1의 트레이스 전용 OTLP endpoint 키는 `management.opentelemetry.tracing.export.otlp.endpoint`다. Boot 4.2에서는 `management.opentelemetry.otlp.endpoint`를 설정해 트레이스·로그·메트릭 exporter가 공통으로 사용할 주소를 지정할 수 있다. 신호별 endpoint가 있으면 우선 적용되고, 공통 endpoint를 HTTP 전송에 사용할 때는 신호별 경로(`/v1/traces`, `/v1/logs`, `/v1/metrics`)를 자동으로 붙인다. 한 신호 전용 경로를 공통 주소에 포함하면 전송 경로가 잘못될 수 있다.
 
 `Observation` 직접 계측은 registry의 핸들러를 사용한다. `@Observed`는 애너테이션만 붙여서는 충분하지 않고 `ObservedAspect`와 AOP 설정이 필요하다. Boot에서 지원하는 자동 구성을 사용하면 `management.observations.annotations.enabled=true` 및 AspectJ 의존성을 확인한다. 이미 관측하는 컨트롤러에 중복 계측을 추가할 필요가 있는지도 판단한다.
 
@@ -96,6 +96,7 @@ Boot 4.1의 OTLP endpoint 키는 `management.opentelemetry.tracing.export.otlp.e
 - **의존성 조합**: Boot 4.1은 OTel+OTLP용 `spring-boot-starter-opentelemetry`, Brave+Zipkin용 `spring-boot-starter-zipkin`을 제공한다. 원하는 조합과 실제 자동 구성 빈을 확인하고, Boot 3.5의 개별 bridge/exporter 의존성 예제를 그대로 섞지 않는다.
 - **비동기 경계에서 컨텍스트 전파가 끊기는 문제**가 흔하다. `@Async`, 커스텀 `ExecutorService`, 리액티브 체인에서 스레드가 바뀌면 Micrometer의 `ContextPropagation` API(예: `ContextSnapshotFactory`)나 Reactor의 `Context` 연동을 명시적으로 구성하지 않으면 자식 스팬이 부모와 연결되지 않고 별도 트레이스로 잘려 보인다.
 - **전파 대상과 수명**: Context Propagation 1.2.1의 snapshot은 등록된 accessor가 읽은 값을 캡처한다. 이후 원래 `ThreadLocal`에 다른 값을 설정해도 이미 만든 snapshot이 갱신되지는 않는다. `snapshot.setThreadLocals()`로 연 scope를 닫으면 실행 스레드의 이전 값을 복원하므로 `try-with-resources`로 범위를 제한한다. 모든 `ThreadLocal`이나 DB 트랜잭션이 자동 이전되는 기능으로 해석하지 않는다.
+- **네트워크 전파와 로그 필드** — Spring Boot 4.2에서 W3C 전파는 트레이스에 붙인 부가 값(Baggage)을 네트워크로 전달할 수 있다. B3는 이를 자동 전파하지 않으므로 필요한 값을 `management.tracing.baggage.remote-fields`로 명시한다. `management.tracing.baggage.correlation.fields`는 별도로 MDC에 넣을 필드를 정한다. 업무 식별자가 하위 서비스의 헤더와 로그에 남을 수 있으므로 필요한 필드만 사용한다.
 - **로그-트레이스 상관관계**는 `logging.pattern.level`에 `%X{traceId}`, `%X{spanId}`를 넣거나 Spring Boot의 기본 correlation 패턴을 사용해 구성한다. 이 조합이 없으면 트레이스로 이상 구간을 찾아도 관련 로그를 수동으로 대조해야 해 장애 대응 속도가 떨어진다. [[관측 가능성 3요소]]에서 메트릭·로그·트레이스 삼각 연계를 다룬다.
 - **카디널리티(cardinality)**: 표준 메트릭 핸들러는 low-cardinality 값만 메트릭 태그에 넣는다. `highCardinalityKeyValue`는 기본적으로 트레이스에만 포함되므로 이를 썼다는 이유로 메트릭 시계열이 폭증하지 않는다. 사용자 ID·주문 번호를 low-cardinality 태그에 넣거나 커스텀 Meter 태그로 옮기는 것이 위험하다. 트레이스 속성도 개인정보·검색 비용을 고려한다.
 - **Gauge의 관측 대상**: Micrometer 1.17.1의 기본 Gauge는 관측 객체를 약한 참조(Weak Reference)로 보유한다. 임시 `AtomicInteger`만 등록하고 애플리케이션이 참조를 유지하지 않으면 GC 후 `NaN` 등이 나타날 수 있다. 같은 이름·태그로 새 객체를 재등록해도 기존 meter의 관측 대상이 교체되지 않는다. 기존 객체를 갱신하거나 명시적으로 기존 meter를 제거한 뒤 재등록한다.
@@ -103,6 +104,8 @@ Boot 4.1의 OTLP endpoint 키는 `management.opentelemetry.tracing.export.otlp.e
 - **비동기 작업의 측정 끝점**: Micrometer 1.17.1의 `timer.record(() -> future)`는 Supplier가 Future를 반환할 때까지 측정한다. 실제 작업 완료를 재려면 완료 경로에서 `Timer.Sample.stop(timer)`을 호출하거나 해당 비동기 타입을 지원하는 계측을 사용한다. 같은 sample의 `stop`을 여러 번 호출하면 매번 기록되므로 성공·실패·취소 경로가 중복 계측하지 않도록 한다. `@Timed`의 Future 지원 계약을 일반 `Timer.record`에 그대로 적용하지 않는다.
 - **최댓값과 백분위 해석**: 기본 Timer 구현의 `max`는 시간 창이 만료되면 0으로 돌아갈 수 있어 프로세스 기동 이후 최댓값이 아니다. `publishPercentiles`로 계산한 인스턴스별 p99를 평균내도 서비스 전체 p99가 되지 않는다. 여러 인스턴스를 합쳐 평가하려면 백엔드가 지원하는 histogram과 버킷 경계를 설정하고 [[SLI SLO와 에러 버짓]]의 집계 기준을 따른다.
 - **노출과 전송 구분**: trace exporter는 수집 백엔드로 데이터를 보내며 Actuator의 웹 endpoint 노출 목록으로 켜는 기능이 아니다. `httpexchanges` 등 관리 엔드포인트의 접근 권한과 trace exporter의 인증·민감 정보 제거는 각각 설정한다.
+- **업그레이드 후 대시보드 확인**: Boot 4.2의 `management.observations.conventions=open-telemetry`는 안정화된 OpenTelemetry 관측 규약으로 전환하는 선택 설정이다. 활성화하면 `management.observations.http.server.requests.name`과 같은 일부 이름 커스터마이징이 적용되지 않으므로 메트릭 이름·속성을 대조하고 대시보드와 경보를 함께 전환한다. 활성 관측의 `LongTaskTimer`는 Boot 4.2부터 기본 등록되지 않으며 기존 지표가 필요하면 `management.metrics.observations.include-active-long-task-timer=true`로 켠다.
+- **처리된 5xx의 오류 속성**: Framework 7.1은 표준 예외 리졸버와 `ResponseEntityExceptionHandler`가 5xx 응답으로 처리한 예외를 서버 관측에 기록한다. 기본 Micrometer 규약에서 이전에도 같은 요청의 `outcome`은 `SERVER_ERROR`였으나 `error`가 `none`이었다. 전환 뒤 `error` 기준 경보가 늘면 배포 전후 상태 코드와 예외 태그 분포를 함께 비교한다.
 
 ## 심화 Q&A
 
@@ -133,7 +136,7 @@ Sleuth의 마지막 마이너 계열은 3.1이며 Boot 3을 지원하지 않는�
 
 ## 참고 자료
 
-적용 범위: Boot 3.5와 4.1의 설정 차이, Micrometer Observation/Tracing. 고정 구현은 Boot 4.1.1·Micrometer 1.17.1·Context Propagation 1.2.1 기준.
+적용 범위: Boot 3.5·4.1·4.2의 계측 설정과 Framework 7.1 서버 오류 기록. 고정 구현은 Boot 4.1.1·Micrometer 1.17.1·Context Propagation 1.2.1 기준.
 
 - [Micrometer Observation Components](https://docs.micrometer.io/micrometer/reference/observation/components.html) — 핸들러·카디널리티·ObservedAspect.
 - [Micrometer Timers](https://docs.micrometer.io/micrometer/reference/concepts/timers.html) — 시간 창과 Timer 집계.
@@ -144,7 +147,7 @@ Sleuth의 마지막 마이너 계열은 3.1이며 Boot 3을 지원하지 않는�
 - [DefaultGauge 1.17.1](https://raw.githubusercontent.com/micrometer-metrics/micrometer/v1.17.1/micrometer-core/src/main/java/io/micrometer/core/instrument/internal/DefaultGauge.java) — 약한 참조와 대상 소멸 시 값.
 - [Context Propagation Purpose](https://docs.micrometer.io/context-propagation/reference/purpose.html) — accessor·캡처·scope의 역할.
 - [Examples](https://docs.micrometer.io/context-propagation/reference/usage.html) — ContextSnapshot 캡처와 scope 복원.
-- [Boot 4.1 Tracing](https://docs.spring.io/spring-boot/reference/actuator/tracing.html) — 자동 구성 builder·sampling·OTLP.
+- [Boot Tracing](https://docs.spring.io/spring-boot/reference/actuator/tracing.html) — 자동 구성 builder·sampling·OTLP와 Boot 4.2의 W3C/B3 부가 데이터 전파·MDC 설정.
 - [Boot 3.5 Tracing](https://docs.spring.io/spring-boot/3.5/reference/actuator/tracing.html) — 3.5 OTLP 설정 키.
 - [Boot Observability](https://docs.spring.io/spring-boot/reference/actuator/observability.html) — 애너테이션 계측·컨텍스트 전파.
 - [OpenTelemetry Sampling](https://opentelemetry.io/docs/concepts/sampling/) — head/tail 결정 시점과 운영 비용.
@@ -152,3 +155,5 @@ Sleuth의 마지막 마이너 계열은 3.1이며 Boot 3을 지원하지 않는�
 - [Kafka Observation](https://docs.spring.io/spring-kafka/reference/kafka/micrometer.html) — Kafka 관측 활성화와 배치 제약.
 - [Boot 4.1.1 Tracing 고정 문서](https://github.com/spring-projects/spring-boot/blob/v4.1.1/documentation/spring-boot-docs/src/docs/antora/modules/reference/pages/actuator/tracing.adoc) — 부모 기반 샘플링과 로컬 루트의 확률 설정.
 - [OpenTelemetryTracingAutoConfiguration 4.1.1](https://github.com/spring-projects/spring-boot/blob/v4.1.1/module/spring-boot-micrometer-tracing-opentelemetry/src/main/java/org/springframework/boot/micrometer/tracing/opentelemetry/autoconfigure/OpenTelemetryTracingAutoConfiguration.java) — 기본 parent-based sampler 구성.
+- [Spring Boot 4.2 릴리스 노트](https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.2-Release-Notes) — 공통 OTLP 주소·OpenTelemetry 규약·활성 관측 타이머.
+- [Spring Framework 7.1 릴리스 노트](https://github.com/spring-projects/spring-framework/wiki/Spring-Framework-7.1-Release-Notes#server-errors-are-recorded-on-the-http-server-observation) — 처리된 5xx의 관측 오류 기록.

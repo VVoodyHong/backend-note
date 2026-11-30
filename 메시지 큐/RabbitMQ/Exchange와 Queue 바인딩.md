@@ -1,13 +1,13 @@
 ---
 category: "메시지 큐/RabbitMQ"
 tags: ["messaging", "rabbitmq", "exchange", "binding", "routing-key", "amqp"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # Exchange와 Queue 바인딩
 
 ## 핵심 정의
-이 노트는 RabbitMQ 4.3의 AMQP 0-9-1 모델을 다룬다. RabbitMQ는 AMQP 1.0·Stream 등도 지원하며 여기서는 프로듀서(producer)는 메시지를 큐(queue)에 직접 보내지 않고 항상 익스체인지(exchange)에 발행(publish)한다. 익스체인지는 메시지를 어느 큐로 보낼지 결정하는 라우터 역할만 하고, 메시지를 실제로 저장하는 것은 큐다. 바인딩(binding)은 "이 익스체인지의 메시지를 어떤 조건으로 이 큐(또는 다른 익스체인지)에 전달할지"를 정의하는 규칙이며, 익스체인지 타입에 따라 라우팅 키(routing key)를 그대로 매칭하거나, 패턴 매칭하거나, 아예 무시하고 헤더(header)로 매칭한다.
+RabbitMQ 4.3의 AMQP 0-9-1에서 프로듀서(producer)는 익스체인지(exchange)에 메시지를 발행(publish)한다. 익스체인지는 목적지를 정하고 큐(queue)는 자신에게 라우팅된 메시지를 저장한다. 바인딩(binding)은 이 익스체인지의 메시지를 어떤 조건으로 큐나 다른 익스체인지에 전달할지 정하는 규칙이다. 익스체인지 타입에 따라 라우팅 키(routing key)의 정확한 값, 패턴, 메시지 헤더(header) 등으로 대상을 선택한다.
 
 매칭되는 바인딩이 없는 메시지는 기본적으로 폐기되지만, `mandatory=true`면 발행자에게 반환되고 alternate exchange가 있으면 대체 라우팅을 시도한다. 이는 RabbitMQ 설계에서 자주 놓치는 부분으로, "발행에 성공했다"는 것이 "큐에 도착했다"를 의미하지 않는다는 점을 반드시 이해해야 한다.
 
@@ -32,7 +32,7 @@ flowchart LR
 ```
 
 ### 바인딩의 내구성(durability)
-바인딩 자체는 소스(exchange)와 대상(queue/exchange)의 내구성을 물려받는다. durable 익스체인지와 durable 큐 사이의 바인딩은 완전 durable, 한쪽만 durable이면 semi-durable, 둘 다 transient면 fully transient로 분류된다. 브로커 재시작 시 durable 바인딩만 다시 복원되므로, 운영 환경에서는 지속 보관할 익스체인지·큐를 durable로 선언한다. 바인딩에는 별도 durable 플래그가 없다. 4.3 문서는 semi-durable/transient 바인딩의 향후 지원 제거를 예고하므로 일시적인 구독은 별도 생명주기로 설계한다.
+바인딩은 소스와 대상의 내구성을 따른다. durable 익스체인지와 durable 큐 사이의 바인딩은 fully durable이다. RabbitMQ 문서에서 semi-durable의 대표적인 예는 durable 익스체인지와 transient 큐 사이의 바인딩이다. 양쪽이 transient이면 fully transient다. 재시작 후에도 유지할 익스체인지와 큐를 durable로 선언하고, 큐에 저장된 메시지의 재시작 보존은 발행의 영속성·큐 타입까지 함께 확인한다. RabbitMQ 문서는 semi-durable·transient 바인딩의 향후 지원 제거를 예고한다.
 
 ### 기본 익스체인지(default exchange)
 빈 문자열(`""`) 이름의 default 익스체인지는 direct 타입의 특수 케이스로, 모든 큐가 큐 이름과 동일한 라우팅 키로 암묵적으로 바인딩되어 있다. `basic.publish`에서 라우팅 키를 큐 이름과 동일하게 지정하면 별도 바인딩 선언 없이 해당 큐로 바로 전달된다.

@@ -1,7 +1,7 @@
 ---
 category: "인프라와 운영/CI-CD"
 tags: ["operations", "배포전략", "kubernetes", "무중단배포", "devops"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # 배포 전략 Blue-Green Canary Rolling
@@ -62,22 +62,26 @@ spec:
 | Canary | 중간 | 빠름(트래픽 비율 조정) | 검증 기간 동안 지속 | 관측 지표 설계, 트래픽 분할 인프라 필요 |
 | Rolling | 낮음 | 느림(재배포 필요) | 보통 공존; replica·전략에 따라 공존 없이 중단 가능 | 하위 호환 API/DB 필수 |
 
-Deployment apps/v1의 maxUnavailable 기본 25%는 내림, maxSurge 기본 25%는 올림으로 계산하며 둘 다 0일 수 없다. progressDeadlineSeconds 초과는 진행 실패 상태를 보고할 뿐 기본 Deployment가 자동 rollback하는 것은 아니다. PDB는 Deployment의 rolling update 제어를 대체하지 않는다.
+Deployment `apps/v1`의 `maxUnavailable` 기본 25%는 내림, `maxSurge` 기본 25%는 올림으로 계산하며 둘 다 0일 수 없다. 종료 중 Pod가 자원을 계속 쓰면 롤아웃 동안 실제 Pod 수와 사용량이 `replicas + maxSurge` 기준을 넘어갈 수 있다. Kubernetes v1.37의 `DeploymentReplicaSetTerminatingReplicas`는 기본 활성화된 베타 기능이며, API 서버와 컨트롤러 매니저가 켜 둔 경우 `.status.terminatingReplicas`로 종료 중 개수를 확인한다. `progressDeadlineSeconds` 초과는 진행 실패 상태를 보고한다. 기본 Deployment의 복구는 별도 조치가 필요하며 PDB는 롤링 업데이트 속도를 제어하지 않는다.
 
 ## 실무 관점
 - 세 전략 모두 "구버전과 신버전이 동시에 떠 있는 동안 DB 스키마와 API가 서로 호환되어야 한다"는 전제가 깔린다. 이를 어기면(예: 컬럼 삭제를 배포와 동시에 실행) 구버전 인스턴스가 에러를 낸다. 스키마 변경은 확장(add) → 배포 → 정리(cleanup, 이전 컬럼 제거)의 다단계로 나누는 것이 원칙(expand-contract 패턴).
 - Blue-Green은 상태 저장(stateful) 컴포넌트(세션, 커넥션 풀, 캐시 워밍업)가 있으면 전환 직후 Green이 아직 "차가운" 상태라 지연이 튈 수 있다. 사전 워밍업 트래픽을 흘려주는 것이 좋다.
 - Canary는 표본 크기가 작을 때(트래픽이 적은 서비스) 통계적으로 유의미한 판단이 어렵다. 최소 트래픽/시간 기준을 정해두고 자동 판단 로직을 설계해야 한다.
-- Rolling은 별도 설정 없이 Kubernetes 기본값으로도 동작하지만, `readinessProbe`가 제대로 설정되어 있지 않으면 아직 준비 안 된 Pod로 트래픽이 흘러 순간 에러율이 튄다. Rolling 배포의 안전성은 사실상 헬스체크(liveness/readiness probe) 설계 품질에 달려 있다.
+- Rolling 중에는 `readinessProbe`로 새 Pod의 요청 수락 시점을 결정하고, `minReadySeconds`로 Deployment가 새 Pod를 Available로 세는 시점을 늦출 수 있다. `minReadySeconds`는 Service의 라우팅을 늦추지 않으므로 준비 시작 직후에도 실제 요청을 받을 수 있어야 한다.
 - 흔한 장애 사례: 세션 클러스터링 없이 Blue-Green 전환 시 로그인 세션이 끊기는 문제, Canary 단계에서 신버전이 이벤트를 중복 발행해 하위 시스템에 이중 처리가 발생하는 문제(멱등성 미보장), Rolling 중 커넥션 풀이 종료 중인 Pod로 계속 요청을 보내 순간 에러(그레이스풀 셧다운 미흡).
-- 그레이스풀 셧다운(SIGTERM 수신 후 진행 중 요청 완료, `terminationGracePeriodSeconds`, Spring Boot의 `server.shutdown=graceful`)은 세 전략 모두에서 공통으로 챙겨야 할 튜닝 포인트다.
+- Spring Boot 4.2.0은 내장 웹 서버의 정상 종료(graceful shutdown)를 기본으로 활성화한다. `spring.lifecycle.timeout-per-shutdown-phase`는 종료 단계별 상한이다. Kubernetes의 Pod 종료 유예에는 `preStop`과 애플리케이션 전체 종료 시간이 함께 들어가므로, 단계별 설정과 실제 드레인 시간을 대조한다.
 - 비용과 복잡도의 고정 순서는 없다. Blue-Green은 용량 비용, Canary는 트래픽 제어와 관측, Rolling은 신구 호환성과 종료 처리가 주요 부담이다. 서비스 중요도와 조직의 관측 성숙도에 맞게 선택한다.
 
 ### 롤백 단위와 카나리 중단 기준
 
 Kubernetes v1.37의 Deployment revision은 Pod template을 보관한다. `rollout undo`는 그 template을 되돌리며, 같은 이름의 ConfigMap·Secret 내용이나 외부 DB 변경까지 복구하지 않는다. 이전 ReplicaSet을 정리하면 해당 revision으로 되돌릴 수도 없다. 이미지와 설정 버전을 함께 식별하고, rollback 기간 동안 필요한 revision·설정·데이터 호환성을 보존한다.
 
+배포 파이프라인에서 `kubectl rollout status`는 기본적으로 최신 revision을 추적한다. 검증 중 다른 배포가 시작되면 그 revision의 완료를 보고할 수 있다. 여러 배포 주체가 같은 Deployment를 갱신하는 경우, 대상 revision을 확인하고 `--revision=N`으로 고정한다. 이 옵션은 추적 중 다른 revision이 시작되었을 때 실패로 드러낸다. `ProgressDeadlineExceeded`는 진행 정체를 나타내므로 ReplicaSet 생성 오류, Pod Pending, 이미지 pull, readiness 상태를 대조해 지연 원인을 좁힌다.
+
 카나리 판정은 전체 서비스 평균과 신버전 지표를 함께 본다. 전체 평균이 정상이어도 신버전의 결제 실패가 희석될 수 있고, HTTP 오류가 없어도 비동기 소비 지연이나 잘못된 데이터 쓰기가 발생할 수 있다. 사전에 신버전 요청 수·주요 업무 성공률·지연·하위 의존성 부하의 중단 조건을 정한다. 트래픽을 0%로 바꿔도 이미 받은 요청·큐 작업·정기 작업이 끝난 것은 아니므로 이 경로의 중단과 데이터 대사까지 복구 절차에 넣는다. 이는 Deployment가 보장하는 동작과 별도로 설계할 운영 기준이다.
+
+ALB 가중치 규칙에서 카나리 대상 그룹이 비거나 대상이 전부 비정상이 되어도 정상 그룹으로 자동 전환되지 않는다. 지표 판정부터 가중치 복구까지의 경로를 실제로 시험한다. ALB의 대상 상태와 드레이닝 동작은 [[AWS 핵심 컴퓨트와 네트워크 서비스#ALB 헬스체크와 대상 그룹 간 전환]]에서 다룬다.
 
 ## 심화 Q&A
 
@@ -97,7 +101,7 @@ A. 카나리는 배포 안정성(신버전이 장애 없이 동작하는가)을 
 A. 특정 전략이 우월하다기보다, 전략과 무관하게 expand-contract 패턴을 따르는 것이 핵심이다. 먼저 하위 호환되는 스키마 확장(새 컬럼 추가, nullable 허용)을 배포하고, 신구 버전이 모두 새 스키마에서 동작 가능함을 확인한 뒤, 애플리케이션을 배포하고, 마지막으로 이전 스키마 요소를 정리하는 별도 배포를 수행한다. Blue-Green은 전환이 순간적이라 마이그레이션 타이밍을 맞추기 까다롭고, Rolling/Canary는 신구 버전이 상대적으로 오래 공존하므로 확장 단계의 호환성이 더욱 중요해진다.
 
 ### Q. 서비스 메시(Istio 등) 없이 Kubernetes 기본 기능만으로 Canary를 구현할 수 있는가?
-A. 제한적으로 가능하다. 동일 Service 셀렉터 아래 신구 버전 Deployment를 두고 각각의 replica 수 비율로 트래픽 비율을 근사할 수 있다(예: v1 9개, v2 1개면 약 10% 트래픽). 하지만 이는 요청 단위의 정밀한 트래픽 제어가 아니라 Pod 수 기반의 근사치이고, 특정 헤더/사용자 기준 라우팅, 세밀한 비율 조정, 자동 지표 기반 롤백 같은 기능은 서비스 메시나 Ingress 컨트롤러의 트래픽 분할 기능(Argo Rollouts, Flagger, Istio VirtualService weight) 없이는 구현이 번거롭다.
+A. 가능하다. 두 버전의 Deployment를 한 Service로 선택해, Ready 엔드포인트가 균등하게 선택되는 조건에서 replica 비율로 노출을 근사한다. v1 9개와 v2 1개여도 장기 연결·세션 어피니티·가용 영역별 라우팅에 따라 실제 HTTP 요청 비율은 달라질 수 있다. 버전별 Service를 두고 Gateway API를 구현하는 컨트롤러를 사용하면 `HTTPRoute.backendRefs.weight`로 요청의 가중치를 지정할 수 있다. 자동 승격이나 지표 기반 중단은 배포 자동화에서 별도로 제어한다.
 
 ## 관련 개념
 - [[CI-CD 파이프라인 구성]]
@@ -108,7 +112,10 @@ A. 제한적으로 가능하다. 동일 Service 셀렉터 아래 신구 버전 D
 
 ## 참고 자료
 
-- [Kubernetes Deployment](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/) — apps/v1 RollingUpdate 25% 기본·반올림·progress deadline; rollout과 종료 중 Pod.
-- [Argo CD sync](https://argo-cd.readthedocs.io/en/stable/user-guide/auto_sync/) — 동기화와 rollback 정책.
+- [Kubernetes Deployment](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/) — Kubernetes v1.37 apps/v1의 RollingUpdate 기본값·진행 상태·minReadySeconds·종료 중 Pod·Pod template rollback·ReplicaSet 보존.
+- [kubectl rollout status](https://kubernetes.io/docs/reference/kubectl/generated/kubectl_rollout/kubectl_rollout_status/) — kubectl v1.37의 최신 revision 추적·`--revision` 고정.
+- [Spring Boot Graceful Shutdown](https://docs.spring.io/spring-boot/reference/web/graceful-shutdown.html) — Boot 4.2.0 내장 웹 서버의 기본 정상 종료와 단계별 제한 시간.
 - [AWS ALB Blue/Green 안내](https://aws.amazon.com/blogs/devops/blue-green-deployments-with-application-load-balancer/) — ALB stickiness·connection draining을 고려한 Blue/Green 전환.
-- [Kubernetes Deployment의 rollback·history](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#rolling-back-a-deployment) — Kubernetes v1.37 apps/v1의 Pod template rollback·ReplicaSet history 보존 범위.
+- [ALB 리스너의 forward 규칙](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/rule-action-types.html#forward-actions) — 가중치 대상 그룹 간 자동 failover 미지원.
+- [Kubernetes Canary Deployment](https://kubernetes.io/docs/tutorials/stateless-application/canary-deployment/) — 공유 Service와 두 배포의 Pod 비율을 이용한 카나리 노출.
+- [Gateway API HTTP traffic splitting](https://gateway-api.sigs.k8s.io/guides/user-guides/traffic-splitting/) — `HTTPRoute`에서 버전별 Service에 가중치 설정.

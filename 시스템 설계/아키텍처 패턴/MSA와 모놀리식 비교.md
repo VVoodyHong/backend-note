@@ -1,7 +1,7 @@
 ---
 category: "시스템 설계/아키텍처 패턴"
 tags: ["system-design", "msa", "모놀리식", "아키텍처", "분산시스템"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # MSA와 모놀리식 비교
@@ -100,5 +100,4 @@ Azure Strangler Fig 지침은 기존 스키마와 동기화 경로가 유지되�
 - [Monolith First](https://martinfowler.com/bliki/MonolithFirst.html) — 도메인 경계를 검증하며 단계적으로 분리하는 전략과 한계.
 - [Database per Service Pattern](https://microservices.io/patterns/data/database-per-service.html) — 전용 테이블·스키마·DB 서버별 소유권 구현.
 - [Saga Pattern](https://microservices.io/patterns/data/saga.html) — 로컬 트랜잭션·보상·격리 한계.
-- [Azure Strangler Fig Pattern](https://learn.microsoft.com/en-us/azure/architecture/patterns/strangler-fig) — 점진 전환과 라우팅·데이터 이행.
-- [Azure Strangler Fig Pattern — Database migration considerations](https://learn.microsoft.com/en-us/azure/architecture/patterns/strangler-fig#database-migration-considerations) — 레거시 DB 병행·ETL/CDC 검증·새 DB 전환·정리 전후 롤백 범위.
+- [Azure Strangler Fig Pattern](https://learn.microsoft.com/en-us/azure/architecture/patterns/strangler-fig) — 점진적 라우팅 전환, 레거시 DB 병행, ETL·CDC 검증과 기준 저장소 이전.

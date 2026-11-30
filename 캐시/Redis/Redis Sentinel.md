@@ -2,7 +2,7 @@
 category: "캐시/Redis"
 tags: ["cache", "redis", "고가용성", "sentinel", "페일오버"]
 aliases: ["레디스 센티널"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Redis Sentinel
@@ -67,6 +67,8 @@ Sentinel이 새 마스터를 선정한 시간과 애플리케이션이 정상 �
 - 흔한 장애 패턴: 애플리케이션이 Sentinel을 거치지 않고 Redis 마스터 IP를 하드코딩해 직접 연결하는 경우. 페일오버가 일어나도 애플리케이션은 여전히 죽은(혹은 강등된) 옛 마스터를 바라보며 쓰기 실패가 계속된다. 클라이언트 라이브러리의 Sentinel 지원 연결 모드를 반드시 사용해야 한다.
 - 튜닝 포인트: `quorum`, `down-after-milliseconds`, `failover-timeout`(재시도 간격·잘못된 복제 대상 교정·일부 페일오버 상태의 시간 제한 등에 쓰이며 전체 복구 시간의 단일 상한은 아님), `parallel-syncs`(승격 후 몇 개의 복제본을 동시에 재동기화시킬지 — 너무 크면 동시 풀 재동기화로 네트워크/디스크 부하 폭증).
 
+Redis Open Source 8.12 계열에서도 Sentinel은 토폴로지 및 구성 에폭을 자신의 설정 파일에 기록한다. 컨테이너에서는 초기 템플릿으로 쓰기 가능한 설정 파일을 만들고, 재시작 후에도 Sentinel 상태가 있는 사본을 사용한다. 설정 경로가 쓰기 불가능하면 Sentinel은 시작을 거부한다. `SENTINEL CKQUORUM <name>`은 호출한 Sentinel이 보유한 피어 장애 상태로 quorum과 과반수 충족 가능성을 계산한다. 피어가 막 끊겼다면 장애 플래그가 갱신될 때까지 `OK`가 남을 수 있다. 승격 완료와 애플리케이션 쓰기 복구는 별도로 관측한다.
+
 ### 영속화를 끈 마스터의 자동 재시작
 
 마스터의 영속화(persistence)를 끄고 복제본에만 사본을 남긴 구성에서는 프로세스 자동 재시작이 데이터 보호와 충돌할 수 있다. 마스터가 빈 데이터셋으로 빠르게 다시 뜨면 Sentinel이 장애를 판정하기 전에 정상 응답을 재개하고, 복제본들이 그 빈 마스터와 재동기화해 기존 데이터를 잃을 수 있다. 복제본을 여러 개 두었다는 사실만으로 이 경계를 막지는 못한다.
@@ -80,6 +82,8 @@ Sentinel이 새 마스터를 선정한 시간과 애플리케이션이 정상 �
 
 ### Q. 비동기 복제 때문에 생기는 데이터 유실을 완전히 막을 수 있는가?
 Sentinel 자체는 이를 막을 수 없다. `min-replicas-to-write N`과 `min-replicas-max-lag M`을 설정하면 최근 M초 이내 ACK를 보낸 복제본이 최소 N개보다 적을 때 쓰기를 거부하게 만들어 유실 가능 폭을 줄일 수 있지만, 이는 결국 "쓰기 가용성을 희생해 유실 위험을 낮추는" 트레이드오프다. 절대적인 강한 일관성(strong consistency)이 필요하다면 Redis 대신 동기 복제나 쿼럼 기반 커밋을 지원하는 다른 저장소를 고려해야 한다.
+
+이 설정은 쓰기 수락 전에 복제본의 최근 ACK 시각을 확인한다. 특정 쓰기 오프셋이 복제됐는지 확인하려면 쓰기 이후 같은 프라이머리 연결에서 `WAIT`를 호출한다. Sentinel은 승격 때 해당 쓰기의 `WAIT` 결과로 후보를 제한하지 않으므로, 두 설정을 함께 써도 승인된 쓰기 유실 가능성은 남는다.
 
 ### Q. Sentinel과 Redis Cluster를 동시에 쓸 수 있는가, 혹은 왜 안 쓰는가?
 Redis Cluster는 자체적으로 gossip 기반 장애 감지와 복제본 승격 메커니즘을 내장하고 있어 Sentinel이 필요 없다. 반대로 Sentinel은 샤딩되지 않은 단일 마스터-복제본 세트를 전제로 설계되어 Cluster의 슬롯 분산 구조와 맞지 않는다. 즉 둘은 같은 문제(고가용성)를 다른 스케일에서 푸는 대안 관계이지, 함께 조합해 쓰는 구성 요소가 아니다.
@@ -100,8 +104,9 @@ Sentinel과 마스터 사이의 네트워크 구간에만 일시적 장애가 �
 
 ## 참고 자료
 
-- [High Availability with Redis Sentinel](https://redis.io/docs/latest/operate/oss_and_stack/management/sentinel/) — Redis Open Source Sentinel: quorum·과반수, 4개 구성, 복제본 선정 순서와 설정.
-- [Sentinel Client Specification](https://redis.io/docs/latest/develop/reference/sentinel-clients/) — Sentinel 클라이언트: 직접 연결·주소 재조회·역할 확인·알림 유실.
+- [High Availability with Redis Sentinel](https://redis.io/docs/latest/operate/oss_and_stack/management/sentinel/) — Redis Open Source Sentinel: quorum·과반수와 CKQUORUM, 복제본 선정, 설정 파일의 상태 저장과 쓰기 가능 조건.
+- [Redis 8.12.0 Sentinel 소스](https://github.com/redis/redis/blob/8.12.0/src/sentinel.c#L4023-L4043) — `CKQUORUM`의 피어 장애 플래그와 알려진 Sentinel 수 기준.
+- [Sentinel Client Specification](https://redis.io/docs/latest/develop/reference/sentinel-clients/) — 직접 연결·주소 재조회·ROLE 확인·알림 유실, Connection pools 절의 마스터 변경 시 기존 연결 폐기.
 - [Redis 8.4 Configuration](https://raw.githubusercontent.com/redis/redis/8.4/redis.conf) — Redis 8.4: min-replicas 설정 의미.
-- [Sentinel Client Specification: Connection Pools](https://redis.io/docs/latest/develop/reference/sentinel-clients/#connection-pools) — 재탐색·ROLE 확인과 마스터 변경 시 기존 연결 폐기.
+- [WAIT](https://redis.io/docs/latest/commands/wait/) — 연결별 오프셋 확인과 Sentinel 승격 시 유실 가능성.
 - [Redis Replication: Persistence Turned Off](https://redis.io/docs/latest/operate/oss_and_stack/management/replication/#safety-of-replication-when-master-has-persistence-turned-off) — 빈 마스터 재시작과 복제본 재동기화, Sentinel이 감지하지 못할 수 있는 순서.

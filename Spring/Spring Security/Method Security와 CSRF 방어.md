@@ -1,7 +1,7 @@
 ---
 category: "Spring/Spring Security"
 tags: ["spring", "spring-security", "method-security", "csrf", "authorization"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # Method Security와 CSRF 방어
@@ -44,6 +44,7 @@ http.csrf(csrf -> csrf.spa());
 
 ## 실무 관점
 - **URL 인가와 메서드 인가의 병행**: `authorizeHttpRequests`는 "이 경로에 누가 들어올 수 있는가"라는 1차 방어선이고, `@PreAuthorize`는 "이 리소스의 소유자만 수정할 수 있다"처럼 URL만으로는 표현하기 어려운 세밀한 규칙(리소스 소유권, 도메인 상태 기반 조건)을 서비스 계층에서 강제하는 2차 방어선이다. 둘 중 하나만 믿고 나머지를 생략하면, 컨트롤러 경로 추가/변경 시 방어가 뚫리는 사고로 이어진다.
+- **정책 조합** — @EnableMethodSecurity로 활성화한 검사는 적용되는 애노테이션별로 순서대로 실행되며 모두 통과해야 한다. 같은 메서드에 `@PreAuthorize`를 거듭 선언하는 방식은 지원하지 않는다. 역할이나 소유권 중 하나만 만족하면 허용하는 정책은 하나의 표현식 또는 정책 함수에 OR 관계를 명시하고 각 허용·거부 경로를 테스트한다.
 - **self-invocation 함정**: AOP 프록시 기반이므로 같은 클래스 내부에서 `this.otherMethod()`로 자기 자신의 메서드를 호출하면 프록시를 거치지 않아 `@PreAuthorize`가 적용되지 않는다. 컨트롤러/서비스 리팩터링 중 이 부분을 놓쳐 보안 검사가 우회되는 사고가 실무에서 흔하다.
 - **표현식의 파라미터 이름**: Security 7.1.1·Framework 7.0.9의 기본 Java 이름 탐색에서 `#id`를 쓰려면 `-parameters`로 컴파일하거나 `org.springframework.security.core.parameters.P`의 `@P("id")` 등 지원되는 명시적 이름을 제공한다. 디버그 정보(`-g`)만으로는 충분하지 않다. 위치 별칭 `#p0`·`#a0`도 가능하지만 인자 순서 변경에 영향을 받는다. IDE와 배포 빌드의 설정을 맞추고 실제 인가 표현식을 테스트하며, 정책 함수가 누락된 필수 ID를 허용하지 않게 한다.
 - **Bearer API의 CSRF**: 인증을 오직 애플리케이션이 명시한 Authorization: Bearer 헤더로 받고 쿠키·브라우저 자동 HTTP 인증을 허용하지 않는 경로라면 전형적인 CSRF의 자동 자격증명 전송 조건이 없다. 이 전제를 확인한 경로에서 CSRF 제외를 검토한다. stateless나 REST라는 이름만으로 끄지 않는다.
@@ -76,7 +77,7 @@ A. 토큰 값이 실제로 필요하기 전에는 생성·저장을 미룰 수 �
 
 적용 범위: Spring Security 7.1.1·Framework 7.0.9. CSRF spa()는 Security 7.0 도입.
 
-- [Method Security](https://docs.spring.io/spring-security/reference/servlet/authorization/method-security.html) — 인가 인터셉터·위빙·필터링. 파라미터 이름 탐색은 아래 고정 소스 범위 기준.
+- [Method Security](https://docs.spring.io/spring-security/reference/servlet/authorization/method-security.html) — 인가 인터셉터 순서, 애노테이션 간 결합, 동일 애노테이션 반복 제한.
 - [DefaultSecurityParameterNameDiscoverer 7.1.1](https://raw.githubusercontent.com/spring-projects/spring-security/7.1.1/core/src/main/java/org/springframework/security/core/parameters/DefaultSecurityParameterNameDiscoverer.java) — 명시 애노테이션을 통한 보안 메서드 파라미터 이름 탐색.
 - [DefaultParameterNameDiscoverer 7.0.9](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.0.9/spring-core/src/main/java/org/springframework/core/DefaultParameterNameDiscoverer.java) — Java reflection 기반 이름 탐색과 -parameters 조건.
 - [MethodBasedEvaluationContext 7.0.9](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.0.9/spring-context/src/main/java/org/springframework/context/expression/MethodBasedEvaluationContext.java) — 이름·위치 기반 SpEL 변수 등록.

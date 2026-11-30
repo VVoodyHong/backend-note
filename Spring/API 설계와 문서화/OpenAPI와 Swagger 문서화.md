@@ -1,7 +1,7 @@
 ---
 category: "Spring/API 설계와 문서화"
 tags: ["spring", "openapi", "swagger", "springdoc", "api-docs"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # OpenAPI와 Swagger 문서화
@@ -77,7 +77,9 @@ A. 구체적인 제네릭과 Jackson 다형성 메타데이터를 활용하지�
 ### Q. Swagger UI를 운영 환경에서 완전히 끄지 않고 안전하게 유지하려면 어떻게 해야 하는가?
 A. 별도 인증이 걸린 관리자 경로로 이동시키거나, `SecurityFilterChain`에서 해당 경로를 인증된 사용자(내부 IP 대역, 사내 SSO 등)에게만 허용하도록 명시적으로 제한한다. 완전히 끄는 것이 가장 안전하지만, 파트너사에 API 명세를 실시간으로 공유해야 하는 경우 이런 접근 제어형 절충안을 쓴다.
 ### Q. OpenAPI 3.1은 3.0과 무엇이 다르고, springdoc 적용 시 주의할 점은?
-A. 3.1은 스키마 부분이 JSON Schema 2020-12와 완전히 정합하도록 바뀌어 `nullable` 키워드 대신 타입 배열(`type: [string, "null"]`)을 쓰는 등 표현 방식이 달라졌다. springdoc 버전에 따라 기본 출력 스펙 버전이 다르므로, 이미 3.0 기준으로 만들어진 클라이언트 코드 생성기나 검증 도구가 있다면 라이브러리 업그레이드 시 스펙 버전 호환성을 먼저 확인해야 한다.
+A. OpenAPI 3.1의 기본 Schema Object 방언은 JSON Schema Draft 2020-12를 바탕으로 OpenAPI 어휘를 더한다. 3.0의 `nullable` 대신 `type: [string, "null"]`처럼 null을 타입으로 표현할 수 있다. 문서의 `jsonSchemaDialect` 또는 스키마 리소스 루트의 `$schema`로 방언을 지정할 수 있으며, 도구의 추가 방언 지원 범위는 다르다. springdoc가 생성한 문서 버전과 스키마를 실제 생성기·검증기로 확인한다. 공식 3.1 이상 문서 구조 스키마(`schema`)는 Schema Object 내부 문법을 검사하지 않는다. OpenAPI 기본 방언의 스키마 내부까지 확인하려면 해당 버전의 `schema-base`로 검사한다.
+
+OpenAPI 3.2.1은 `text/event-stream` 같은 순차 응답의 각 이벤트를 `itemSchema`로 기술할 수 있다. SSE는 파싱한 이벤트의 `data`를 문자열로 다루므로, 그 안의 JSON 구조를 `contentSchema`로 문서화해도 기본 검증기가 자동으로 파싱하거나 검사하지는 않는다. 실행 계약에서 필요하면 이벤트 파싱과 내부 JSON 검증을 별도로 실행한다. `itemSchema`를 쓰는 계약은 생성기와 소비 도구가 OpenAPI 3.2를 지원하는지 확인한다.
 ### Q. 대규모 API에서 문서를 어떻게 그룹핑하는 것이 실무적으로 유리한가?
 A. 소비자별 권한·계약이 다르면 소비 주체별로, 하나의 소비자가 여러 도메인을 탐색한다면 도메인별로 나눌 수 있다. 그룹 필터는 문서에 포함할 경로를 고르는 기능이며 실제 API·필드 접근 제어가 아니다. 공유 스키마에 민감 필드가 섞이지 않는지 생성 결과를 확인한다.
 ### Q. 문서화 애노테이션(`@Operation`, `@Schema`)이 코드 곳곳에 흩어지면서 컨트롤러 가독성이 떨어지는 문제는 어떻게 완화하는가?
@@ -90,9 +92,9 @@ A. `@Operation(summary = ...)` 같은 짧은 설명은 컨트롤러에 남기되
 
 ## 참고 자료
 
-적용 범위: OpenAPI 3.1.1, springdoc 3.1.1.
+적용 범위: OpenAPI 3.1·3.2.1, springdoc 3.1.1.
 
 - [springdoc 공식 문서](https://springdoc.org/) — springdoc와 Boot 호환 계열·애노테이션·그룹·캐시·엔드포인트.
-- [OpenAPI 3.1.1 명세](https://spec.openapis.org/oas/v3.1.1.html) — JSON Schema·security 선언·다형성.
-- [OpenAPI 3.1.1 Security Requirement Object](https://spec.openapis.org/oas/v3.1.1.html#security-requirement-object) — 한 보안 요구 객체의 AND, 배열의 OR 및 익명 접근.
-- [Operation Object](https://spec.openapis.org/oas/v3.1.1.html#operation-object) — 연산 수준의 상위 보안 요구 재정의.
+- [OpenAPI 3.1.1 명세](https://spec.openapis.org/oas/v3.1.1.html) — Schema Object 방언·다형성, Security Requirement의 AND·OR·익명 접근, Operation의 상위 보안 요구 재정의.
+- [OpenAPI 3.2.1 명세](https://spec.openapis.org/oas/v3.2.1.html) — 순차 미디어 타입의 `itemSchema`·SSE `contentSchema`의 기본 검증 범위.
+- [OpenAPI 공식 검증 스키마](https://spec.openapis.org/oas/) — `schema`와 `schema-base`의 Schema Object 검사 범위.

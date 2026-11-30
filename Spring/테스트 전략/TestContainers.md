@@ -2,7 +2,7 @@
 category: "Spring/테스트 전략"
 tags: ["spring", "testcontainers", "통합테스트", "docker", "serviceconnection"]
 aliases: ["테스트컨테이너"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # TestContainers
@@ -96,6 +96,9 @@ A. Testcontainers Cloud 같은 원격 Docker 실행 서비스를 사용하거나
 ### Q. `@ServiceConnection`과 `@DynamicPropertySource`를 함께 써야 하는 경우가 있는가?
 A. 있다. `name`은 커스텀 이미지가 어떤 서비스인지 식별할 힌트이지 팩토리 빈 이름을 직접 지정하는 속성이 아니다. 지원되는 ConnectionDetails로 표준 접속 정보를 제공하고, 지원되지 않는 인증·추가 속성은 DynamicPropertySource나 커스텀 팩토리로 보완한다. 같은 접속 정보를 중복 설정하면 ConnectionDetails 우선순위 때문에 프로퍼티가 기대대로 적용되지 않을 수 있다.
 
+### Q. 하위 테스트에서 컨테이너 주소가 바뀌었는데 클라이언트가 이전 주소를 쓰는 이유는?
+A. `@DynamicPropertySource`는 `Environment`가 값을 조회할 때 `Supplier`를 호출한다. Framework 7.0.9·7.1.0에서 컨텍스트 캐시에는 등록 메서드 집합이 반영된다. 같은 메서드를 상속한 테스트들이 컨텍스트를 재사용하면 `Environment`는 새 주소를 읽어도 기존 싱글턴 연결 빈은 초기화 때 받은 주소를 유지한다. 주소가 테스트 클래스마다 달라지면 `@DirtiesContext`로 해당 컨텍스트를 새로 만들거나, 컨테이너와 컨텍스트의 수명을 맞춰 캐시를 공유하는 기간 동안 주소를 유지한다.
+
 ### Q. 컨테이너 기동 시간이 테스트 스위트 전체 시간의 병목이 될 때 어떤 순서로 최적화하는가?
 A. 먼저 pull·start·애플리케이션 컨텍스트·테스트 본문 시간을 나눠 측정한다. 같은 클래스 안의 static 공유, 여러 클래스의 컨텍스트/컨테이너 수명 정렬, 이미지 캐시를 적용한다. 실행 간 reuse는 로컬에서 데이터 초기화까지 설계한 후 검토한다. 단순히 베이스 클래스로 옮겼다고 중복 기동이 사라졌다고 가정하지 않는다.
 
@@ -108,12 +111,12 @@ A. 대표적으로 포트 바인딩과 호스트 접근 방식이다. Docker Des
 
 ## 참고 자료
 
-적용 범위: Testcontainers Java 2.0.x·2.0.5, Boot 4.1·4.1.1. ServiceConnection은 Boot 3.1 도입.
+적용 범위: Testcontainers Java 2.0.x·2.0.5, Boot 4.1·4.1.1 서비스 연결, Framework 7.0.9·7.1.0 동적 프로퍼티와 TestContext 캐시. ServiceConnection은 Boot 3.1 도입.
 
-- [Testcontainers JUnit Jupiter](https://java.testcontainers.org/test_framework_integration/junit_5/) — 클래스/메서드 생명주기.
-- [JUnit Jupiter 확장 제한](https://java.testcontainers.org/test_framework_integration/junit_5/#limitations) — JUnit Jupiter 병렬 테스트 실행 지원 범위.
-- [Boot Testcontainers](https://docs.spring.io/spring-boot/reference/testing/testcontainers.html) — ConnectionDetails·컨텍스트와 컨테이너 생명주기.
-- [Boot Testcontainers 서비스 연결](https://docs.spring.io/spring-boot/reference/testing/testcontainers.html#testing.testcontainers.service-connections) — 정적 필드와 @Bean 반환 타입의 서비스 판별 차이.
+- [Testcontainers JUnit Jupiter](https://java.testcontainers.org/test_framework_integration/junit_5/) — 클래스·메서드 단위의 컨테이너 생명주기, 순차 실행 검증과 병렬 실행 미지원.
+- [Spring Boot 4.1 Testcontainers](https://docs.spring.io/spring-boot/4.1/reference/testing/testcontainers.html) — 컨텍스트와 컨테이너 생명주기, `ConnectionDetails`, 정적 필드와 `@Bean` 반환 타입의 서비스 판별.
+- [DynamicPropertySource 7.1.0](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-test/src/main/java/org/springframework/test/context/DynamicPropertySource.java) — lazy 공급자, 등록 상속, 하위 클래스마다 값이 달라질 때 `@DirtiesContext`.
+- [DynamicPropertiesContextCustomizer 7.1.0](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-test/src/main/java/org/springframework/test/context/support/DynamicPropertiesContextCustomizer.java) — 등록 메서드 집합으로 캐시 키의 구성 요소 비교.
 - [Reusable containers](https://java.testcontainers.org/features/reuse/) — 실험적 재사용·사용자 설정 파일·수동 시작.
 - [PostgreSQL module](https://java.testcontainers.org/modules/databases/postgres/) — 2.x PostgreSQL 컨테이너 API.
 - [Runtime requirements](https://java.testcontainers.org/supported_docker_environment/) — 호환 런타임과 원격 환경.

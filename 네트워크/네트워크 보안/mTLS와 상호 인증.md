@@ -2,7 +2,7 @@
 category: "네트워크/네트워크 보안"
 tags: ["network", "mtls", "tls", "인증", "service-mesh"]
 aliases: ["mTLS", "Mutual TLS"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # mTLS와 상호 인증
@@ -30,7 +30,9 @@ sequenceDiagram
     Note over C,S: 양방향 인증 완료 후 애플리케이션 데이터 송수신
 ```
 
-일반 TLS와의 차이는 서버가 `CertificateRequest`를 추가로 보내고, 클라이언트가 자신의 `Certificate`/`CertificateVerify`를 `Finished` 이전에 함께 전송한다는 점뿐이다. 나머지 키 교환·암호화 메커니즘은 [[TLS Handshake 과정]]과 동일하다.
+인증서 기반 전체 핸드셰이크에서 서버는 `CertificateRequest`를 보내고, 적합한 인증서가 있는 클라이언트는 `Finished` 앞에 자신의 `Certificate`와 개인키 소유를 증명하는 `CertificateVerify`를 보낸다. 나머지 키 교환과 암호화 흐름은 [[TLS Handshake 과정]]에서 다룬다.
+
+적합한 인증서가 없는 클라이언트는 빈 `Certificate` 메시지로 응답한다. RFC 8446은 이 경우 서버가 클라이언트 미인증 상태로 계속하거나 `certificate_required`로 연결을 종료할 수 있게 한다. 운영에서는 인증서를 **요청하는 구성**과 **필수로 요구하는 구성**을 구분하고, 인증서가 없는 호출이 연결과 업무 요청 각 단계에서 어떻게 처리되는지 확인한다.
 
 ### 신원 확인 방식
 - 서버는 클라이언트 인증서가 신뢰 체인(사설 CA 등)에서 유효한지 확인한 뒤, 인증서의 주체(subject) 또는 SAN(Subject Alternative Name)을 애플리케이션 신원으로 매핑한다.
@@ -79,6 +81,8 @@ TLS 1.3의 사전 공유 키(Pre-Shared Key, PSK) 세션 재개(session resumpti
 
 CA 신뢰 제거·인증서 폐기·인가 정책 변경 때는 기존 연결과 함께 재개 티켓/캐시의 유효성도 확인한다. 즉시 신원 철회가 필요하면 구현이 지원하는 재개 무효화·전체 핸드셰이크 요구와 요청별 인가를 조합한다. 재연결 시험은 세션 캐시를 공유한 재개 연결과 새 컨텍스트의 전체 핸드셰이크를 구분하며, 인증서 파일 교체만으로 두 경로가 모두 새 정책을 적용한다고 판단하지 않는다.
 
+Go 1.26.11과 1.27.4의 `crypto/tls`에서는 `VerifyPeerCertificate`가 전체 핸드셰이크에서 실행되고 재개 시에는 생략된다. `VerifyConnection`은 두 경로에서 실행되므로, 새 TLS 연결마다 적용할 추가 신원 정책은 여기에 두는 방식을 사용할 수 있다. 기본 인증서 검증이 먼저 실패하면 이 콜백까지 도달하지 않는다. TLS 연결을 재사용하는 개별 HTTP 요청에는 요청별 인가도 필요하다.
+
 ### ALB의 mTLS passthrough와 L4 TLS 통과를 구분한다
 
 AWS ALB의 `mutual TLS passthrough`는 TLS 암호문을 그대로 백엔드로 보내는 L4 passthrough가 아니다. ALB가 클라이언트 연결을 처리하고, 전체 인증서 체인을 URL 인코딩된 PEM 형식의 `X-Amzn-Mtls-Clientcert` 헤더로 전달하며 체인 검증은 대상 애플리케이션이 맡는다. 반면 `verify` 모드는 ALB가 클라이언트 인증서를 검증한다. 따라서 passthrough 모드에서 헤더의 subject만 추출해 인증 성공으로 처리하면 검증 책임을 빠뜨린다.
@@ -110,10 +114,10 @@ AWS ALB의 `mutual TLS passthrough`는 TLS 암호문을 그대로 백엔드로 �
 
 ## 참고 자료
 
-- [RFC 8446: TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446.html) — 클라이언트 인증·CertificateVerify.
+- [RFC 8446 §2.2·§4.3.2·§4.4.2.4·§4.6.1](https://www.rfc-editor.org/rfc/rfc8446.html) — TLS 1.3 클라이언트 인증서가 없는 경우의 처리, CertificateVerify, PSK 재개와 기존 보안 문맥.
+- [Go 1.27.4 `crypto/tls.Config`](https://pkg.go.dev/crypto/tls@go1.27.4#Config) — 재개 시 `VerifyPeerCertificate`와 `VerifyConnection` 콜백의 차이.
 - [SPIFFE Concepts](https://spiffe.io/docs/latest/spiffe-about/spiffe-concepts/) — SPIFFE ID와 X.509-SVID.
 - [Istio Security](https://istio.io/latest/docs/concepts/security/) — peer authentication·인증서 회전; SPIFFE 신원·PeerAuthentication 정책.
 - [Spring Boot Web Servers](https://docs.spring.io/spring-boot/how-to/webserver.html) — SSL key/trust store 구성.
 - [Linkerd Automatic mTLS](https://linkerd.io/docs/features/automatic-mtls/) — ServiceAccount 신원·비메시 평문 기본 허용.
 - [AWS ALB Mutual authentication](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/mutual-authentication.html) — passthrough/verify 책임·X-Amzn-Mtls-Clientcert 형식; L4 TLS passthrough와 구분.
-- [RFC 8446 §2.2·§4.3.2·§4.6.1](https://www.rfc-editor.org/rfc/rfc8446.html#section-2.2) — TLS 1.3 PSK 재개·주 핸드셰이크의 인증서 요청 생략·이전 인증 상태 연결.

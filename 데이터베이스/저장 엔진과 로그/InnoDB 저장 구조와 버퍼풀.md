@@ -1,7 +1,7 @@
 ---
 category: "데이터베이스/저장 엔진과 로그"
 tags: ["database", "innodb", "버퍼풀", "mysql", "저장엔진"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # InnoDB 저장 구조와 버퍼풀
@@ -40,6 +40,8 @@ Free List가 부족하면 LRU에서 축출 가능한 페이지를 확보하고 �
 ### 버퍼풀 인스턴스와 청크
 대용량 버퍼풀에서 단일 뮤텍스로 인한 경합을 줄이기 위해 `innodb_buffer_pool_instances`로 버퍼풀을 여러 개의 독립적인 인스턴스로 분할할 수 있다(각 인스턴스가 자체 LRU/Free/Flush 리스트를 가짐). 또한 `innodb_buffer_pool_chunk_size` 단위로 청크를 나눠 버퍼풀 크기를 온라인으로 동적 조정(resize)할 수 있다.
 
+MySQL 8.4에서 전체 버퍼풀 용량은 청크 크기와 인스턴스 수의 곱에 맞춰 조정된다. 설정값이 배수에 맞지 않으면 실제 용량이 더 커질 수 있으므로 적용 뒤 `@@innodb_buffer_pool_size`를 확인한다. 실행 중 크기를 조정하는 경우 활성 트랜잭션을 기다리고, 조정 단계에 따라 새 요청도 대기할 수 있다. `Innodb_buffer_pool_resize_status_code`와 애플리케이션 지연을 함께 관측한다.
+
 ## 실무 관점
 - `innodb_buffer_pool_size`는 InnoDB 성능에 가장 큰 영향을 주는 단일 설정이다. 전용 DB 서버라면 물리 메모리의 50~75% 수준으로 잡는 것이 일반적인 출발점이며, MySQL 8.0부터는 `innodb_dedicated_server=ON`으로 서버 메모리를 감지해 버퍼풀/redo 로그 용량을 자동 산정할 수도 있다.
 - 버퍼풀이 작업셋(working set)보다 작으면 캐시 미스가 늘어 디스크 I/O가 급증하고, 특히 풀스캔성 배치 쿼리가 실행될 때 기존 hot 페이지를 밀어내는 캐시 오염(cache pollution)이 발생할 수 있다. 미드포인트 삽입과 `innodb_old_blocks_time` 조정은 오염을 완화하는 수단이다. 스캔 범위·배치 동시성을 줄이거나 실행 시간대를 분리하고, 자원 격리가 필요하면 별도 DB 인스턴스의 읽기 복제본을 검토한다. 같은 MySQL 인스턴스에서 커넥션만 분리해도 버퍼풀과 I/O 자원은 격리되지 않는다. 여러 버퍼풀 인스턴스도 페이지를 해시로 배정하므로 세션별 전용 캐시가 아니다.
@@ -77,8 +79,8 @@ A. 세컨더리 인덱스 페이지가 버퍼풀에 이미 있다면 바로 반�
 
 - [MySQL 8.4 Multiple Buffer Pool Instances](https://dev.mysql.com/doc/refman/8.4/en/innodb-multiple-buffer-pools.html) — 인스턴스별 내부 목록·페이지 해시 배정; 세션별 할당이 아니다.
 - [MySQL 8.4 Buffer Pool](https://dev.mysql.com/doc/refman/8.4/en/innodb-buffer-pool.html) — 페이지 캐싱·LRU·미드포인트, 스캔에 의한 기존 페이지 축출.
-- [MySQL 8.4 InnoDB Variables](https://dev.mysql.com/doc/refman/8.4/en/innodb-parameters.html#sysvar_innodb_page_size) — 32/64 KiB 페이지의 `ROW_FORMAT=COMPRESSED` 제한; 같은 문서의 `innodb_buffer_pool_instances`.
+- [MySQL 8.4 InnoDB Variables](https://dev.mysql.com/doc/refman/8.4/en/innodb-parameters.html) — `innodb_page_size` 기본 16 KiB와 32/64 KiB 압축 제한, 버퍼풀 인스턴스·dump/load 기본값.
 - [MySQL 8.4 Buffer Pool Flushing](https://dev.mysql.com/doc/refman/8.4/en/innodb-buffer-pool-flushing.html) — LRU scan·dirty 비율·adaptive flush.
-- [MySQL 8.4 InnoDB Variables](https://dev.mysql.com/doc/refman/8.4/en/innodb-parameters.html) — 페이지 크기·1000ms·인스턴스·dump/load 기본값.
+- [MySQL 8.4 Buffer Pool Resize](https://dev.mysql.com/doc/refman/8.4/en/innodb-buffer-pool-resize.html) — 청크 크기와 인스턴스 수에 따른 조정 단위·조정 중 대기·진행 상태.
 - [MySQL 8.4 Change Buffer](https://dev.mysql.com/doc/refman/8.4/en/innodb-change-buffer.html) — 기본 none·적용 조건.
 - [MySQL 8.4 Dedicated Server](https://dev.mysql.com/doc/refman/8.4/en/innodb-dedicated-server.html) — 자동 버퍼풀·redo 산정.

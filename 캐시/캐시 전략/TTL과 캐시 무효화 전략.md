@@ -1,7 +1,7 @@
 ---
 category: "캐시/캐시 전략"
 tags: ["cache", "ttl", "invalidation", "redis", "consistency"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # TTL과 캐시 무효화 전략
@@ -14,7 +14,8 @@ TTL(Time To Live)은 캐시에 저장된 데이터가 자동으로 만료(expire
 ### TTL 기반 만료
 캐시 저장 시점에 만료 시각을 함께 기록하고, 조회 시점 또는 백그라운드 스윕(sweep)으로 만료 여부를 검사한다.
 - Redis: `EXPIRE`, `SET key value EX seconds`. 만료 처리는 lazy expiration(조회 시 확인) + active expiration(주기적으로 랜덤 샘플링해서 청소)을 병행한다.
-- Redis 8.4에서 일반 `SET key value`는 기존 키의 TTL을 제거한다. 갱신 후에도 만료시키려면 `EX`/`PX`를 함께 지정하거나 기존 TTL을 유지하는 `KEEPTTL`을 쓴다. `INCR`·`HSET`처럼 기존 값을 부분 변경하는 명령은 키 TTL을 유지한다. `SET` 뒤 별도 `EXPIRE`를 보내는 방식은 두 명령 사이 장애로 만료 없는 키가 남을 수 있다.
+- Redis 8.4에서 일반 `SET key value`는 기존 키의 TTL을 제거한다. 새 만료 시간을 정하려면 `EX`/`PX`를 함께 지정한다. `KEEPTTL`은 기존 만료 시간을 유지한다. 이미 만료돼 키가 없으면 `SET ... KEEPTTL`은 TTL 없는 키를 만들 수 있다. 살아 있는 키만 갱신하려면 `XX KEEPTTL`을 쓴다. `SET` 뒤 별도 `EXPIRE`를 보내는 방식은 두 명령 사이 장애로 만료 없는 키가 남을 수 있다.
+- `INCR`·`HSET`은 키 자체의 TTL을 유지한다. Redis 7.4+의 Hash 필드 TTL은 키 TTL과 별개다. `HSET`으로 필드를 덮어쓰면 해당 필드의 TTL은 제거되고 다른 필드의 TTL은 유지된다.
 - 로컬 캐시(Caffeine): `expireAfterWrite`, `expireAfterAccess` 정책으로 각각 "쓰기 후 N초", "마지막 읽기 또는 쓰기 후 N초" 기준 만료를 설정. 만료 값은 읽기에 반환하지 않지만 실제 메모리 회수는 maintenance 시점까지 늦어질 수 있으며 필요한 경우 Scheduler를 사용한다.
 
 ```java
@@ -23,6 +24,10 @@ Cache<String, User> cache = Caffeine.newBuilder()
     .maximumSize(10_000)
     .build();
 ```
+
+### Redis Set 멤버에 따로 설정하는 TTL
+
+Redis Open Source 8.12의 `SEXPIRE`는 Set 키 전체 대신 지정한 멤버의 수명을 정한다. `STTL`로 멤버별 남은 시간을 확인한다. 기존 멤버를 `SADD`해도 그 멤버의 TTL은 그대로이므로 마지막 접근 기준으로 연장하려면 만료 설정을 갱신한다. 일부 명령은 물리 정리 전에도 만료된 멤버를 없는 것으로 처리하지만, `SCARD`는 아직 제거되지 않은 멤버를 셀 수 있다. `SCARD`를 유효 예약 수처럼 정확한 업무 판단에 사용하기 전에 이 경계를 고려한다.
 
 ### 명시적 무효화
 데이터 변경 이벤트(쓰기, 삭제)에 맞춰 캐시 키를 직접 삭제하거나 갱신한다.
@@ -52,7 +57,9 @@ cache.put(key, value, Duration.ofSeconds(baseTtlSeconds + jitter));
 
 ### 만료 알림을 업무 타이머로 사용할 때의 경계
 
-Redis의 키 공간 알림(keyspace notification)에서 `expired`는 TTL이 0에 도달하는 순간이 아니라 실제로 만료 키를 제거할 때 발생한다. 조회가 드문 키나 만료 키가 많은 환경에서는 알림이 늦어질 수 있다. Pub/Sub 연결이 끊긴 동안 발생한 알림은 재접속 후 재생되지 않는다. Redis Cluster에서는 알림이 다른 모든 노드로 전파되지 않으므로 전체 키의 이벤트를 받으려면 각 노드에 구독해야 한다. Redis 8.10 기준으로도 단일 연결만으로 클러스터 전체의 만료 알림을 받는다고 가정하지 않는다.
+Redis의 키 공간 알림(keyspace notification)에서 `expired`는 조회나 주기적인 만료 작업이 만료 키를 실제로 제거할 때 발생한다. 조회가 드문 키나 만료 키가 많은 환경에서는 알림이 늦어질 수 있다. `PEXPIRE key -1`로 기존 키를 즉시 삭제하면 `del`이 발생한다. Pub/Sub 연결이 끊긴 동안의 알림은 유실될 수 있다. Redis Cluster의 알림은 노드별로 발행되므로 전체 키의 이벤트를 받으려면 각 노드에 구독해야 한다.
+
+Redis 8.12.0에서 `HGET`이나 `SISMEMBER`가 만료된 필드·멤버를 제거하고 같은 키에 다른 항목이 남으면 `hexpired` 또는 `sexpired`가 발생한다. 조회로 마지막 항목이 제거되면 빈 키의 `del`만 발생한다. 주기적인 만료 작업이 마지막 항목을 제거할 때는 해당 `hexpired` 또는 `sexpired`와 키의 `del`이 함께 발생한다.
 
 따라서 예약 만료·주문 취소의 유일한 실행 근거를 `expired` 알림에 두지 않는다. 만료 시각과 현재 업무 상태를 DB에 저장하고, 기한이 지난 대상을 주기적으로 찾아 조건부 상태 변경으로 처리하는 복구 경로를 둔다. 알림은 처리를 앞당기는 신호로 사용할 수 있다. 이 설계 권고는 알림의 지연·유실 계약에서 도출한 것이며, 캐시 TTL 자체가 업무 기한의 실행을 보장한다는 뜻이 아니다.
 
@@ -93,10 +100,14 @@ Jitter는 "동시에 설정된 다수 키가 동시에 만료되는" 문제만 �
 
 ## 참고 자료
 
-- [Keyspace Notifications](https://redis.io/docs/latest/develop/pubsub/keyspace-notifications/) — Redis 8.10: expired 생성 시점, Pub/Sub 유실·연결 중단·노드별 알림 범위.
+- [Keyspace Notifications](https://redis.io/docs/latest/develop/pubsub/keyspace-notifications/) — 키 만료·즉시 삭제 알림, Pub/Sub 연결 중단·노드별 범위와 Redis 8.12 Set 멤버 알림.
+- [Redis 8.12.0 Set 만료 구현](https://github.com/redis/redis/blob/8.12.0/src/t_set.c#L838-L855) — 조회로 만료할 때 남은 원소 수에 따른 `sexpired`·`del`, 948~961행의 주기 만료 처리.
+- [Redis 8.12.0 Hash 만료 구현](https://github.com/redis/redis/blob/8.12.0/src/t_hash.c#L2185-L2202) — 조회로 만료할 때 남은 필드 수에 따른 `hexpired`·`del`, 4008~4027행의 주기 만료 처리.
 - [Redis 8.10 notify.c](https://github.com/redis/redis/blob/8.10/src/notify.c) — `notifyKeyspaceEvent`의 로컬 Pub/Sub 발행 경로.
-- [SET](https://redis.io/docs/latest/commands/set/) — Redis 8.4: EX/PX·KEEPTTL, 일반 SET의 기존 TTL 제거.
+- [SET](https://redis.io/docs/latest/commands/set/) — Redis 8.4의 EX/PX·KEEPTTL, XX의 존재 조건과 일반 SET의 TTL 제거.
 - [EXPIRE](https://redis.io/docs/latest/commands/expire/) — Redis 키 TTL·만료 처리.
+- [HEXPIRE](https://redis.io/docs/latest/commands/hexpire/) — Redis 7.4+ Hash 필드 TTL과 덮어쓰기 시 해당 필드 만료 제거.
+- [SEXPIRE](https://redis.io/docs/latest/commands/sexpire/) — Redis 8.12.0의 Set 멤버 TTL과 `SADD`·`SCARD` 동작.
 - [SCAN](https://redis.io/docs/latest/commands/scan/) — 점진 순회·변경 중 보장 범위.
 - [Key Eviction](https://redis.io/docs/latest/develop/reference/eviction/) — maxmemory-policy와 TTL의 차이.
 - [Caffeine Eviction](https://github.com/ben-manes/caffeine/wiki/Eviction) — Caffeine 공식 wiki: write/access 만료와 maintenance/Scheduler.

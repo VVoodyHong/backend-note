@@ -1,13 +1,13 @@
 ---
 category: "네트워크/DNS와 로드밸런싱"
 tags: ["network", "dns", "인프라", "캐싱"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # DNS 조회 과정
 
 ## 핵심 정의
-DNS(Domain Name System)는 사람이 읽을 수 있는 도메인 이름(예: `api.example.com`)을 IP 주소로 변환해주는 분산 데이터베이스이자 프로토콜이다. 계층적 네임스페이스(루트 → TLD → 도메인 → 서브도메인) 구조를 가지며, 각 계층을 담당하는 네임서버(name server)들이 재귀적/반복적 질의를 통해 최종 IP를 찾아준다.
+DNS(Domain Name System)는 계층적 이름 공간에 자원 레코드(Resource Record, RR)를 저장하고 조회하는 분산 데이터베이스이자 프로토콜이다. 클라이언트는 `api.example.com`의 IP 주소를 얻기 위해 A·AAAA를, 메일 서버를 찾기 위해 MX를 질의한다. 재귀 리졸버가 답이나 캐시된 결과를 갖고 있지 않으면 루트·TLD·해당 존의 권한 서버를 따라가며 답을 찾는다.
 
 DNS 조회(resolution)는 단순히 "이름을 IP로 바꾸는 것"을 넘어, 로드밸런싱(GSLB), 장애 조치(failover), CDN 라우팅 등 인프라 트래픽 제어의 첫 관문 역할을 한다.
 
@@ -60,9 +60,15 @@ DNS 레코드의 TTL(Time To Live)은 일반적인 캐시 재사용 시간을 �
 
 권한 서버가 부정 응답에 담는 SOA의 TTL은 `min(SOA 레코드 TTL, SOA.MINIMUM)`으로 계산된다. 따라서 아직 없는 이름을 먼저 조회해 부정 응답이 캐시된 뒤 A 레코드를 생성하면, 새 A의 TTL을 짧게 설정해도 이전 부정 캐시가 즉시 사라지지 않는다. 신규 주소를 알리기 전에 레코드를 준비하고, 장애 진단에서는 권한 서버의 현재 답과 실제 애플리케이션이 사용하는 재귀 리졸버의 응답 코드·SOA 잔여 TTL을 비교한다. JVM의 실패 조회 캐시도 별도로 남을 수 있으므로 한 계층의 캐시만 지웠다고 전체 복구를 단정하지 않는다.
 
+`SERVFAIL`이나 타임아웃은 이름·레코드의 부재와 구분한다. RFC 9520을 따르는 리졸버는 권한 서버에 연결하지 못하거나 DNSSEC 검증에 실패하는 등 해석 실패도 1초 이상 5분 이하로 캐시한다. 같은 실패 항목이 남아 있는 동안은 대응하는 상위 질의를 다시 보내지 않으므로, 권한 서버가 복구된 직후에도 일부 리졸버에는 실패가 남을 수 있다. 문제가 나는 리졸버의 응답 코드와 권한 서버 응답, DNSSEC 검증 상태를 비교한다.
+
+CoreDNS 1.15.0의 `cache` 플러그인처럼 DNS 응답을 전달하는 중간 캐시는 구현별로 별도 키와 기간을 쓴다. 이 플러그인은 질의 타입도 캐시 키에 포함하므로 `A`에 대한 `NXDOMAIN`을 받은 뒤 `AAAA`를 상위 서버에 따로 질의할 수 있다. 성공 응답에 적용하는 최소 TTL과 `SERVFAIL` 보관 시간도 별도 설정이다. `serve_stale`의 `immediate`는 만료값을 먼저 반환하고 갱신을 시도하며, `verify`는 상위 응답을 먼저 확인한다. 만료 응답의 TTL은 기본 0이며 이 버전에서는 별도 값을 지정할 수 있다.
+
+같은 버전의 `forward`는 타임아웃 등 응답을 받지 못한 경우 다른 상위 서버를 시도한다. 상위 서버가 `SERVFAIL` 응답을 돌려주면 기본 설정은 그 응답을 전달하며, `failover SERVFAIL`을 설정하면 다음 상위 서버도 시도한다. 헬스 체크의 `SERVFAIL`은 상위 서버가 응답할 수 있다는 신호로 취급한다. `max_concurrent` 초과 시에는 CoreDNS가 상위 서버에 질의하지 않고 `REFUSED`를 돌려주므로 상위 서버의 장애 횟수도 늘지 않는다.
+
 ## 실무 관점
 - **배포/장애 조치 시 TTL 전략**: 서버 IP를 바꾸거나 블루/그린 전환을 할 계획이 있다면 기존 TTL 이상 여유를 두고 TTL을 짧게(예: 60초) 낮춰두고 전환 후 다시 늘리는 방식을 쓴다. TTL을 낮추지 않고 IP를 바꾸면 일부 클라이언트가 옛 IP로 계속 요청을 보내 장애처럼 보일 수 있다.
-- **CNAME과 루트 도메인 제약**: 루트 도메인(apex, `example.com`)에는 표준 DNS 스펙상 CNAME을 걸 수 없다(SOA/NS 레코드와 공존 불가). 로드밸런서나 CDN 앞단을 apex에 연결해야 할 때는 클라우드 벤더의 ALIAS/ANAME 레코드(Route53의 Alias 레코드 등)를 사용한다.
+- **CNAME과 존 정점(zone apex)**: 존의 최상위 이름(예: `example.com`)에는 SOA·NS가 필요하다. 같은 이름에 CNAME과 이 레코드를 함께 둘 수 없으므로, Route 53의 Alias처럼 해당 서비스를 지원하는 제공자 기능을 사용한다. 일반 CNAME으로 주소를 조회할 때는 별칭과 그 대상의 주소가 별개 레코드로 캐시된다. 별칭의 목적지 이름을 바꿨는지, 같은 대상 이름의 A·AAAA를 바꿨는지에 따라 확인할 잔여 TTL이 다르다.
 - **GSLB(Global Server Load Balancing)**: DNS 응답 시 지리적 위치, 상태 확인(health check) 결과에 따라 다른 IP를 반환해 리전 간 트래픽을 분산하거나 장애 리전을 제외하는 방식. Route53의 지연 시간 기반 라우팅, 가중치 기반 라우팅 등이 대표적이다.
 - **흔한 장애 패턴**
   - DNS 전파 지연을 고려하지 않고 즉시 트래픽이 옮겨갈 것으로 가정 → 일부 사용자만 새 서버로 이동하는 현상.
@@ -102,12 +108,15 @@ A. DNS 전환은 TTL 만료 전까지 구버전 IP로 향하는 요청을 제어
 
 ## 참고 자료
 
-- [RFC 1034: Domain Names](https://www.rfc-editor.org/rfc/rfc1034.html) — DNS 계층·재귀/반복 질의·CNAME·캐싱.
-- [RFC 2308: Negative Caching](https://www.rfc-editor.org/rfc/rfc2308.html) — §4–5 SOA MINIMUM과 부정 캐시.
+- [RFC 1034 §3.6·§4.2·§5.3](https://www.rfc-editor.org/rfc/rfc1034.html) — 별도 자원 레코드의 TTL, CNAME과 존 정점의 SOA·NS, 리졸버의 질의 처리.
+- [RFC 2308 §2–5](https://www.rfc-editor.org/rfc/rfc2308.html#section-2) — NXDOMAIN·NODATA 캐시 키와 SOA 기반 부정 캐시 TTL.
 - [RFC 4786: Operation of Anycast Services](https://www.rfc-editor.org/rfc/rfc4786.html) — §4.4 서비스 상태와 경로 철회.
 - [Java SE 25 InetAddress](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/net/InetAddress.html) — Java SE 25의 성공·실패·stale 이름 해석 캐시와 보안 속성.
 - [Route 53 Alias records](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resource-record-sets-choosing-alias-non-alias.html) — Alias와 zone apex 제약.
 - [RFC 8767](https://www.rfc-editor.org/rfc/rfc8767.html) — TTL 만료 데이터의 serve-stale 응답 조건.
-- [RFC 2308 §2–5](https://www.rfc-editor.org/rfc/rfc2308.html#section-2) — NXDOMAIN/NODATA 구분·부정 캐시 키·SOA 기반 TTL.
+- [CoreDNS forward 플러그인](https://coredns.io/plugins/forward/) — 상위 서버 재시도, 헬스 체크, `max_concurrent`.
+- [CoreDNS cache 플러그인](https://coredns.io/plugins/cache/) — 최소 TTL, `SERVFAIL`, `serve_stale` 모드.
+- [CoreDNS v1.15.0 cache 소스](https://github.com/coredns/coredns/tree/v1.15.0/plugin/cache) — 질의 타입이 포함된 캐시 키와 만료 응답의 TTL 설정.
+- [RFC 9520 §3.2](https://www.rfc-editor.org/rfc/rfc9520.html#section-3.2) — 해석 실패 캐시의 상하한과 상위 재질의 방지.
 - [RFC 7766 §4–5](https://www.rfc-editor.org/rfc/rfc7766.html) — UDP 응답 잘림·TCP 재조회·양 전송 지원 요구.
 - [OpenJDK jdk-25+36 DnsClient](https://raw.githubusercontent.com/openjdk/jdk/jdk-25%2B36/src/jdk.naming.dns/share/classes/com/sun/jndi/dns/DnsClient.java) — jdk-25+36 JNDI DNS provider의 truncated 응답 TCP 처리; OS 기본 리졸버와 구분.

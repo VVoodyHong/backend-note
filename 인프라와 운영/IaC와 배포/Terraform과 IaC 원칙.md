@@ -2,7 +2,7 @@
 category: "인프라와 운영/IaC와 배포"
 tags: ["operations", "terraform", "iac", "devops", "provisioning"]
 aliases: ["Infrastructure as Code", "IaC"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Terraform과 IaC 원칙
@@ -71,17 +71,43 @@ sensitive는 출력 마스킹이며 state/plan 저장을 생략하는 기능이 
 ## 실무 관점
 - **환경별 state 격리**: dev/staging/prod를 하나의 state로 묶으면 dev 작업 실수가 prod에 영향을 줄 수 있다. 워크스페이스(workspace)보다는 디렉터리/백엔드 키를 완전히 분리하는 방식을 더 안전하게 본다.
 - **State 파일에 시크릿이 평문으로 남는 문제**: 데이터베이스 비밀번호를 리소스 속성으로 넘기면 state 파일에 평문으로 저장된다. state는 절대 git에 커밋하지 않고, 원격 백엔드의 서버 측 암호화(SSE-KMS)와 접근 제어(IAM/버킷 정책)를 반드시 설정해야 한다. 외부 저장소를 data source로 읽어도 값이 state에 남을 수 있다. 지원되는 provider의 ephemeral·write-only 속성 또는 런타임 직접 조회를 검토한다.
-- **drift 감지**: 누군가 콘솔에서 수동으로 리소스를 바꾸면 실제 상태와 state가 어긋난다(drift). `terraform plan`을 주기적으로(CI 스케줄) 돌려 drift를 감지하고, 발견하면 코드로 반영하거나 `terraform apply`로 되돌린다.
+- **drift 감지**: 누군가 콘솔에서 수동으로 리소스를 바꾸면 실제 상태와 state가 어긋난다(drift). 정상 refresh를 적용한 `terraform plan`을 주기적으로 실행해 drift를 확인하고, 외부 변경을 설정으로 수용할지 계획을 적용해 되돌릴지 판단한다.
 - **`terraform import`와 삭제 방지**: 이미 존재하는 리소스를 Terraform 관리 하에 두려면 import가 필요하며 실수하기 쉽다. 운영 DB처럼 절대 삭제되면 안 되는 리소스는 `lifecycle { prevent_destroy = true }`로 보호한다.
 - **모듈 버전 고정**: 원격 모듈(Terraform Registry, git)을 버전 핀 없이 쓰면 모듈 작성자의 변경이 그대로 반영되어 예기치 않은 리소스 변경이 발생한다. `version` 또는 git 태그로 고정한다.
 - **`create_before_destroy`**: 교체가 필요한 리소스의 생성·삭제 순서를 바꾸는 옵션이며 무중단 배포 보장은 아니다. 새 리소스의 생성 완료와 애플리케이션의 준비 완료는 다를 수 있으므로, LB 등록·헬스 체크·트래픽 전환·기존 연결 드레이닝을 별도로 설계한다. 구·신 리소스가 함께 존재할 이름·용량·쿼터도 필요하다. 이 동작은 의존 리소스로 전파되며 destroy-time provisioner를 실행하지 않으므로, 삭제 시 스크립트에만 해제·정리 작업을 맡기면 누락될 수 있다.
 - **비용 관리**: `plan` 결과를 Infracost 같은 도구와 CI에 연계해 리소스 변경이 초래할 비용 증가를 배포 전에 가시화하는 패턴이 흔하다.
 
+### 공유 관리 속성의 변경 감지
+
+Terraform 1.17 문서의 `ignore_changes`는 리소스 생성 시 지정한 속성의 설정값을 사용하고, 기존 리소스의 업데이트를 계획할 때 그 속성의 차이를 무시한다. 예를 들어 외부 시스템이 관리하는 태그에만 적용하면 Terraform 업데이트가 외부 변경을 덮어쓰지 않는다. 리소스를 교체하는 경우에는 새 리소스의 생성 설정도 확인해야 한다.
+
+`ignore_changes = all`을 설정해도 Terraform은 리소스를 생성하거나 삭제할 수 있다. 드리프트(drift) 알림이 필요하다면 Terraform이 수정하지 않기로 한 속성도 담당 시스템에서 따로 관측한다.
+
+`replace_triggered_by`는 변수의 직접 비교 대신 관리 리소스의 계획 변경을 본다. Terraform 1.17.2에서는 일반 값을 `terraform_data.input`으로 받아 갱신을 만들고, 그 리소스를 교체 조건에 넣을 수 있다. `for_each` 리소스 전체를 참조하면 한 인스턴스의 갱신도 전체 참조의 교체 조건을 만족한다. `terraform_data.revision[each.key]`처럼 키를 지정하면 해당 인스턴스만 대상으로 삼는다. `.id`처럼 속성까지 지정하면 그 속성이 바뀌는 경우에 교체한다.
+
+### 리소스 갱신과 드리프트 탐지
+
+Terraform 1.17부터 `-minimal-refresh`는 기존 state를 기준으로 먼저 계획하고 변경 예정인 리소스만 다시 조회해 계획을 고친다. `-refresh=false`는 관리 리소스의 일반 조회를 건너뛴다. 두 옵션 모두 최초 계획이 변경을 예상하지 않은 리소스의 외부 수정·삭제를 놓칠 수 있다. `-minimal-refresh`는 리소스 스키마 버전이 바뀌면 계획 결과와 별도로 다시 조회한다.
+
+`-refresh-only`는 외부 변경을 state와 루트 모듈 출력에 맞추는 별도 모드다. 예를 들어 `hashicorp/local` 2.9.1은 외부에서 내용을 바꾼 `local_file`을 사라진 것으로 판단한다. 이때 refresh-only 적용은 해당 주소를 state에서 제거하며 파일 내용은 그대로 둔다. 설정이 그 파일을 계속 관리한다면 다음 일반 plan에서 생성이 잡힐 수 있다.
+
+### 검증 실패가 변경 적용에 미치는 영향
+
+`check` 블록의 `assert` 실패는 경고를 내고 일반 `plan`·`apply`를 계속한다. 그 결과를 CI의 배포 차단 조건으로 삼으려면 파이프라인에도 판정 기준을 둔다. 리소스의 `precondition`이 실패하면 그 리소스의 변경을 막는다. `postcondition`은 변경된 값을 확인한 뒤 평가할 수 있으며, 실패하면 그 리소스에 의존하는 후속 변경을 막는다. 조건에 필요한 값이 apply 중에야 계산된다면 plan에서 통과한 작업도 apply 중에 멈출 수 있다. 이때 이미 적용된 변경은 state에서 확인한다.
+
 ### 잠금 장애와 저장된 plan의 운영 경계
 
 State 잠금은 해당 backend가 제공하는 동일 state의 협력적 배타 제어다. 다른 state로 같은 리소스를 관리하거나 콘솔에서 변경하는 작업까지 잠그지 않는다. 잠금 대기 때문에 `-lock=false`로 우회하면 동시 writer가 생길 수 있다. 실행 중인 CI job·작업자·backend와 lock ID를 먼저 대조하고, 자동 해제에 실패한 **자신의 잠금**이며 기존 실행이 끝났음을 확인한 경우에만 `force-unlock`을 검토한다. lock ID는 해제 대상을 식별할 뿐 소유 프로세스의 종료를 보증하지 않는다.
 
-`terraform plan -out=...`으로 저장한 파일에는 구성·입력 변수·계획 값이 들어가며 터미널에서 가린 민감 값도 포함될 수 있다. CI 아티팩트 권한·보존 기간·다운로드 로그를 state 수준으로 관리한다. 승인한 plan의 코드와 대상 환경을 식별하고, 적용 실패 뒤에는 이전 plan이나 state를 무조건 재사용하지 말고 실제 변경과 새 plan을 대조한다.
+`terraform plan -out=...`으로 저장한 파일에는 구성·영속 입력 변수·계획 값이 들어가며 터미널에서 가린 민감 값도 포함될 수 있다. CI 아티팩트 권한·보존 기간·다운로드 로그를 state 수준으로 관리한다. Terraform 1.17.2의 로컬 백엔드는 다른 state 계보(lineage)에서 만든 plan을 거부하며, 같은 계보라도 저장 뒤 state 일련번호가 바뀌면 `Saved plan is stale`을 반환한다. 일련번호가 같아도 `file()`에 넘긴 파일 내용이 계획과 적용 사이에 바뀌면 함수 결과 불일치로 실패할 수 있다. CI에서는 승인한 plan과 그때 읽은 파일을 함께 보존하고, 적용에 실패하면 실제 변경과 새 plan을 대조한다.
+
+`ephemeral` 입력은 저장한 plan에 값이 남지 않아 적용 시 필요한 값을 다시 공급한다. 다만 Terraform 1.16부터 지원하는 `terraform_data.store`는 apply 때 받은 `store.input`을 출력 속성으로 복사해 state에 의도적으로 보존한다. `sensitive = true`도 그 state 저장을 막지 않는다. `version`을 지정해 두면 입력이 바뀌어도 버전 변경 전까지 이전 출력이 유지된다. plan과 state의 저장 여부를 따로 확인한다.
+
+### 리소스 주소 변경과 관리 해제
+
+실제 인프라는 유지하면서 Terraform 리소스나 모듈 경로를 바꿀 경우 같은 state 안에서 `moved` 블록으로 구 주소와 새 주소를 선언한다(Terraform 1.1+). 단순히 블록 이름만 바꾸면 이전 주소의 삭제와 새 주소의 생성을 계획할 수 있다. `plan`에서 주소 이동과 함께 속성 변경에 의한 교체가 별도로 잡히는지도 검토한다. 공유 모듈에서는 이전 버전에서 바로 올라오는 환경이 있으므로 기존 `moved` 선언을 무심코 삭제하지 않는다.
+
+실제 리소스를 남긴 채 관리에서 제외하는 경우에는 `removed` 블록의 `lifecycle { destroy = false }`로 state 연결만 해제한다. `resource` 블록을 삭제하는 순간 `prevent_destroy`도 설정에서 함께 빠질 수 있으므로, plan에서 실제 리소스 삭제가 예정되어 있는지 확인한다. 관리에서 빠진 리소스의 백업·패치·삭제 책임을 인수자에게 넘긴 뒤 적용한다.
 
 ## 심화 Q&A
 
@@ -112,10 +138,16 @@ A. 일반적으로 Terraform은 클러스터 자체, VPC, IAM, 관리형 데이�
 ## 참고 자료
 
 - [Terraform S3 backend](https://developer.hashicorp.com/terraform/language/backend/s3) — use_lockfile·DynamoDB deprecation.
-- [Terraform lifecycle](https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle) — create_before_destroy·prevent_destroy.
+- [Terraform lifecycle](https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle) — 1.17.x의 생성·삭제 순서, 삭제 보호의 설정 범위, 속성 변경 무시와 교체 조건 참조 단위.
+- [Terraform `terraform_data`](https://developer.hashicorp.com/terraform/language/resources/terraform-data) — 1.17.x의 변수 변경 연결, `store`의 입력·state 출력·버전 규칙.
+- [Terraform 1.16.0 출시 노트](https://github.com/hashicorp/terraform/releases/tag/v1.16.0) — `terraform_data.store` 도입.
 - [Terraform sensitive data](https://developer.hashicorp.com/terraform/language/manage-sensitive-data) — sensitive·ephemeral(1.10+)·write-only(1.11+).
+- [Terraform 구성 검증](https://developer.hashicorp.com/terraform/language/validate) — Terraform 1.17.x의 `check` 경고, 사전·사후 조건 평가 시점과 실패 영향.
 - [Terraform apply](https://docs.hashicorp.com/terraform/tutorials/cli/apply) — Terraform 부분 적용·자동 rollback 부재.
 - [terraform_remote_state](https://developer.hashicorp.com/terraform/language/state/remote-state-data) — 원격 state의 전체 snapshot 접근 경고.
 - [Terraform State Locking](https://developer.hashicorp.com/terraform/language/state/locking) — Terraform 1.16.x의 backend별 잠금 지원·자신의 lock 해제 조건.
-- [plan 명령](https://developer.hashicorp.com/terraform/cli/commands/plan#out-filename) — Terraform 1.16.x saved plan의 민감 데이터 저장.
-- [Terraform lifecycle — create_before_destroy](https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle#create_before_destroy) — Terraform 1.17.x의 생성/삭제 순서·공존 제약·의존 리소스 전파·destroy-time provisioner 생략.
+- [plan 명령](https://developer.hashicorp.com/terraform/cli/commands/plan) — Terraform 1.17.x의 `-minimal-refresh`, `-refresh-only`, `-refresh=false`와 saved plan의 민감 데이터 저장.
+- [Terraform v1.17.2 로컬 백엔드](https://github.com/hashicorp/terraform/blob/v1.17.2/internal/backend/local/backend_local.go#L324-L344) — 저장된 plan과 현재 state의 계보·일련번호 비교.
+- [Terraform 함수 호출](https://developer.hashicorp.com/terraform/language/expressions/function-calls) — 구성의 정적 파일을 읽는 `file`·`templatefile`의 실행 시점.
+- [Terraform 모듈 리팩터링](https://developer.hashicorp.com/terraform/language/modules/develop/refactoring) — Terraform 1.1+ `moved` 주소 매핑 및 이력을 제거할 때의 영향.
+- [Terraform state에서 리소스 해제](https://developer.hashicorp.com/terraform/language/state/remove) — Terraform 1.17.x 문서의 `removed` 및 `destroy = false` 동작.

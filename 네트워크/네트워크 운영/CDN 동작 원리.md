@@ -1,7 +1,7 @@
 ---
 category: "네트워크/네트워크 운영"
 tags: ["network", "cdn", "캐싱", "엣지"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # CDN 동작 원리
@@ -54,11 +54,23 @@ CDN이 모든 Vary 헤더를 자동으로 캐시 키에 반영한다고 가정�
   - 캐시 미스가 특정 시점(콘텐츠 만료, 신규 배포)에 몰려 오리진에 순간적으로 트래픽이 집중되는 캐시 스탬피드(cache stampede).
 - **관련 설정/튜닝 포인트**: `Cache-Control`/`Vary`/`ETag` 헤더 설계, 캐시 키 정규화(쿼리스트링 정렬, 불필요한 파라미터 제외), Origin Shield 활성화, 퍼지 API 자동화(CI/CD 배포 파이프라인에 연동), WAF/Rate Limiting 룰.
 
+### 만료 후에도 이전 응답이 제공되는 경우
+
+CloudFront의 `stale-while-revalidate`는 캐시가 만료된 뒤 정한 시간 동안 이전 응답을 내보내며 백그라운드에서 오리진 응답을 갱신할 수 있게 한다. `stale-if-error`는 오리진이 응답할 수 없거나 일부 5xx로 실패할 때 이전 응답을 제공한다. 두 지시어 모두 CloudFront의 Maximum TTL 범위 안에서 동작한다. 엣지에 객체가 남아 있어야 하므로 장애 시 이전 응답의 제공을 보장하는 설정으로 보기는 어렵다.
+
+배포 직후 사용자 일부가 이전 응답을 계속 받는다면 브라우저 캐시와 엣지의 stale 응답을 구분한다. 최신성이 중요한 응답에는 허용할 stale 기간을 명시하고, 정상 갱신 중과 오리진 오류 중의 응답을 각각 확인한다.
+
 ### 오리진 전달 정책과 캐시 키를 따로 검토한다
 
 CloudFront의 캐시 정책(cache policy)에 포함한 헤더·쿠키·쿼리는 캐시 키에 들어가고 오리진에도 전달된다. 반면 오리진 요청 정책(origin request policy)은 값을 오리진으로 전달하면서 캐시 키에는 넣지 않을 수 있다. 따라서 “사용자 구분 헤더를 전달했다”는 사실만으로 사용자별 캐시가 분리되지는 않는다. 오리진이 그 값에 따라 응답을 바꾸는데 동일 캐시 키를 쓰면, 첫 요청이 만든 응답을 다른 요청이 캐시 적중(hit)으로 받을 수 있다.
 
 예를 들어 통화·언어별 응답을 캐시하려면 실제 응답을 바꾸는 값을 키에 반영하고, 인증된 개인화 경로는 공유 캐시 허용 여부부터 결정한다. 키 정규화·파라미터 제외도 오리진이 같은 응답으로 취급하는 값에만 적용한다. 검증은 사용자 A의 캐시 미스(miss) 뒤 사용자 B가 같은 경로로 접근하는 순서와 그 역순을 모두 포함한다. 오리진 로그에서 전달값만 확인하지 말고, 적중 응답의 본문·계정 경계까지 확인한다.
+
+### 압축 표현의 ETag와 이어받기
+
+CloudFront가 오리진의 압축되지 않은 객체를 직접 압축하면 유효한 강한 ETag 앞에 `W/`를 붙인다. 약한 ETag는 `If-None-Match`의 캐시 재검증에 쓸 수 있다. `If-Range`로 다운로드를 안전하게 재개하려면 같은 인코딩으로 선택된 표현의 강한 검증자가 필요하다. 검증자가 맞지 않아 전체 `200 OK`를 받으면 기존 조각 뒤에 이어 붙이지 않고 전체 응답으로 교체한다. 조건 평가 순서는 [[HTTP 메서드와 상태 코드#대용량 다운로드의 재개와 If-Range]]를 참고한다.
+
+CloudFront는 보관된 전체 객체 또는 요청 범위가 있으면 Range GET을 캐시에서 처리할 수 있다. 캐시 미스 때에는 오리진에 더 큰 범위를 요청할 수 있다. 오리진이 범위를 지원하지 않거나 `Transfer-Encoding: chunked`로 응답하면 CloudFront가 전체 객체를 반환하는 경우도 있으므로, 이어받는 클라이언트는 상태 코드와 `Content-Range`를 확인한다.
 
 ## 심화 Q&A
 
@@ -92,7 +104,10 @@ A. CDN 사업자의 IP 허용목록은 그 사업자에서 온 트래픽을 제�
 
 - [RFC 4786: Anycast Services](https://www.rfc-editor.org/rfc/rfc4786.html) — 경로 선택·철회·수렴.
 - [RFC 9111: HTTP Caching](https://www.rfc-editor.org/rfc/rfc9111.html) — 공유 캐시·Vary·Cache-Control.
-- [CloudFront expiration](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Expiration.html) — min/default/max TTL·origin 헤더 우선 관계.
+- [RFC 9110: If-Range](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.5) — 강한 검증자와 불일치 시 범위 요청 무시.
+- [CloudFront expiration](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/Expiration.html) — TTL 정책과 `stale-while-revalidate`·`stale-if-error`의 Maximum TTL 상한.
 - [CloudFront cache policies](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cache-key-understand-cache-policy.html) — cache key·Minimum TTL 예외.
 - [CloudFront: Control origin requests](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/controlling-origin-requests.html) — cache policy 값의 자동 전달과 origin request policy 값의 캐시 키 제외.
+- [CloudFront: Serve compressed files](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/ServingCompressedFiles.html) — 엣지 압축 시 강한 ETag의 약한 ETag 변환.
+- [CloudFront: Range GETs](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/RangeGETs.html) — 전체·부분 적중과 오리진 응답에 따른 범위 처리.
 - [CloudFront의 ALB 접근 제한](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/restrict-access-to-load-balancer.html) — 관리형 prefix list 범위·ALB 비밀 헤더 검사·HTTPS·헤더 교체·VPC origin.

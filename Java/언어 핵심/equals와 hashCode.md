@@ -1,7 +1,7 @@
 ---
 category: "Java/언어 핵심"
 tags: ["java", "equals", "hashcode", "객체지향", "컬렉션"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # equals와 hashCode
@@ -60,7 +60,7 @@ flowchart LR
 논리적으로 동등한 두 객체가 서로 다른 hashCode()를 반환할 수 있어 `HashMap`/`HashSet`에서 다른 버킷에 저장된다. `set.contains(equal객체)`가 `false`를 반환하거나, `map.get(equal키)`가 `null`을 반환하는 등 컬렉션 조회가 실패한다. 컴파일 오류가 아니라 런타임 로직 오류이므로 발견이 늦어질 수 있다.
 
 ### Q. `instanceof` 비교와 `getClass()` 비교 중 어떤 것을 써야 하는가?
-`getClass() != o.getClass()`로 비교하면 상속받은 하위 클래스와의 비교가 항상 `false`가 되어 리스코프 치환 원칙(Liskov substitution)과 충돌할 수 있지만, 대칭성과 추이성은 지키기 쉽다. `instanceof`를 쓰면 상속 관계에서 유연하지만, 하위 클래스가 필드를 추가해 `equals()`를 재정의하면 `a.equals(b)`와 `b.equals(a)`의 결과가 달라지는 대칭성 위반이 생기기 쉽다. 값 객체는 대개 `final` 클래스로 만들고 상속을 막아 이 문제를 회피한다.
+값이 같아도 런타임 클래스가 다르면 별개의 값으로 취급할 때는 `null` 검사 후 `getClass()`를 비교한다. 프록시처럼 하위 타입까지 비교해야 하면 `instanceof`를 쓸 수 있다. 이 경우 상위 클래스가 하위 인스턴스를 받아들이고 하위 클래스가 추가 필드나 타입 제한을 요구하면 두 방향의 `equals()` 결과가 달라진다. 상속이 필요 없는 값 객체를 `final` 클래스로 만들면 이 경계가 단순해진다.
 
 ### Q. `equals()`가 `true`이면 `hashCode()`가 반드시 같아야 하지만, 역은 성립하지 않아도 되는 이유는?
 `hashCode()`는 유한한 정수 공간에 무한한 객체를 매핑하므로 서로 다른 객체가 같은 해시값을 갖는 해시 충돌(collision)은 필연적이다. 계약은 "같으면 같은 해시"만 요구하며, "다르면 다른 해시"까지 요구하지 않는다. 다만 해시 충돌이 잦으면 `HashMap`의 조회 성능이 `O(1)`에서 `O(n)`(또는 트리화 시 `O(log n)`)에 가까워지므로 좋은 해시 분산이 중요하다.
@@ -75,7 +75,7 @@ flowchart LR
 `record`는 모든 컴포넌트(component) 필드를 기준으로 `equals()`(모든 필드 동등 비교)와 `hashCode()`(모든 필드 조합 해시)를 자동 생성한다. 필드 일부만 비교 대상으로 삼고 싶다면 `record`의 기본 생성 로직을 명시적으로 재정의해야 하며, 이 경우 `record`를 쓰는 이점(보일러플레이트 제거)이 줄어들므로 일반 클래스나 커스텀 값 객체가 더 적합할 수 있다.
 
 ### Q. BigDecimal을 키로 쓰면 HashSet과 TreeSet의 중복 판단이 같은가?
-A. `new BigDecimal("1.0")`과 `new BigDecimal("1.00")`는 compareTo로는 같지만 equals는 scale도 보므로 다르다. 따라서 HashSet에는 둘 다 남고 자연 순서 TreeSet에는 하나만 남을 수 있다. 금액·측정값의 scale을 업무상 구분할지 먼저 정한 뒤 키 정규화와 동등성 기준을 일치시킨다. 자료구조 교체만으로 중복 제거 결과가 바뀔 수 있다.
+A. `new BigDecimal("1.0")`과 `new BigDecimal("1.00")`는 compareTo로는 같지만 equals는 scale도 보므로 다르다. 따라서 `HashSet`에는 둘 다 남고 자연 순서의 `TreeSet`에는 하나만 남는다. `1.0`만 든 `TreeSet`과 `1.00`만 든 `HashSet`을 비교하면 `tree.equals(hash)`는 `true`, `hash.equals(tree)`는 `false`가 될 수 있다. 비교 순서와 `equals`가 어긋나면 집합의 대칭성에도 영향을 준다. 금액·측정값의 scale을 업무상 구분할지 먼저 정한 뒤 키 정규화와 동등성 기준을 일치시킨다. 자료구조 교체만으로 중복 제거 결과가 바뀔 수 있다.
 
 ### Q. Objects.hash(x)는 Objects.hashCode(x)와 같은가?
 A. 아니다. `Objects.hash(x)`는 하나의 원소를 가진 가변 인자 배열의 해시를 계산하고, `Objects.hashCode(x)`는 x의 해시 또는 null이면 0을 반환한다. 단일 필드의 위임과 여러 필드의 합성을 구분한다. 배열 내용으로 equals를 구현했다면 hashCode도 `Arrays.hashCode`·중첩 배열은 `Arrays.deepHashCode` 등 같은 비교 기준을 사용한다.
@@ -87,9 +87,9 @@ A. 아니다. `Objects.hash(x)`는 하나의 원소를 가진 가변 인자 배�
 
 ## 참고 자료
 
-- [Java SE 25 Object](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Object.html) — equals·hashCode 계약.
+- [Java SE 25 Object](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Object.html) — `equals`의 동등성, 동등한 객체의 동일 해시, 동일 객체의 호출 간 일관성 계약.
 - [Java SE 25 Objects](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/Objects.html) — 가변 인자 hash·단일 객체 hashCode·equals의 구분.
 - [Hibernate ORM 7.1 Introduction](https://docs.hibernate.org/orm/7.1/introduction/html_single/) — 3.24 equals/hashCode·프록시와 비즈니스 키.
+- [Java SE 25 TreeSet](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/TreeSet.html) — 비교 순서와 `equals`의 불일치가 집합 계약에 미치는 영향.
 - [Java SE 25 BigDecimal](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/math/BigDecimal.html) — 자연 순서와 equals의 불일치.
 - [Java SE 25 Arrays](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/Arrays.html) — 배열 동등성과 대응 해시 계약.
-- [Java SE 25 Object.equals·hashCode](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Object.html#hashCode()) — 동등한 객체에 대한 동일 해시·호출 간 일관성 계약.

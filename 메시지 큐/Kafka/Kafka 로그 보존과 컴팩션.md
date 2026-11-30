@@ -2,7 +2,7 @@
 category: "메시지 큐/Kafka"
 tags: ["messaging", "kafka", "retention", "log-compaction", "운영"]
 aliases: ["Kafka Retention", "Log Compaction"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Kafka 로그 보존과 컴팩션
@@ -11,7 +11,7 @@ updated: 2026-11-09
 
 Kafka의 로그 보존(retention)은 파티션의 기록을 얼마나 남길지 정하는 정책이다. 삭제(delete)는 시간·용량 조건에 따라 오래된 로그 구간을 제거하고, 로그 컴팩션(log compaction)은 같은 키의 과거 값을 정리해 최종 상태 복원에 필요한 기록을 남긴다. 압축 코덱(compression codec)으로 레코드 바이트를 줄이는 것과는 다른 기능이다.
 
-일반 컨슈머 그룹의 오프셋 커밋은 소비 진행 위치를 저장하는 것이며 토픽 기록을 삭제하지 않는다. 반대로 컨슈머가 읽지 못했더라도 보존 정책은 진행된다. 이 노트는 **Kafka 4.3**의 일반 토픽·컨슈머 그룹을 기준으로 한다.
+일반 컨슈머 그룹의 오프셋 커밋은 소비 진행 위치를 저장한다. 토픽 보존 정책은 소비 진행과 독립적으로 실행된다. 별도 버전 표기가 없는 설정값과 일반 컨슈머 그룹 설명은 **Kafka 4.3** 기준이다.
 
 ## 동작 원리 / 구조
 
@@ -40,13 +40,17 @@ Kafka의 로그 보존(retention)은 파티션의 기록을 얼마나 남길지 
          offset 12  key=A  value=주소3
 ```
 
-컴팩션은 남은 레코드의 순서나 오프셋을 다시 매기지 않는다. 따라서 오프셋 차이는 실제 메시지 건수와 다를 수 있다. 새 레코드를 쓰는 즉시 키당 하나만 남는 것도 아니다. 백그라운드 cleaner가 처리하기 전에는 중복 키가 존재한다. `min.compaction.lag.ms`는 최소 비정리 기간, `max.compaction.lag.ms`는 정리 대상이 될 때까지의 지연을 조절하며, 후자는 정리 완료 시각의 엄격한 보장이 아니다.
+컴팩션 뒤에도 남은 레코드는 원래 순서와 오프셋을 유지한다. Kafka 4.4에서 위 예시의 오프셋 10을 `seek`하면 다음 남은 오프셋 11부터 가져온다. 오프셋이 파티션의 읽기 범위에 있으면 정리로 생긴 빈 위치도 유효하므로 소비가 이어진다. 오프셋 차이와 실제 메시지 건수가 달라질 수 있는 이유다.
+
+컴팩션은 닫힌 세그먼트를 대상으로 한다. 백그라운드 cleaner가 처리하기 전에는 같은 키의 레코드가 여럿 남는다. `min.compaction.lag.ms`는 최소 비정리 기간이고 `max.compaction.lag.ms`는 정리 대상이 될 때까지의 지연을 조절한다. 완료 시각은 세그먼트 전환과 cleaner의 진행 상태에도 달려 있다.
 
 컴팩션 토픽에는 레코드 키가 필요하다. Kafka 4.3.1 브로커는 키가 null인 레코드를 `INVALID_RECORD`로 거부한다. payload 안에 업무 ID가 있어도 Kafka record key를 생략하면 이 조건을 충족하지 않는다. delete 토픽을 `compact` 또는 `compact,delete`로 변경할 때 모든 생산자의 키 설정과 비동기 send 결과를 먼저 점검한다. 실패를 피하려 모든 이벤트에 같은 고정 키를 넣으면 서로 독립된 업무의 과거 값을 같은 파티션 안에서 정리하게 되므로, 복원할 상태의 식별자를 키로 사용한다.
 
+Kafka 4.4의 `max.decompressed.message.bytes`는 압축을 푼 개별 레코드의 크기를 제한한다. `max.message.bytes`는 코덱을 쓰는 경우 압축된 배치의 크기를 제한한다. 토픽의 제한을 이미 보관 중인 레코드 크기보다 작게 낮추면, 한도를 다시 올릴 때까지 해당 파티션의 컴팩션과 타임스탬프 기준 오프셋 조회가 실패할 수 있다.
+
 ### 삭제 표식과 상태 복원
 
-키가 있고 값이 `null`인 레코드가 삭제 표식(tombstone)이다. 값이 빈 문자열이거나 문자열 `"null"`인 경우와 구분한다. 삭제 표식은 이전 값을 제거하게 하고 자신도 나중에 정리될 수 있다.
+키가 있고 값이 `null`인 레코드가 삭제 표식(tombstone)이다. 값이 빈 문자열이거나 문자열 `"null"`인 경우와 구분한다. 삭제 표식은 같은 키의 이전 값을 정리하게 한다. 표식 자체도 보존 기간이 지난 뒤 후속 cleaner 작업에서 제거될 수 있다.
 
 오래 멈춘 소비자가 기존 로컬 상태를 유지한 채 재개하면 삭제 표식을 놓쳐 이미 삭제된 값을 계속 보관할 수 있다. 전체 상태 재구축도 읽기 도중 표식이 정리될 수 있으므로, 데이터 크기·처리량에 비해 `delete.retention.ms`가 충분한지 확인한다. `compact,delete`에서는 시간·용량 삭제가 함께 적용돼 키의 마지막 값도 보존 범위 밖에서 사라질 수 있다.
 
@@ -55,7 +59,7 @@ Kafka의 로그 보존(retention)은 파티션의 기록을 얼마나 남길지 
 - **이력과 최종 상태의 요구를 나눈다.** 매 주문 상태 전이가 감사·재계산에 필요하면 같은 주문 키의 과거 이벤트를 컴팩션으로 지워도 되는지 먼저 판단한다. 최종 상태 토픽과 전체 이벤트 이력 토픽을 분리하는 설계도 가능하다([[이벤트 소싱]]).
 - **키·파티셔닝을 안정적으로 유지한다.** 컴팩션의 비교 범위는 파티션 내부다. 키 직렬화나 파티셔너를 변경해 같은 업무 키가 다른 파티션으로 이동하면 이전 파티션의 값을 새 파티션의 값으로 정리하지 못한다.
 - **소비 중단 허용 시간과 재구축 시간을 보존 창 안에 둔다.** 운영자가 복구를 시작하는 시간뿐 아니라 밀린 데이터를 실제 처리하는 시간도 필요하다. 보존 축소 전에는 각 소비자의 복구 요구를 확인한다.
-- **오프셋 초기화는 유실 복원이 아니다.** Kafka 4.3의 `auto.offset.reset` 기본값은 `latest`다. 유효한 커밋 위치가 없거나 위치가 삭제되면 최신 위치로 이동해 남아 있는 과거 레코드도 건너뛸 수 있다. `earliest`도 현재 남은 시작점이며 삭제된 기록을 되살리지 못한다. 누락을 자동 수용하면 안 되는 업무는 `none`의 오류 처리와 별도 복구 절차를 검토한다.
+- **오프셋 초기화 범위를 확인한다.** Kafka 4.3의 `auto.offset.reset` 기본값은 `latest`다. 커밋 위치가 없거나 로그의 읽기 범위를 벗어나면 최신 위치로 이동해 남아 있는 과거 레코드도 건너뛸 수 있다. `earliest`는 로그 시작 오프셋으로 이동하며 그 위치에 레코드가 없으면 다음 남은 레코드부터 읽는다. 누락을 자동 수용하면 안 되는 업무는 `none`의 오류 처리와 별도 복구 절차를 검토한다.
 - **보존 설정만으로 디스크가 즉시 줄어들지 않는다.** 세그먼트와 cleaner 진행 상태, 파티션 크기를 관측한다. 정리 지연과 소비 지연은 서로 다른 지표다. 원격 계층 저장소를 쓰는 경우 전체 보존과 로컬 보존도 구분한다.
 
 ## 심화 Q&A
@@ -97,8 +101,8 @@ A. 아니다. 정리 대상 선정과 실제 cleaner 실행·파일 교체는 �
 ## 참고 자료
 
 - [Topic Configs](https://kafka.apache.org/43/configuration/topic-configs/) — Kafka 4.3: cleanup·retention·tombstone·정리 지연 설정과 기본값.
-- [Design: Log Compaction](https://kafka.apache.org/43/design/design/) — Kafka 4.3: 파티션 내 키 기준 정리, 오프셋 유지, 표식 유실·cleaner 완료 시한의 한계.
+- [Kafka 4.4 Design: Log Compaction](https://kafka.apache.org/44/design/design/#what-guarantees-does-log-compaction-provide) — Log Compaction Basics의 빈 오프셋 조회와 순서 유지, 표식 제거 및 cleaner 완료 시한의 한계.
 - [Consumer Configs](https://kafka.apache.org/43/configuration/consumer-configs/) — Kafka 4.3: 유효한 시작 위치가 없을 때의 `latest`·`earliest`·`none`.
 - [Monitoring](https://kafka.apache.org/43/operations/monitoring/) — Kafka 4.3: 파티션 크기와 전체·로컬 보존 크기 비율.
-- [Kafka 4.3 Log Compaction Details](https://kafka.apache.org/43/design/design/#log-compaction-details) — 키별 마지막 오프셋 요약과 뒤에 같은 키가 있는 이전 레코드 제거.
+- [Kafka 4.4 Topic Configs](https://kafka.apache.org/44/configuration/topic-configs/) — `delete.retention.ms`와 컴팩션 대상이 되는 세그먼트, `max.decompressed.message.bytes`가 컴팩션·타임스탬프 오프셋 조회에 미치는 영향.
 - [Kafka 4.3.1 LogValidator.validateKey](https://github.com/apache/kafka/blob/4.3.1/storage/src/main/java/org/apache/kafka/storage/internals/log/LogValidator.java) — 컴팩션 토픽의 키 없는 레코드 거부. payload 내부 ID는 검사 대상이 아니다.

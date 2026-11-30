@@ -1,7 +1,7 @@
 ---
 category: "캐시/분산 캐시 이슈"
 tags: ["cache", "consistency", "redis", "cache-aside", "event-driven"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # 캐시와 DB 정합성
@@ -62,6 +62,10 @@ sequenceDiagram
 ### 트랜잭션 커밋 이전 무효화 문제
 DB 갱신과 캐시 삭제를 같은 트랜잭션 내부에서 실행하면, 트랜잭션 롤백(rollback) 시 캐시만 먼저 지워진 상태가 남거나, 반대로 커밋 전에 다른 스레드가 캐시를 재적재해 구값이 다시 채워질 수 있다. 이 때문에 캐시 삭제는 트랜잭션 커밋 이후(after commit)에 수행하는 것이 안전하며, Spring에서는 `TransactionSynchronizationManager.registerSynchronization`으로 커밋 이후 콜백에 캐시 삭제 로직을 넣거나, 이벤트 기반(`@TransactionalEventListener(phase = AFTER_COMMIT)`)으로 분리할 수 있다. 단, 프로세스 내부 after-commit 콜백은 커밋 직후 프로세스 종료 시 유실될 수 있으므로 필요한 무효화 이벤트는 outbox/CDC와 재시도로 전달한다.
 
+Spring Framework 7.1에서 `TransactionAwareCacheDecorator`를 쓰면 활성 Spring 트랜잭션 안의 `put`, `evict`, `clear`가 커밋 성공 후 실행된다. `putIfAbsent`와 `evictIfPresent`는 호출 시 실행되므로 DB 롤백 뒤에도 그 캐시 변경이 남을 수 있다. 커밋 이후 삭제를 기대하는 경로에서는 실제 캐시 구성과 호출 메서드를 함께 확인한다.
+
+`@CacheEvict(beforeInvocation = true)`는 이 데코레이터를 사용해도 `evictIfPresent`로 즉시 삭제한다. `allEntries = true`인 경우에도 즉시 연산인 `invalidate`를 호출한다. 선언적 캐시에서 메서드 호출 전후와 DB 커밋 전후는 각각 다른 경계다. 기본 `beforeInvocation = false`의 무효화를 커밋 뒤로 미루려면 호출 시점에 트랜잭션 연동 캐시가 활성 트랜잭션에 참여하고 있는지 확인한다.
+
 ## 실무 관점
 - **TTL은 허용된 stale 기간을 관리하는 수단**이다. 강한 일관성을 보장하지 않지만 요구에 따라 TTL 기반 정책 자체가 적합할 수 있다. TTL만 믿고 명시적 무효화를 생략하면 TTL 동안 stale data가 노출된다. 재적재가 다시 지연 복제본의 구값을 읽거나 TTL을 반복 연장하면 DB 커밋 기준 stale 상한은 더 길어질 수 있다. 허용 최신성·재적재 비용에 맞춰 TTL을 정한다.
 - **Cache-Aside + 커밋 후 삭제**는 DB를 원본으로 삼는 경로에서 검토할 수 있다. Write-Through/Write-Behind는 업무 원장의 내구성·허용 지연·캐시 장애·쓰기 실패 후 복구 요구에 따라 선택한다. 비동기 반영을 쓰면 승인된 쓰기의 내구성 있는 보관과 재시도·중복 처리를 설계한다.
@@ -105,6 +109,8 @@ Redis의 client-side caching 문서는 조회 중임을 나타내는 표시를 �
 - [Cache-Aside Pattern](https://learn.microsoft.com/en-us/azure/architecture/patterns/cache-aside) — 패턴 정의·정합성 비보장·DB 갱신 후 무효화.
 - [Scaling Memcache at Facebook](https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf) — NSDI 원 논문, stale set 경쟁과 lease.
 - [Transaction-bound Events](https://docs.spring.io/spring-framework/reference/data-access/transaction/event.html) — Spring Framework: AFTER_COMMIT와 트랜잭션 이벤트.
+- [TransactionAwareCacheDecorator](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/cache/transaction/TransactionAwareCacheDecorator.html) — Spring Framework 7.1의 커밋 이후 지연 연산과 즉시 실행 메서드.
+- [CacheAspectSupport](https://github.com/spring-projects/spring-framework/blob/v7.1.0/spring-context/src/main/java/org/springframework/cache/interceptor/CacheAspectSupport.java#L673-L691) · [AbstractCacheInvoker](https://github.com/spring-projects/spring-framework/blob/v7.1.0/spring-context/src/main/java/org/springframework/cache/interceptor/AbstractCacheInvoker.java#L163-L196) — Spring Framework 7.1.0의 호출 전 무효화와 즉시 연산 선택.
 - [Transactional Outbox Pattern](https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/transactional-outbox.html) — DB·이벤트 이중 쓰기, 재시도와 멱등 소비.
 - [Redis Replication](https://redis.io/docs/latest/operate/oss_and_stack/management/replication/) — 비동기 복제와 failover 유실.
 - [Redis Client-side Caching: Avoiding Race Conditions](https://redis.io/docs/latest/develop/reference/client-side-caching/#avoiding-race-conditions) — 무효화보다 늦은 GET 응답과 적재 중 표시의 제거.

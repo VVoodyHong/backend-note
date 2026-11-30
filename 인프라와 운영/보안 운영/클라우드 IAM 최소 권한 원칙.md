@@ -1,7 +1,7 @@
 ---
 category: "인프라와 운영/보안 운영"
 tags: ["operations", "aws", "iam", "클라우드보안", "접근제어"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # 클라우드 IAM 최소 권한 원칙
@@ -40,7 +40,7 @@ flowchart TB
 ### 권한 축소 워크플로
 ```mermaid
 flowchart LR
-    A[필요 권한 초안\n실사용 이력 수집] --> B[CloudTrail 로그로\n실제 사용 API 수집]
+    A[필요 권한 초안\n사용 이력 수집] --> B[CloudTrail 로그로\nAPI 호출과 결과 확인]
     B --> C[IAM Access Analyzer가\n실사용 기반 정책 초안 생성]
     C --> D[Customer Managed Policy로\n좁혀서 교체]
     D --> E[IAM Access Advisor로\n미사용 권한 지속 감시]
@@ -59,9 +59,15 @@ SCP는 Organizations 관리 계정과 service-linked role에 적용되지 않으
 - **정기 감사의 필요성**: 프로젝트 초기에 최소 권한으로 설계해도 시간이 지나며 임시로 추가한 권한이 방치되는 권한 잠식(permission creep)이 발생한다. IAM Access Analyzer의 외부 접근 분석과 Access Advisor의 미사용 권한 리포트를 정기적으로(예: 분기별) 검토해 사용하지 않는 권한을 제거해야 한다.
 - **흔한 사고 패턴**: 삭제되지 않은 테스트/PoC 단계의 관리자 권한 역할이 그대로 운영에 남아있다가, 해당 역할을 assume할 수 있는 자격증명이 유출되며 전체 계정이 침해되는 사고가 반복적으로 보고된다. 최소 권한은 "설계 시점"뿐 아니라 "운영 기간 내내" 유지되어야 하는 지속적 프로세스임을 시사한다.
 
+### 조직 정책의 적용 대상을 확인한다
+
+AWS Organizations의 서비스 제어 정책(Service Control Policy, SCP)은 멤버 계정의 주체가 행사할 수 있는 권한을 제한한다. 리소스 제어 정책(Resource Control Policy, RCP)은 지원 서비스에서 멤버 계정의 리소스에 대한 권한 상한을 정한다. 따라서 지원되는 리소스에 조직 외부 계정이 접근하는 요청도 RCP의 평가를 받을 수 있다. 관리 계정의 리소스는 RCP 적용 대상에서 제외된다.
+
+교차 계정 리소스 공유를 제한할 때는 호출 주체의 소속, 리소스 소유 계정, 대상 서비스의 RCP 지원 여부, 요청에 적용되는 정책을 함께 확인한다. SCP와 RCP에는 권한 상한을 두고 실제 허용은 IAM과 리소스 정책에서 정의한다.
+
 ### Boundary를 평가할 때 ARN 종류 구분
 
-같은 계정의 resource policy에서 IAM role ARN을 허용하는 것과 STS role session ARN을 직접 허용하는 것은 평가가 다르다. AWS 문서는 전자는 permissions boundary·session policy의 implicit deny에 제한되지만, 후자의 직접 세션 허용은 identity policy·boundary·session policy의 implicit deny로 제한되지 않는다고 설명한다. 적용되는 explicit deny는 여전히 우선한다. 역할에 boundary를 붙였다는 사실만으로 모든 리소스 정책 경로가 차단되었다고 판단하지 않는다.
+같은 계정의 resource policy에서 IAM role ARN을 허용하는 것과 STS role session ARN을 직접 허용하는 것은 평가가 다르다. AWS 문서는 전자는 permissions boundary·session policy의 implicit deny에 제한되지만, 후자의 직접 세션 허용은 identity policy·boundary·session policy의 implicit deny로 제한되지 않는다고 설명한다. 적용되는 explicit deny는 여전히 우선한다. 역할에 boundary를 추가한 뒤에는 리소스 정책의 허용 방식도 검토한다. 예를 들어 동일 계정에서 와일드카드 `Principal`을 `aws:PrincipalArn` 조건으로 제한한 허용은 `Principal`에 역할 ARN을 직접 적은 경우와 평가 결과가 달라질 수 있다. AWS는 이 경우 boundary·세션 정책의 암묵적 거부만으로 권한을 제한할 수 없다고 명시한다.
 
 또한 boundary가 붙은 사용자·역할에 resource policy의 `Deny` + `NotPrincipal`을 적용하면, 예외로 적어 놓은 주체까지 접근이 거부될 수 있다. AWS는 이러한 제한에 `aws:PrincipalArn`과 `ArnNotEquals` 조건을 검토하도록 안내한다. 단순 문법 교체로 끝내지 말고 실제 주체 유형·교차 계정 여부·적용 정책을 포함해 허용 및 거부 사례를 확인한다.
 
@@ -91,10 +97,12 @@ A. SCP는 AWS Organizations의 조직 단위(OU)나 계정 전체에 적용되�
 A. 같은 계정 내에서는 Identity 정책의 Allow만으로 충분한 경우가 많지만, S3 버킷 정책처럼 리소스 정책이 있는 서비스에서 계정 간(cross-account) 접근을 시도하면 두 정책 모두에서 최소한 하나 이상의 명시적 Allow가 있어야 하고 어느 한쪽에 Deny가 있으면 전체가 거부된다. 즉 리소스 정책이 "허용을 추가"할 수도 있지만, 계정 간 접근에서는 신뢰하는 두 당사자(리소스 소유자와 주체) 양쪽의 허용이 함께 필요하다.
 
 ### Q. AWS Managed Policy와 실사용 이력을 초기 권한 설계에 어떻게 활용하는가?
-A. 실제 운영 전 단계에서 애플리케이션이 정확히 어떤 API를 호출하는지 완벽히 예측하기 어렵다. 처음부터 지나치게 좁은 정책을 쓰면 예상치 못한 권한 부족으로 장애가 반복되고, 그 과정에서 임시방편으로 권한을 광범위하게 열어버리는 역효과가 나기 쉽다. Managed Policy로 시작해 CloudTrail 기반 실사용 데이터로 축소하면, 실제 필요 권한을 근거 있게 파악한 뒤 정책을 좁힐 수 있어 결과적으로 더 정확한 최소 권한에 도달한다.
+A. AWS Managed Policy의 액션을 초안 후보로 검토하고, 워크로드의 정상 호출·배포·복구 흐름에서 필요한 권한을 추린다. CloudTrail의 호출 액션과 결과를 대조하고 지원되는 리소스 ARN·조건을 적용한다. 스테이징에서 정상 동작과 의도한 접근 거부를 모두 검증한 뒤 운영 정책을 교체한다.
 
 ### Q. IAM Access Analyzer가 생성해주는 정책만 그대로 적용하면 최소 권한이 완성되는가?
-A. Access Analyzer는 CloudTrail에 기록된 "실제로 호출된" 액션만 근거로 정책을 만들기 때문에, 분석 기간 동안 호출되지 않았을 뿐 정상 운영에 필요한 액션(예: 장애 복구 시에만 쓰는 권한, 월 1회 배치 작업)을 누락시킬 수 있다. 자동 생성 정책은 시작점으로 쓰되, 저빈도 경로까지 포함해 검토한 뒤 적용해야 하며, 적용 후에도 감사 로그를 계속 관찰해 새로운 거부(AccessDenied) 발생 여부를 확인해야 한다.
+A. CloudTrail 기반 정책 생성은 거부된 호출도 분석하므로 후보마다 업무상 허용해야 할 동작인지 확인한다. 반대로 S3 객체 접근 같은 데이터 이벤트의 액션 수준 권한과 `iam:PassRole`은 생성 정책에서 자동으로 도출되지 않는다. `PassRole` 검증은 CloudTrail의 별도 이벤트 대신 역할을 전달한 리소스 생성·변경 API 기록에서 수행한다. 예를 들어 Lambda 함수 생성 이벤트에서 전달된 실행 역할을 확인할 수 있다.
+
+정책을 교체하기 전에 저빈도 배치·복구 작업을 재현하고, 데이터 접근은 실제 호출과 리소스 ARN을, 역할 전달은 허용된 역할 ARN과 대상 서비스를 점검한다. 적용 뒤 새로 발생한 `AccessDenied`는 업무 실패와 의도한 거부로 구분한다.
 
 ### Q. 최소 권한을 지나치게 강하게 적용하면 어떤 운영 리스크가 생기는가?
 A. 장애 대응처럼 예외적으로 넓은 권한이 즉시 필요한 상황에서, 평소에 너무 좁게 잠가둔 정책 때문에 대응이 지연될 수 있다. 이런 경우를 위해 평상시에는 최소 권한을 유지하되, 승인 절차를 거쳐 제한된 시간 동안만 넓은 권한을 부여하는 임시 권한 상승(just-in-time elevation, 예: IAM Identity Center의 임시 세션이나 별도의 break-glass 역할)을 별도로 설계해두는 것이 트레이드오프를 해소하는 방법이다.
@@ -111,10 +119,13 @@ A. 두 시스템 모두 "주체(principal)-액션-리소스"를 명시적으로 
 
 ## 참고 자료
 
-- [AWS IAM policy evaluation](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic_policy-eval-denyallow.html) — 동일 계정 resource policy·principal type 예외; identity Allow·session policy 평가 경로.
+- [AWS IAM policy evaluation](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic_policy-eval-denyallow.html) — 동일 계정 리소스 정책의 역할·세션별 평가, `aws:PrincipalArn`의 적용 범위와 명시적 거부.
 - [IAM Permissions boundaries](https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_boundaries.html) — identity 권한 상한과 resource grants; identity 정책 교집합·동일 계정 role/session ARN 직접 허용·Deny+NotPrincipal 주의.
+- [AWS Organizations RCP](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_rcps.html) — 지원 서비스, 외부 주체의 멤버 계정 리소스 접근, 관리 계정 제외와 권한 상한.
 - [AWS Organizations SCP](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html) — management account·service-linked role 제외.
 - [ECS 역할 구분](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/security-iam-roles.html) — ECS task role과 execution role 구분.
 - [task execution role](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_execution_IAM_role.html) — ECS task execution role의 권한 범위.
 - [AWS STS AssumeRole — DurationSeconds](https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRole.html) — 역할 체인 CLI/API 세션 최대 1시간·초과 요청 실패.
 - [AWS IAM aws:MultiFactorAuthPresent](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html#condition-keys-multifactorauthpresent) — 장기 키/연합 신원의 MFA 키 부재·Deny Bool/BoolIfExists·Allow BoolIfExists; 조건 미적용과 최종 Allow 구분.
+- [IAM Access Analyzer 정책 생성](https://docs.aws.amazon.com/IAM/latest/UserGuide/access-analyzer-policy-generation.html) — CloudTrail 기반 후보 생성·거부 이벤트 포함·데이터 이벤트 액션 및 PassRole 제약.
+- [AWS IAM PassRole](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_passrole.html) — 역할 전달 범위와 리소스 생성·변경 이벤트 감사.

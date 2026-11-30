@@ -1,7 +1,7 @@
 ---
 category: "컴퓨터 과학/알고리즘 심화"
 tags: ["computer-science", "알고리즘", "그래프", "bfs", "dfs"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # 그래프 탐색 BFS와 DFS
@@ -28,30 +28,32 @@ graph TD
 
 ### 구현 예시 (Java 9+, 인접 리스트 기반)
 
-BFS는 메서드 본문, DFS는 별도 메서드의 핵심 예제다. n과 start 및 인접 정점은 0..n-1 범위이고 인접 리스트 값은 null이 아니라고 가정한다. 누락된 key는 간선이 없는 정점으로 취급한다.
+`n`은 양의 정점 개수이고, 시작 정점과 인접 정점 번호는 `0..n-1`이다. 인접 리스트는 `null`을 허용하지 않으며, 항목이 없는 정점은 나가는 간선이 없는 정점으로 취급한다. DFS를 새로 시작할 때는 길이 `n`의 방문 배열을 전달한다.
 ```java
 // BFS: 시작 노드에서 각 노드까지의 최단 거리(간선 수 기준)
-Map<Integer, List<Integer>> graph = ...;
-Queue<Integer> queue = new ArrayDeque<>();
-boolean[] visited = new boolean[n];
-int[] distance = new int[n];
-Arrays.fill(distance, -1); // 도달하지 못한 정점
-distance[start] = 0;
-queue.offer(start);
-visited[start] = true;
-while (!queue.isEmpty()) {
-    int cur = queue.poll();
-    for (int next : graph.getOrDefault(cur, List.of())) {
-        if (!visited[next]) {
-            visited[next] = true; // 큐에 넣는 시점에 방문 처리해야 중복 삽입을 막는다
-            distance[next] = distance[cur] + 1;
-            queue.offer(next);
+static int[] bfs(int n, int start, Map<Integer, List<Integer>> graph) {
+    Queue<Integer> queue = new ArrayDeque<>();
+    boolean[] visited = new boolean[n];
+    int[] distance = new int[n];
+    Arrays.fill(distance, -1); // 도달하지 못한 정점
+    distance[start] = 0;
+    queue.offer(start);
+    visited[start] = true;
+    while (!queue.isEmpty()) {
+        int cur = queue.poll();
+        for (int next : graph.getOrDefault(cur, List.of())) {
+            if (!visited[next]) {
+                visited[next] = true; // 큐에 넣을 때 표시해 중복 삽입 방지
+                distance[next] = distance[cur] + 1;
+                queue.offer(next);
+            }
         }
     }
+    return distance;
 }
 
 // DFS: 재귀
-void dfs(int cur, boolean[] visited, Map<Integer, List<Integer>> graph) {
+static void dfs(int cur, boolean[] visited, Map<Integer, List<Integer>> graph) {
     visited[cur] = true;
     for (int next : graph.getOrDefault(cur, List.of())) {
         if (!visited[next]) dfs(next, visited, graph);

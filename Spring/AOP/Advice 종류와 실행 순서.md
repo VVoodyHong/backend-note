@@ -1,7 +1,7 @@
 ---
 category: "Spring/AOP"
 tags: ["spring", "aop", "advice", "aspectj", "order"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # Advice 종류와 실행 순서
@@ -13,7 +13,7 @@ Advice(어드바이스)는 조인포인트(join point, 스프링 AOP에서는 �
 
 ### 어드바이스 타입별 특징
 - **`@Before`**: 대상 메서드 실행 전에 실행. 예외를 던지지 않는 한 대상 메서드 실행을 막을 수 없다.
-- **`@Around`**: 조인포인트 실행 전체를 감싼다. `ProceedingJoinPoint.proceed()`를 직접 호출해야 실제 메서드가 실행되며, 호출 여부·시점·인자·반환값까지 제어할 수 있는 가장 강력한 어드바이스다. 예외를 잡아 삼킬 수 있는 유일한 어드바이스이기도 하다.
+- **`@Around`**: 조인포인트 실행을 감싼다. `ProceedingJoinPoint.proceed()`를 호출할 때마다 안쪽 체인을 진행하며 호출 횟수·시점·인자·반환값을 제어한다. 안쪽에서 발생한 예외를 잡아 대체 값을 반환할 수도 있다.
 - **`@AfterReturning`**: 메서드가 정상적으로 반환된 후 실행. 반환값을 조회할 수는 있지만 다른 참조로 교체할 수는 없다.
 - **`@AfterThrowing`**: 매칭된 메서드 실행이 예외로 끝나면 실행된다. 정상 반환으로 복구할 수는 없지만, 어드바이스 자체가 다른 예외를 던지면 원래 예외를 가릴 수 있다.
 - **`@After`**: 해당 인터셉터까지 체인에 진입했다면 try-finally의 finally처럼 정상/예외 종료 시 실행된다. 바깥 `@Around`가 `proceed()`를 호출하지 않으면 안쪽 어드바이스도 실행되지 않는다.
@@ -80,7 +80,7 @@ sequenceDiagram
   public class MetricsAspect { /* ... */ }
   ```
   `@Order` 값이 같으면 순서가 정의되지 않으므로(같은 값을 여러 Aspect에 주는 것은 지양), 서로 다른 값을 명시적으로 부여해야 한다.
-- **흔한 실수**: `@Around`에서 `proceed()` 호출을 빠뜨리면 대상 메서드 자체가 실행되지 않는다. 예외 처리 로직을 추가하다가 특정 분기에서 `proceed()` 호출 경로를 빠뜨리는 실수가 잦다.
+- **`proceed()`의 호출 횟수**: 캐시 적중처럼 건너뛸 의도가 있을 때는 호출하지 않을 수 있다. 반대로 재시도용 어드바이스가 여러 번 호출하면 안쪽 어드바이스와 대상 메서드도 다시 실행될 수 있다. 재시도가 트랜잭션 경계의 안쪽에 있으면 실패한 같은 트랜잭션을 반복 사용할 수 있으므로 [[Spring Retry와 재시도 전략]]의 순서와 업무 부수 효과를 확인한다.
 - **흔한 실수**: `@AfterThrowing`은 정상 반환으로 복구하는 catch 블록이 아니다. 다만 그 어드바이스 자체가 새 예외를 던지면 원래 예외를 가릴 수 있다. 예외를 처리해 대체 결과를 반환하거나 변환 경계를 명확히 관리하려면 `@Around`의 try-catch를 사용한다.
 - `@After`(finally)에서 리소스 정리를 할 때 예외가 발생한 상태라는 것을 인지하지 못하고 정상 흐름을 가정한 코드를 작성하면, 예외 상황에서 NPE 등 2차 장애로 이어질 수 있다.
 - 트랜잭션 Advisor와 커스텀 로깅 Aspect가 같이 걸려 있는 메서드에서 예외가 발생했을 때, 로깅이 트랜잭션 롤백보다 먼저/나중에 실행되는지가 로그 내용(트랜잭션 상태 반영 여부)에 영향을 줄 수 있다. 순서를 정할 때 이런 부수효과까지 고려해야 한다.
@@ -112,7 +112,7 @@ Spring의 `@Aspect` 클래스에서 같은 타입의 어드바이스끼리는 �
 
 ## 참고 자료
 
-적용 범위: Spring Framework 7.0·7.0.9의 @AspectJ 스타일 AOP.
+적용 범위: Spring Framework 7.0·7.1의 @AspectJ 스타일 Spring AOP.
 
-- [Declaring Advice](https://docs.spring.io/spring-framework/reference/core/aop/ataspectj/advice.html) — 어드바이스별 동작·같은 Aspect의 우선순위·proceed와 예외 대체 경계.
+- [Declaring Advice](https://docs.spring.io/spring-framework/reference/core/aop/ataspectj/advice.html) — Spring Framework 7.1의 `proceed()` 호출 횟수, 반환·예외 경계, 어드바이스 우선순위.
 - [Rolling Back a Declarative Transaction](https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/rolling-back.html) — 트랜잭션 경계를 벗어난 예외와 롤백 규칙.

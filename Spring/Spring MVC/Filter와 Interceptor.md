@@ -1,7 +1,7 @@
 ---
 category: "Spring/Spring MVC"
 tags: ["spring", "spring-mvc", "filter", "interceptor", "servlet"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # Filter와 Interceptor
@@ -63,6 +63,7 @@ Filter 체인은 `FilterChain.doFilter()`를 명시적으로 호출해야 다음
 - **Spring Security와의 관계**: Spring Security는 `FilterChainProxy`를 통해 서블릿 `Filter` 체인 안에 여러 보안 필터를 끼워 넣는 방식으로 동작한다. `DispatcherServlet`보다 앞단에서 인증/인가를 처리하기 때문에, MVC `Interceptor`로 인증 로직을 이중 구현하면 순서 문제와 책임 중복이 생기기 쉽다.
 - **요청 본문 로깅**: ContentCachingRequestWrapper는 하위 코드가 읽은 바이트를 캐시하며 getInputStream을 처음부터 다시 읽게 만들지는 않는다. chain.doFilter 뒤 getContentAsByteArray로 소비된 내용만 조회한다. 필터가 먼저 본문을 소비해야 한다면 크기를 제한한 별도 재생 가능한 래퍼가 필요하다. 인증정보·파일 본문을 그대로 로그에 남기지 않는다.
 - **응답 본문 캐시의 전송 책임**: `ContentCachingResponseWrapper`에 쓴 본문은 원래 응답으로 자동 전달되지 않는다. 동기 요청의 정상 처리 경로에서 캐시를 확인한 뒤 `copyBodyToResponse()`로 전달해야 한다. 래퍼의 `flushBuffer()`만 호출해도 전송되지 않는다. 대용량 다운로드·SSE(Server-Sent Events)를 통째로 캐시하면 메모리와 전송 지연 문제가 생기므로 대상에서 제외하고, 비동기는 최종 완료 시점과 오류 처리 경로를 별도로 설계한다.
+- **중첩 ERROR 디스패치** — 일부 Servlet 컨테이너에서는 `sendError` 뒤 ERROR 디스패치가 같은 스레드의 REQUEST 필터 체인 안에서 시작되면서 기존 래퍼가 빠질 수 있다. Spring Framework 7.1의 `OncePerRequestFilter.doFilterNestedErrorDispatch(...)`는 오류 디스패치에도 적용하도록 설정한 필터가 필요한 래퍼를 다시 적용할 수 있는 지점이다. 오류 응답도 변환할 경우 실제 서버에서 오류 응답의 래핑과 최종 본문 전송을 확인한다.
 - **순서 문제**: 여러 `Filter`는 `@Order`나 `FilterRegistrationBean.setOrder()`로 순서를 명시하지 않으면 등록 순서에 의존하게 되어, 인코딩 필터가 인증 필터보다 늦게 실행되는 등의 미묘한 버그가 발생할 수 있다. `Interceptor`는 `registry.addInterceptor().order()`로 순서를 지정한다.
 - **예외 처리 연계**: `Interceptor`의 `afterCompletion()`은 `HandlerExceptionResolver`가 예외를 처리한 뒤에 호출되므로 이미 처리된 예외의 세부 정보(원본 스택트레이스 등)에 접근하려는 목적으로는 한계가 있다. `Filter`는 `HandlerExceptionResolver`보다 바깥에 있어 예외가 서블릿까지 전파된 경우(처리되지 않은 예외)를 잡는 최후 방어선 역할(예: `Filter` 안에서 try-catch로 전역 에러 응답 포맷 통일)로도 쓰인다.
 - **성능/리소스 튜닝**: 특정 경로만 필터를 적용하려면 `FilterRegistrationBean.addUrlPatterns()`를, 인터셉터는 `addPathPatterns()`/`excludePathPatterns()`를 사용해 정적 리소스나 헬스체크 엔드포인트를 제외시키는 것이 일반적이다.
@@ -96,8 +97,7 @@ A. `CorsFilter`는 MVC 핸들러를 찾기 전에 CORS를 처리할 수 있다. 
 적용 범위: Jakarta Servlet 기반 Spring MVC 7.0·7.0.9의 필터·인터셉터·요청/응답 캐시.
 
 - [CorsFilter 7.0.9 API](https://docs.spring.io/spring-framework/docs/7.0.9/javadoc-api/org/springframework/web/filter/CorsFilter.html) — CORS 정책 처리와 필터 매핑 경계.
-- [OncePerRequestFilter 7.0.9 API](https://docs.spring.io/spring-framework/docs/7.0.9/javadoc-api/org/springframework/web/filter/OncePerRequestFilter.html) — ASYNC/ERROR 디스패치별 실행 조건.
-- [OncePerRequestFilter API](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/web/filter/OncePerRequestFilter.html) — async/error dispatch 정책.
+- [OncePerRequestFilter API](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/web/filter/OncePerRequestFilter.html) — 7.1.0의 ASYNC·ERROR 실행 조건과 같은 스레드에서 중첩된 ERROR의 래핑.
 - [HandlerInterceptor API](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/web/servlet/HandlerInterceptor.html) — 인가 계층 권고와 완료 예외.
 - [ContentCachingRequestWrapper API](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/web/util/ContentCachingRequestWrapper.html) — 읽힌 바이트의 캐시와 크기 제한.
 - [AsyncHandlerInterceptor API](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/web/servlet/AsyncHandlerInterceptor.html) — 비동기 완료 처리.

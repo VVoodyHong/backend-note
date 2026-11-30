@@ -1,7 +1,7 @@
 ---
 category: "데이터베이스/NoSQL"
 tags: ["database", "mongodb", "document-db", "wiredtiger", "복제셋"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # MongoDB 기본 구조
@@ -109,7 +109,7 @@ const result = db.inventory.updateOne(
 개념적으로는 유사하게 "충돌 범위를 최소화한다"는 목표를 공유하지만, MongoDB의 WiredTiger는 대부분의 읽기/쓰기에 낙관적 동시성 제어(MVCC 기반)를 사용해 락을 잡기보다 스냅샷 격리로 충돌을 감지한다. 반면 전통적 RDB의 행 단위 락은 비관적 잠금(pessimistic locking) 방식이 흔하다. 일반 연산의 쓰기 충돌은 MongoDB가 내부적으로 재시도할 수 있다. 다중 문서 트랜잭션의 충돌·일시적 오류는 오류 레이블에 따라 트랜잭션 전체 또는 커밋 재시도가 필요하다. InnoDB와 PostgreSQL도 MVCC를 쓰므로 MongoDB만 읽기와 쓰기를 분리한다고 이해하면 안 된다.
 
 ### Q. Primary 선출(election) 도중 애플리케이션은 어떤 영향을 받는가?
-선출이 진행되는 동안 클러스터에는 쓰기를 받을 수 있는 Primary가 없으므로 쓰기 요청이 실패하거나 드라이버 재시도 로직에 의해 대기한다. 최신 드라이버는 재시도 가능한 쓰기(retryable writes)를 기본 지원해 일시적 실패를 자동 재시도하지만, 애플리케이션 타임아웃 설정이 너무 짧으면 이 재시도가 완료되기 전에 예외가 전파될 수 있다. 따라서 선출 소요 시간과 클라이언트 타임아웃 설정을 함께 고려해야 한다.
+선출 중에는 새 Primary를 찾을 때까지 쓰기 요청이 대기하거나 실패할 수 있다. MongoDB 8.3에서 호환 드라이버의 재시도 가능한 쓰기(retryable writes)는 승인 응답을 요청한 `updateOne` 같은 지원 연산에 적용된다. `updateMany`나 이를 포함한 bulk 쓰기, 다중 문서 트랜잭션 안의 개별 쓰기는 적용 범위에서 제외된다. 트랜잭션 재시도와 다중 문서 쓰기의 재처리 조건은 별도로 설계하고, 선출 소요 시간과 클라이언트 제한 시간을 함께 고려한다.
 
 ### Q. 왜 MongoDB에서는 조인을 지양하고 embedding을 권장하는가? `$lookup`은 언제 쓰는가?
 문서 모델은 한 번의 조회로 필요한 데이터를 전부 가져오는 것을 지향하도록 설계되어 있다. `$lookup`(aggregation의 join 유사 연산)은 실행 가능하지만 인덱스·조인 형태·실행 엔진에 따라 비용이 달라진다. 제품 분류만으로 RDB 조인보다 느리다고 판단할 수는 없다. 자주 함께 조회되는 1:1, 1:소수 관계는 embedding으로, 다대다 관계나 대량 데이터를 참조하는 경우에만 `$lookup`을 제한적으로 사용하는 것이 일반적 가이드다.
@@ -136,6 +136,7 @@ Self-managed MongoDB Search 1.x 문서는 Community와 Enterprise에서 별도 `
 - [Partial Indexes](https://www.mongodb.com/docs/manual/core/index-partial/) — MongoDB 8.3, `$type` 필터 지원과 필터 대상에만 적용되는 unique.
 - [Write Concern](https://www.mongodb.com/docs/manual/reference/write-concern/) — MongoDB 8.3, majority 계산과 승인·타임아웃 범위.
 - [Transactions](https://www.mongodb.com/docs/manual/core/transactions/) — MongoDB 8.3, 단일 문서 쓰기와 분산 트랜잭션의 비용 비교.
+- [Retryable Writes](https://www.mongodb.com/docs/v8.3/core/retryable-writes/) — MongoDB 8.3의 지원 연산, 승인 응답, 트랜잭션 안의 쓰기와 재시도 범위.
 - [MongoDB WiredTiger Storage Engine](https://www.mongodb.com/docs/manual/core/wiredtiger/) — MongoDB: 동시성, 7.0+ 티켓, 60초 체크포인트·캐시 기본값.
 - [MongoDB Limits](https://www.mongodb.com/docs/manual/reference/limits/) — BSON 16 MiB 제약.
 - [MongoDB Data Modeling](https://www.mongodb.com/docs/manual/data-modeling/) — embedding·reference 선택과 문서 설계.

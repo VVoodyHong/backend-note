@@ -1,7 +1,7 @@
 ---
 category: "인프라와 운영/운영 심화"
 tags: ["operations", "nginx", "리버스프록시", "인프라", "웹서버"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Nginx 리버스 프록시 설정
@@ -59,11 +59,12 @@ server {
 | 알고리즘 | 지시어 | 특징 |
 |---|---|---|
 | 라운드로빈(기본) | (지시어 없음) | 순서대로 균등 분산, `weight`로 가중치 조정 가능 |
-| least_conn | `least_conn;` | 활성 커넥션 수가 가장 적은 서버로 전달, 처리 시간 편차가 큰 워크로드에 유리 |
+| least_conn | `least_conn;` | 가중치를 반영한 활성 연결 수가 가장 적은 서버로 전달. 동률은 가중 라운드로빈으로 선택 |
 | ip_hash | `ip_hash;` | 클라이언트 IP 기반 해시로 같은 서버로 고정(세션 어피니티) |
+| 쿠키 기반 세션 어피니티 | `sticky cookie srv_id;` | NGINX OSS 1.29.6부터 프록시가 발급한 쿠키로 이후 요청을 같은 서버에 연결 |
 | hash(키 지정) | `hash $request_uri consistent;` | 임의 키 기준 일관 해시(consistent hash), 캐싱 서버 앞단에서 캐시 적중률을 높일 때 사용 |
 
-`proxy_next_upstream`은 지정한 실패와 재시도 가능한 요청·응답 상태 조건에서 다음 업스트림을 시도한다. 예제의 `proxy_next_upstream_timeout 5s`는 다음 서버로 넘길 수 있는 재시도 시간 범위를 제한하며 요청 전체를 5초에 강제 종료하는 deadline은 아니다. `proxy_read_timeout` 역시 연속된 읽기 사이의 제한이므로 전체 요청 예산은 호출자·앱과 함께 설계한다. 다만 오픈소스 Nginx는 능동적 헬스체크(active health check)를 지원하지 않고, `max_fails`/`fail_timeout` 기반의 수동적(passive) 장애 감지만 가능하다. 능동적 헬스체크는 NGINX Plus(상용) 또는 Kubernetes Ingress Controller 같은 상위 계층에서 보완해야 한다.
+`proxy_next_upstream`은 지정한 실패와 재시도 가능한 요청·응답 상태 조건에서 다음 업스트림을 시도한다. 예제의 `proxy_next_upstream_timeout 5s`는 다음 서버로 넘길 수 있는 재시도 시간 범위를 제한하며 요청 전체를 5초에 강제 종료하는 deadline은 아니다. `proxy_read_timeout` 역시 연속된 읽기 사이의 제한이므로 전체 요청 예산은 호출자·앱과 함께 설계한다. 다만 오픈소스 Nginx는 능동적 헬스체크(active health check)를 지원하지 않고, `max_fails`/`fail_timeout` 기반의 수동적(passive) 장애 감지만 가능하다. 능동적 헬스체크에는 NGINX Plus(상용)의 `health_check`를 쓰거나, Kubernetes의 readiness처럼 업스트림 목록을 결정하는 계층에서 상태를 확인한다. Kubernetes의 컨트롤러 선택과 지원 범위는 [[Kubernetes 핵심 오브젝트#외부 HTTP 라우팅을 맡는 오브젝트와 컨트롤러]]에서 다룬다.
 
 ### 캐싱(proxy_cache)
 ```nginx
@@ -73,12 +74,22 @@ location /v1/products/ {
     proxy_pass http://backend_pool;
     proxy_cache api_cache;
     proxy_cache_valid 200 5m;
-    proxy_cache_key "$scheme$request_method$host$request_uri";
+    proxy_cache_key "$scheme$host$request_uri";
     proxy_cache_use_stale error timeout updating;
     add_header X-Cache-Status $upstream_cache_status;
 }
 ```
-`proxy_cache_use_stale`는 백엔드 장애/타임아웃 시 만료된(stale) 캐시라도 반환해 가용성을 우선시하는 설정이다. `X-Cache-Status` 헤더로 HIT/MISS/EXPIRED/UPDATING 여부를 응답에 노출해두면 캐시 동작을 운영 중에 바로 확인할 수 있다.
+NGINX 1.30.8에서 `proxy_cache_valid 200 5m`은 원본 응답이 캐시 시간을 정하지 않았을 때 적용한다. `X-Accel-Expires`가 캐시 시간을 지정하며, `0`이면 저장하지 않는다. 이 헤더가 없으면 `Cache-Control` 또는 `Expires`가 적용될 수 있다. 기본 `proxy_cache_convert_head on`은 캐싱을 위해 `HEAD`를 원본에 `GET`으로 보내므로 예제는 두 메서드가 키를 공유한다. 이 변환을 끄면 캐시 키에 요청 메서드를 포함한다.
+
+`proxy_cache_use_stale`는 지정한 실패 조건에서 만료된(stale) 캐시 응답을 허용한다. NGINX 1.30.8의 단일 업스트림 경로에서는 연결 종료·타임아웃과 업스트림이 정상적으로 전송한 HTTP `503`이 다른 분기로 처리된다. 예제의 `error timeout`만으로 `503`을 캐시로 대체할 수 없으며, `503`에도 허용하려면 `http_503`을 지정한다. 지시어로 허용한 조건은 원본의 `stale-if-error` 기간보다 우선하므로 보관·제공 기간도 따로 확인한다.
+
+`proxy_cache_revalidate on`은 만료 항목을 `If-None-Match`나 `If-Modified-Since`로 재검증한다. 원본의 `304 Not Modified`는 캐시 본문을 다시 사용할 수 있게 하며 `REVALIDATED`로 관측된다. `proxy_cache_background_update on`은 갱신 중 만료 응답 사용을 허용한 경로에서 이전 캐시를 먼저 보내고 뒤에서 갱신한다. `X-Cache-Status`로 `STALE`, `UPDATING`, `REVALIDATED` 등을 구분하면 원본 오류와 갱신 흐름을 진단할 수 있다.
+
+위 예시는 모든 사용자에게 같은 응답을 주는 공개 상품 경로를 전제로 한다. 키에 쿠키나 사용자 식별 정보가 없으므로 인증 상태·테넌트·가격 정책에 따라 본문이 달라지는 경로에는 그대로 적용하지 않는다. 공용 경로와 개인화 경로를 나누거나 공용 캐시를 끈다.
+
+NGINX에서 `proxy_cache_bypass`는 기존 캐시에서 읽는 것을 건너뛰고, `proxy_no_cache`는 원본에서 받은 응답을 캐시에 저장하지 않게 한다. 한 경로에서 로그인 사용자만 공용 캐시에서 제외하려면 읽기와 저장 양쪽에 조건을 둔다. 기본 헤더 처리가 활성화되어 있으면 `Set-Cookie`가 있는 응답과 `Vary: *` 응답은 캐시하지 않는다. 이미 저장된 개인화 응답이나 쿠키를 발급하지 않는 개인화 응답도 고려해 캐시 경계를 요청 단계에서 확인한다.
+
+NGINX 1.30.8에서 `proxy_cache_lock on`은 새 캐시 키를 채우는 요청이 나가는 동안 같은 키의 요청을 대기시킨다. `proxy_cache_lock_timeout`이 만료된 대기 요청은 원본으로 전달되며 그 응답은 저장하지 않는다. `proxy_cache_lock_age`가 지나도록 기존 채우기가 끝나지 않으면 저장할 수 있는 추가 요청을 허용한다. 둘의 기본값은 각각 `5s`다. `proxy_cache_bypass`만 쓴 요청은 저장 조건을 만족할 경우 기존 키를 갱신할 수 있으므로 저장까지 제외하는 경로에는 `proxy_no_cache`도 적용한다.
 
 ### 레이트 리밋(limit_req/limit_conn)
 ```nginx
@@ -93,16 +104,22 @@ location /v1/ {
 ```
 `limit_req`는 누출 버킷(leaky bucket) 알고리즘으로 초당 요청 수를 제한하고, `burst`는 순간적으로 허용할 초과 요청 큐 크기, `nodelay`는 burst 한도 내 요청을 지연 없이 즉시 처리하되 초과분은 거부하는 옵션이다. limit_conn은 전체 헤더를 읽고 요청을 처리 중인 연결을 센다. HTTP/2·HTTP/3에서는 동시에 처리 중인 요청을 각각 별도 connection으로 계산한다.
 
+`delay=N`을 사용하면 초과 요청의 앞 N개는 지연 없이 보내고 이후 `burst` 범위의 초과 요청은 대기시킨다. NGINX 1.30.8의 `limit_req_dry_run on`에서는 같은 기준으로 지연·거부 대상을 집계하되 실제 요청은 제한하지 않는다. `$limit_req_status`의 `DELAYED_DRY_RUN`·`REJECTED_DRY_RUN`으로 적용 전 영향을 확인할 수 있다.
+
 설정은 http/server 문맥에 배치할 부분 예제다. 동일한 /v1/ location을 중복 정의하지 말고 limit 설정을 기존 블록에 합친다. 실제 인증서 파일과 쓰기 가능한 cache 경로, HTTP/2 빌드 지원이 필요하며 적용 전 nginx -t로 검사한다. keepalive 32는 워커당 유휴 upstream 연결 캐시 크기이며 총 동시 연결 상한이 아니다. 재시도는 클라이언트에 응답을 보내기 전 등의 조건에서만 가능하고 전송한 POST 같은 non-idempotent 요청은 기본적으로 재시도하지 않는다. proxy_read_timeout은 전체 응답 시간이 아닌 연속 두 read 사이 시간이다. sendfile의 TLS zero-copy 효과는 kTLS·OS·빌드에 달려 있다.
 
 ### 요청 버퍼링과 응답 버퍼링을 구분한다
 
-`proxy_buffering`은 upstream **응답**을, `proxy_request_buffering`은 클라이언트 **요청 본문**을 버퍼링한다. 후자는 NGINX 1.7.11부터 제공되며 기본 `on`에서는 본문을 모두 읽은 뒤 upstream에 보낸다. `off`는 업로드를 받는 즉시 전달할 수 있지만 본문 전송을 시작한 요청은 다른 upstream으로 넘길 수 없다. 요청 재전송이 가능한지를 `proxy_next_upstream` 설정만으로 판단하면 안 된다.
+`proxy_buffering`은 upstream **응답**을, `proxy_request_buffering`은 클라이언트 **요청 본문**을 버퍼링한다. 후자는 NGINX 1.7.11부터 제공되며 기본 `on`에서는 본문을 모두 읽은 뒤 upstream에 보낸다. `off`는 업로드를 받는 즉시 전달할 수 있지만 본문 전송을 시작한 요청은 다른 upstream으로 넘길 수 없다. 요청 재전송이 가능한지를 `proxy_next_upstream` 설정만으로 판단하면 안 된다. 클라이언트가 HTTP/1.1의 청크 전송(chunked transfer encoding)으로 보낸 본문은 업스트림 프로토콜이 HTTP/1.0이면 `off`로 설정해도 버퍼링된다. 점진적으로 전달하려면 업스트림에 HTTP/1.1 또는 HTTP/2를 사용한다.
 
-큰 업로드에서 요청 버퍼링을 끄면 프록시 저장 부담은 줄 수 있어도 느린 클라이언트와 중간 업로드 실패가 backend 자원 점유로 이어진다. 반대로 응답 버퍼링을 켜도 메모리·임시 파일의 한도가 있으므로 무한히 backend를 분리하지는 못한다. 업로드와 다운로드의 크기·속도·취소 상황을 나누어 측정한다. 클라이언트가 HTTP/1.1 chunked 본문을 보낼 때는 proxy 측 HTTP 버전 조건에 따라 `off`여도 버퍼링할 수 있어 wire 동작을 확인한다.
+HTTP 응답의 트레일러(trailer)는 본문 뒤에 오는 필드다. NGINX 1.27.2부터 `proxy_pass_trailers on`으로 upstream 응답의 트레일러를 전달할 수 있으며 기본값은 `off`다. HTTP/1.1 upstream에 트레일러 수신을 알리려면 `proxy_set_header Connection "te"`와 `proxy_set_header TE "trailers"`를 설정한다. 이 두 헤더는 upstream 연결에 적용된다. 진단할 때는 처음 받은 헤더와 응답 본문을 끝까지 읽은 뒤 받은 트레일러를 구분한다.
+
+큰 업로드에서 요청 버퍼링을 끄면 프록시 저장 부담은 줄 수 있어도 느린 클라이언트와 중간 업로드 실패가 backend 자원 점유로 이어진다. 반대로 응답 버퍼링을 켜도 메모리·임시 파일의 한도가 있으므로 무한히 backend를 분리하지는 못한다. 업로드와 다운로드의 크기·속도·취소 상황을 나누어 측정한다.
+
+NGINX 1.30.8에서는 원본 응답의 `X-Accel-Buffering: yes|no`가 `proxy_buffering` 설정을 바꿀 수 있다. NGINX가 그 헤더를 클라이언트에게 기본적으로 숨기는 것과 내부에서 처리하는지는 별개다. location 설정으로 버퍼링을 고정하려면 `proxy_ignore_headers X-Accel-Buffering`을 사용한다. 업스트림 응답을 읽는 속도를 제한하는 `proxy_limit_rate`는 응답 버퍼링이 실제로 켜져 있을 때만 적용된다.
 
 ## 실무 관점
-- **Spring Boot 앞단 구성**: Tomcat의 blocking request 처리와 Netty event loop는 구분해야 한다.  Nginx가 프론트에서 커넥션을 흡수하고 백엔드와는 Keep-Alive 커넥션 풀(`upstream { keepalive }`)을 재사용하도록 구성해야 매 요청마다 TCP 핸드셰이크가 발생하는 것을 막을 수 있다. 구버전 호환을 위해 HTTP/1.1과 Connection 헤더 제거를 명시한다. 1.29.7부터 proxy_http_version 기본이 1.1이고 upstream keepalive도 워커당 idle 32개가 기본 활성화된다.
+- **Spring Boot 앞단 구성**: Tomcat의 blocking request 처리와 Netty event loop는 구분해야 한다.  Nginx가 프론트에서 커넥션을 흡수하고 백엔드와는 Keep-Alive 커넥션 풀(`upstream { keepalive }`)을 재사용하도록 구성해야 매 요청마다 TCP 핸드셰이크가 발생하는 것을 막을 수 있다. 예제는 구버전 호환을 위해 HTTP/1.1과 `Connection` 헤더 제거를 명시한다. NGINX 1.29.7부터 기본은 `proxy_http_version 1.1`과 `keepalive 32 local`이다. `local`은 다른 `location`과 유휴 연결을 공유하지 않는다. 예제처럼 `keepalive 32`를 명시하면 같은 업스트림 서버에 대한 연결을 다른 `location`에서도 재사용할 수 있다. 연결 한 개의 요청 수는 `keepalive_requests`, 유휴 상태로 보관하는 시간은 `upstream`의 `keepalive_timeout`으로 제한한다. 워커별 유휴 연결 수와 활성 연결 수를 함께 확인한다.
 - **worker_connections 상한과 파일 디스크립터**: `worker_connections`를 늘려도 OS의 `ulimit -n`(open file 제한)이 낮으면 실제 동시 커넥션 처리량이 그 이하로 제한된다. 고트래픽 환경에서는 OS 레벨 리밋도 함께 튜닝해야 한다.
 - **정적 파일 서빙과 sendfile**: `sendfile on; tcp_nopush on;`으로 커널 레벨 zero-copy 전송을 활성화하면 정적 파일 서빙 시 애플리케이션 레벨 버퍼 복사를 줄여 CPU 사용량을 낮출 수 있다.
 - **흔한 실수/장애 패턴**
@@ -139,13 +156,12 @@ A. Nginx의 location 매칭은 선언 순서가 아니라 정해진 알고리즘
 
 ## 참고 자료
 
-- [NGINX Proxy module](https://nginx.org/en/docs/http/ngx_http_proxy_module.html) — proxy_pass·read timeout·재시도 조건·next-upstream 시간 범위(1.7.5+)·HTTP/1.1 기본 변경(1.29.7).
-- [NGINX Upstream module](https://nginx.org/en/docs/http/ngx_http_upstream_module.html) — keepalive idle cache·1.29.7 기본32.
+- [NGINX Proxy module](https://nginx.org/en/docs/http/ngx_http_proxy_module.html) — 1.30.8의 버퍼링, 속도 제어, 재시도, 캐시 잠금·재검증·stale, HEAD 변환, 업스트림 HTTP와 트레일러 전달.
+- [NGINX 1.30.8 업스트림 처리](https://github.com/nginx/nginx/blob/release-1.30.8/src/http/ngx_http_upstream.c) — HTTP 상태 응답과 연결 실패의 별도 stale 처리 경로.
+- [NGINX Upstream module](https://nginx.org/en/docs/http/ngx_http_upstream_module.html) — 가중치 기반 `least_conn`, 1.29.6 OSS 쿠키 어피니티와 1.29.7 업스트림 keep-alive의 `local`, 연결별 요청 수와 유휴 시간 제한.
 - [NGINX Core module](https://nginx.org/en/docs/http/ngx_http_core_module.html) — location·server_tokens·sendfile.
 - [NGINX HTTP/2 module](https://nginx.org/en/docs/http/ngx_http_v2_module.html) — http2 on은1.25.1+.
 - [NGINX Limit connections](https://nginx.org/en/docs/http/ngx_http_limit_conn_module.html) — HTTP/2·3 request counting.
-- [NGINX Limit requests](https://nginx.org/en/docs/http/ngx_http_limit_req_module.html) — burst·nodelay·기본503.
+- [NGINX Limit requests](https://nginx.org/en/docs/http/ngx_http_limit_req_module.html) — 1.30.8의 burst, `delay`/`nodelay`, dry-run과 상태 변수.
 - [NGINX Health checks](https://nginx.org/en/docs/http/ngx_http_upstream_hc_module.html) — 상용 모듈.
 - [Apache event MPM](https://httpd.apache.org/docs/2.4/mod/event.html) — 2.4·keepalive 비동기 처리.
-- [NGINX proxy_request_buffering](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_request_buffering) — proxy_request_buffering(1.7.11+) 기본 on·전송 후 upstream 재시도 불가·chunked 본문의 proxy HTTP 버전 조건.
-- [proxy_buffering](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_buffering) — 응답 buffering의 메모리·임시 파일·busy buffer 한도.

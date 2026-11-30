@@ -2,7 +2,7 @@
 category: "Java/성능 최적화"
 tags: ["java", "jit", "escapeanalysis", "메모리최적화", "hotspot"]
 aliases: ["탈출 분석", "Escape Analysis", "Scalar Replacement"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Escape Analysis와 스칼라 치환
@@ -36,6 +36,7 @@ flowchart TD
 
 ### 스칼라 치환 예시
 ```java
+// 좌표가 각각 -10_000~10_000인 예시라서 제곱합이 int 범위에 든다.
 public int distanceSquared(int x1, int y1, int x2, int y2) {
     Point p1 = new Point(x1, y1);
     Point p2 = new Point(x2, y2);
@@ -57,7 +58,7 @@ public int distanceSquared(int x1, int y1, int x2, int y2) {
   - 가상 메서드 호출(virtual call)로 인해 인라이닝이 실패하는 경우
   - 예외 객체 생성 후 `throw`하는 경우 (탈출로 간주)
   - `Object[]`나 제네릭 배열처럼 컴파일러가 크기/타입을 정적으로 확정하기 어려운 경우 스칼라 치환 후보에서 제외
-- **관측 방법**: OpenJDK 25의 `-XX:+PrintEscapeAnalysis`, `-XX:+PrintEliminateAllocations`는 `develop` 플래그다. 일반 release(product) 빌드에서는 `-XX:+UnlockDiagnosticVMOptions`로도 사용할 수 없으며, fastdebug·slowdebug 등 이 옵션을 포함하는 디버그 빌드가 필요하다. `diagnostic` 옵션과 빌드에서 제외된 개발용 옵션을 구분한다. 운영 환경에서 쓰는 일반 JDK 배포판이라면 `-XX:+UnlockDiagnosticVMOptions -XX:+PrintCompilation -XX:+LogCompilation` 조합의 컴파일 로그를 JITWatch 같은 도구로 시각화하거나, JFR(Java Flight Recorder)의 할당 프로파일링으로 짧은 생명주기 객체(short-lived object) 할당량 변화를 간접 관측하는 편이 현실적이다.
+- **관측 방법**: OpenJDK 25의 `-XX:+PrintEscapeAnalysis`, `-XX:+PrintEliminateAllocations`는 `develop` 플래그다. 일반 release(product) 빌드에서는 `-XX:+UnlockDiagnosticVMOptions`로도 사용할 수 없으며, fastdebug·slowdebug 등 이 옵션을 포함하는 디버그 빌드가 필요하다. `diagnostic` 옵션과 빌드에서 제외된 개발용 옵션을 구분한다. 운영 환경에서 쓰는 일반 JDK 배포판이라면 `-XX:+UnlockDiagnosticVMOptions -XX:+PrintCompilation -XX:+LogCompilation` 조합의 컴파일 로그를 JITWatch 같은 도구로 시각화하거나, JFR(Java Flight Recorder)의 할당 프로파일링으로 짧은 생명주기 객체(short-lived object) 할당량 변화를 간접 관측하는 편이 현실적이다. HotSpot의 `com.sun.management.ThreadMXBean.getCurrentThreadAllocatedBytes()`로 워밍업 이후 플랫폼 스레드의 누적 힙 할당량 차이를 비교할 수도 있다. 같은 부하를 별도 JVM에서 `-XX:-DoEscapeAnalysis`로 실행하거나 객체를 외부에 공개하는 경로와 대조한다. 이 값은 스레드 전체의 힙 할당량 추정치다. 가상 스레드에서 이 메서드를 호출하면 `-1`이 반환된다.
 - **설계 관점의 시사점**: 무조건 "작은 객체는 EA가 알아서 처리해줄 것"이라고 믿고 불변 값 객체(Value Object) 패턴을 남발하기보다는, EA가 실패해도 감내 가능한 수준인지(즉 짧은 생명주기 + Young GC로 저렴하게 회수되는지) 함께 고려해야 한다. EA는 GC 압박을 줄이는 보너스이지, 설계의 전제 조건으로 삼기엔 불확실성이 크다.
 
 ## 심화 Q&A
@@ -94,9 +95,9 @@ A. 분석 경계는 소스 메서드 경계와 같지 않다. 호출자가 인�
 ## 참고 자료
 
 - [HotSpot JDK 25 Performance Enhancements](https://docs.oracle.com/en/java/javase/25/vm/java-hotspot-virtual-machine-performance-enhancements.html) — Escape 상태·할당 제거·스택 할당 미지원.
-- [OpenJDK jdk-25-ga escape.hpp](https://raw.githubusercontent.com/openjdk/jdk/jdk-25-ga/src/hotspot/share/opto/escape.hpp) — C2 EscapeState 정의와 분석 경계.
+- [OpenJDK jdk-25-ga escape.hpp](https://raw.githubusercontent.com/openjdk/jdk/jdk-25-ga/src/hotspot/share/opto/escape.hpp) — C2 탈출 상태, 분석 범위와 별도로 관리하는 스칼라 치환 조건.
 - [JEP 401 Value Objects](https://openjdk.org/jeps/401) — 값 객체 설계 목표; 릴리스 지원 여부 주장에 사용하지 않음.
 - [OpenJDK jdk-25-ga escape.cpp](https://raw.githubusercontent.com/openjdk/jdk/jdk-25-ga/src/hotspot/share/opto/escape.cpp) — 별도 스칼라 치환 적합성·배열 크기·메모리 접근 제약.
 - [OpenJDK jdk-25+36 c2_globals.hpp](https://raw.githubusercontent.com/openjdk/jdk/jdk-25%2B36/src/hotspot/share/opto/c2_globals.hpp) — PrintEscapeAnalysis·PrintEliminateAllocations의 develop 선언.
 - [OpenJDK jdk-25+36 빌드 문서](https://raw.githubusercontent.com/openjdk/jdk/jdk-25%2B36/doc/building.md) — --with-debug-level의 release·fastdebug·slowdebug 등 구분.
-- [OpenJDK jdk-25+36 escape.hpp](https://raw.githubusercontent.com/openjdk/jdk/jdk-25%2B36/src/hotspot/share/opto/escape.hpp) — 컴파일 범위의 탈출 상태와 별도의 스칼라 치환 가능 조건.
+- [Java SE 25 com.sun.management.ThreadMXBean](https://docs.oracle.com/en/java/javase/25/docs/api/jdk.management/com/sun/management/ThreadMXBean.html) — 스레드의 누적 힙 할당량 추정치와 가상 스레드의 `-1` 반환.

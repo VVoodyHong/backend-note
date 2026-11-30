@@ -1,7 +1,7 @@
 ---
 category: "Spring/설정과 확장"
 tags: ["spring", "bean", "configuration", "beandefinition"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Bean 정의 방법 비교
@@ -80,7 +80,9 @@ Spring 5부터 `GenericApplicationContext.registerBean(...)`으로 애노테이�
 A. `true`는 설정 클래스마다 CGLIB 서브클래스를 생성하는 비용이 추가되며, `@Bean` 메서드 개수와 설정 클래스 개수가 많을수록 부팅 시간에 누적된다. 대부분의 단일 애플리케이션에서는 체감하기 어려운 수준이지만, 자동 구성 클래스가 수백 개 로딩되는 Spring Boot 자체 내부에서는 의미 있는 차이가 된다. `@Bean` 메서드 간 자바 메서드 호출로 의존을 표현하지 않고 항상 파라미터 주입을 쓰는 팀 컨벤션이라면 `false`로 명시해 프록시 생성 자체를 없애는 것이 합리적이다.
 
 ### Q. 컴포넌트 스캔과 명시적 `@Bean` 등록을 함께 쓸 때 같은 타입의 빈이 중복 등록되면 어떤 일이 벌어지는가?
-A. 이름 충돌은 등록 경로에 따라 스캔 충돌 예외나 BeanDefinitionOverrideException 등으로 나타날 수 있다. Boot는 기본적으로 빈 정의 덮어쓰기를 허용하지 않는다. 이름이 다르고 타입만 같으면 여러 빈을 등록할 수 있으며 단일 주입 시 Primary/Qualifier/이름 등으로 선택되지 않을 때 NoUniqueBeanDefinitionException이 발생한다.
+A. 이름 충돌은 등록 경로에 따라 스캔 충돌 예외나 `BeanDefinitionOverrideException` 등으로 나타날 수 있다. Boot는 기본적으로 빈 정의 덮어쓰기를 허용하지 않는다. 이름이 다르고 타입만 같으면 여러 빈을 등록할 수 있다.
+
+Framework 7.0.9·7.1.0에서 타입이 같은 단일 주입은 `@Qualifier`로 후보를 좁힌 뒤 `@Primary`와 `@Fallback` 등의 규칙으로 선택한다. 유일한 `@Primary` 후보를 우선 선택한다. 그런 후보가 없고 `@Fallback`이 아닌 정규 후보가 하나이면 그 후보를 선택한다. 이름으로 후보를 고르는 Java 파라미터에는 `-parameters`가 필요하며, 후보를 하나로 결정하지 못하면 `NoUniqueBeanDefinitionException`이 발생한다. `List<T>` 주입에는 조건에 맞는 `@Primary`·`@Fallback` 빈까지 포함되며 `@Order`가 목록 순서에 적용된다.
 
 ### Q. XML 기반 설정은 완전히 사라졌는가, 여전히 남아 있는 사용처가 있는가?
 A. 신규 프로젝트에서는 사실상 쓰이지 않지만, XML은 여전히 Spring Framework가 지원하는 설정 방식이며 레거시 시스템 마이그레이션이나 일부 인프라 설정(예: 특정 배치 프레임워크의 잡 정의)에서 남아 있는 경우가 있다. `@ImportResource`로 XML 설정을 자바 기반 설정과 혼용할 수 있어, 점진적 마이그레이션 경로로 활용된다.
@@ -103,9 +105,12 @@ A. 등록 순서(컴포넌트 스캔이 먼저, 자동 구성이 나중)와 이�
 
 ## 참고 자료
 
-적용 범위: Spring Framework 7.0·7.0.9의 빈 정의와 Spring AOT 처리.
+적용 범위: Spring Framework 7.0.9·7.1.0의 빈 정의·후보 선택과 Spring AOT 처리.
 
 - [Java 설정 기본 개념](https://docs.spring.io/spring-framework/reference/core/beans/java/basic-concepts.html) — full/lite 구성과 직접 호출.
 - [Framework 7.0.9의 @Bean 고정 문서](https://github.com/spring-projects/spring-framework/blob/v7.0.9/framework-docs/modules/ROOT/pages/core/beans/java/bean-annotation.adoc) — @Bean 선언 반환형과 생성 전 타입 예측의 경계.
+- [Primary and Fallback 7.1.0](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/framework-docs/modules/ROOT/pages/core/beans/annotation-config/autowired-primary.adoc) — 단일 주입의 `@Primary`·`@Fallback` 선택.
+- [Autowired Qualifiers 7.1.0](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/framework-docs/modules/ROOT/pages/core/beans/annotation-config/autowired-qualifiers.adoc) — 후보 범위와 이름 매칭 및 Java 파라미터 이름 조건.
+- [Autowired 7.1.0](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/framework-docs/modules/ROOT/pages/core/beans/annotation-config/autowired.adoc) — 목록 주입과 `@Order`.
 - [Spring AOT](https://docs.spring.io/spring-framework/reference/core/aot.html) — 빈 정의 처리·조건 고정·생성 코드와 힌트.
 - [사용자 자동 구성](https://docs.spring.io/spring-boot/reference/features/developing-auto-configuration.html) — 자동 구성의 빈 조건과 사용자 설정.

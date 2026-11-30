@@ -1,13 +1,13 @@
 ---
 category: "네트워크/네트워크 운영"
 tags: ["network", "http", "keepalive", "connection-pool"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # HTTP Keep-Alive와 커넥션 풀링
 
 ## 핵심 정의
-HTTP Keep-Alive는 하나의 TCP 커넥션 위에서 여러 요청/응답을 연속으로 주고받아, 매 요청마다 TCP 3-way handshake(및 HTTPS라면 TLS handshake)를 반복하지 않도록 하는 지속 연결(persistent connection) 방식이다. HTTP/1.1부터는 명시적인 `Connection: keep-alive` 헤더 없이도 지속 연결이 기본 동작이며, 연결을 끊고 싶은 쪽이 오히려 `Connection: close`를 명시해야 한다.
+HTTP Keep-Alive는 하나의 TCP 연결에서 여러 요청과 응답을 처리해 TCP 연결과 TLS 핸드셰이크를 재사용하는 지속 연결(persistent connection) 방식이다. HTTP/1.1은 기본적으로 지속 연결을 사용한다. 현재 메시지 이후 연결을 닫는다는 신호에는 `Connection: close`를 사용한다.
 
 커넥션 풀링(Connection Pooling)은 이 지속 연결을 클라이언트(또는 서버 간 통신의 호출 측)가 필요에 따라 생성하거나 예열해 재사용 가능한 풀로 관리하는 기법이다. Keep-Alive가 "연결 하나를 재사용하자"는 프로토콜 차원의 약속이라면, 커넥션 풀링은 "재사용 가능한 연결 여러 개를 애플리케이션 레벨에서 효율적으로 관리하자"는 클라이언트 구현 전략이다.
 
@@ -33,6 +33,12 @@ sequenceDiagram
 
 - 지속 연결이 없다면 매 요청마다 TCP handshake(1 RTT) + TLS handshake(TLS 1.2는 추가 1~2 RTT, TLS 1.3은 1 RTT 또는 0-RTT 재개)를 반복해야 해, 연속된 여러 요청에서는 지연시간이 크게 누적된다. [[TLS Handshake 과정]], [[3-way handshake와 4-way handshake]] 참고.
 - HTTP/1.1의 Keep-Alive는 한 커넥션 위에서 요청을 파이프라이닝(pipelining)할 수는 있지만, 응답은 요청 순서대로 와야 해서 앞선 응답이 늦으면 뒤 응답도 막히는 HOL(Head-of-Line) Blocking이 존재한다. HTTP/2는 하나의 TCP 커넥션 위에 여러 스트림을 멀티플렉싱해 이 문제를 애플리케이션 계층에서 해결한다([[HTTP 1.1과 HTTP 2 HTTP 3 비교]] 참고). 즉 HTTP/2에서는 "커넥션 하나 재사용"이 아니라 "커넥션 하나 안에서 여러 요청을 동시에" 처리하는 방식으로 진화한 것이며, 커넥션 풀 자체도 호스트당 필요한 연결 수가 크게 줄어든다.
+
+### HTTP/1.1 연결을 풀에 반환할 수 있는 조건
+
+같은 연결에서 다음 메시지의 시작점을 판별하려면 앞선 메시지의 끝을 알 수 있어야 한다. RFC 9112 §9.3에 따라 HTTP/1.1 클라이언트는 재사용 전에 응답 본문 전체를 읽어야 한다. 서버도 요청 본문을 끝까지 읽거나 응답 뒤 연결을 닫는다. 연결 종료로만 본문의 끝을 알리는 메시지는 해당 연결을 다시 사용할 수 없다.
+
+파일 다운로드나 스트리밍 응답을 중간에 포기한 경로에서는 클라이언트가 남은 바이트를 소비하는지, 연결을 종료하는지 확인한다. 본문을 끝까지 소비하던 정상 경로와 중간 취소가 같은 풀 동작을 한다고 가정하면 실패 상황에서 새 연결이 급증한 원인을 놓칠 수 있다.
 
 ### 서버/클라이언트 측 파라미터
 | 계층 | 설정 항목 | 의미 |
@@ -78,6 +84,12 @@ Apache HttpClient5나 OkHttp 같은 동기 클라이언트도 동일한 개념(`
 
 위 예제의 `pendingAcquireTimeout`은 풀 획득 대기만 제한하며, `maxIdleTime`·`maxLifeTime`은 진행 중 요청의 강제 취소 기한이 아니다. Reactor Netty 1.3.8의 `responseTimeout`도 요청 전송 후 **네트워크 읽기 사이의 최대 간격**을 제한하므로, 데이터가 계속 도착하면 전체 응답 수신은 더 오래 걸릴 수 있다. 호출 전체 제한과 재시도 시 남은 시간 전달은 [[HTTP 호출 타임아웃과 재시도 예산]]을 참고한다.
 
+### Go HTTP/1.1 연결의 반환과 재시도
+
+Go 1.27.4의 `net/http.Transport`는 `Response.Body.Close()`가 호출되면 재사용 가능한 HTTP/1 연결에서 작은 미수신 본문을 최대 256 KiB·50 ms 범위에서 비동기로 읽는다. 알려진 `Content-Length`가 그 바이트 한도를 넘으면 남은 본문이 작아도 자동 읽기를 시도하지 않는다. Go 1.26.11에서는 같은 HTTP/1.1 응답을 끝까지 읽기 전에 닫았을 때 연결이 재사용되지 않았다. 연결 상태를 비교할 때는 반환 직후 본문 읽기 완료 여부와 실제 재사용(`httptrace.GotConnInfo.Reused`)을 함께 본다.
+
+재사용한 연결에서 요청을 보내고 응답을 받기 전에 끊긴 경우, Go 1.27.4는 GET이나 멱등성 키가 있고 본문을 다시 얻을 수 있는 POST를 다시 보낼 수 있다. 재전송하려면 본문이 없거나 `Request.GetBody`가 있어야 한다. 헤더 맵에 빈 슬라이스를 넣어 내부적으로만 멱등성을 표시할 수도 있다. 이 경우 키는 서버에 전송되지 않으므로 서버 쪽 [[멱등성 키 설계|중복 제거]]는 별도로 충족해야 한다.
+
 ### idle timeout과 연결 최대 수명의 차이
 
 유휴 시간 제한(idle timeout)은 데이터가 오가지 않은 시간을, 연결 최대 수명은 연결 생성 이후의 경과 시간을 제한한다. AWS ALB의 `idle_timeout.timeout_seconds`와 `client_keep_alive.seconds`도 서로 다르다. 후자는 클라이언트 연결에 적용되고 트래픽이 있어도 수명이 다시 시작되지 않으며, 만료 후 추가 요청 하나에 응답하면서 HTTP/1.x는 `Connection: close`, HTTP/2는 `GOAWAY`로 정상 종료를 알린다. 설정을 바꿔도 기존 연결에는 처음 부여한 값이 남는다.
@@ -112,11 +124,12 @@ A. FIFO(First In First Out)는 가장 오래 쉰 커넥션을 우선 재사용�
 
 ## 참고 자료
 
-- [RFC 9112: HTTP/1.1](https://www.rfc-editor.org/rfc/rfc9112.html) — §9.3 persistent connections·메시지 소비.
-- [Reactor Netty HTTP Client](https://projectreactor.io/docs/netty/release/reference/http-client.html) — release 문서 §7 shared pool 500/1000·custom provider·eviction.
+- [RFC 9112 §9.3–9.3.2](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.3) — 지속 연결의 메시지 경계·본문 전체 소비와 파이프라이닝 응답 순서.
+- [Go 1.27 Release Notes](https://go.dev/doc/go1.27#nethttp) — Go 1.27의 HTTP/1 응답 본문 닫기 후 자동 읽기.
+- [Go 1.27.4 `net/http.Transport`](https://pkg.go.dev/net/http@go1.27.4#Transport) — 재사용 연결의 자동 재시도와 `GetBody`, 멱등성 키 표시.
+- [Go 1.27.4 HTTP 전송 소스](https://github.com/golang/go/blob/go1.27.4/src/net/http/transport.go) — 응답 본문 자동 읽기의 시간·크기와 `Content-Length` 조건.
+- [Reactor Netty 1.3.8 HTTP Client](https://projectreactor.io/docs/netty/1.3.8/reference/http-client.html) — shared pool 500/1000·custom provider·eviction 및 응답·풀·연결·TLS 타임아웃.
 - [RFC 9000: QUIC](https://www.rfc-editor.org/rfc/rfc9000.html) — 스트림별 순서 전달.
 - [Tomcat 11.0.26 HTTP Connector](https://tomcat.apache.org/tomcat-11.0-doc/config/http.html) — Tomcat 11.0.26 NIO/NIO2의 다음 요청 대기·maxConnections/maxThreads 구분.
 - [AWS ALB attributes](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/edit-load-balancer-attributes.html) — idle timeout/client keepalive duration·기존 연결 값 유지·HTTP/2 PING·정상 종료.
-- [RFC 9112 §9.3.2](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.3.2) — HTTP/1.1 pipelining 허용과 응답 순서 제약.
-- [Reactor Netty 1.3.8 HTTP Client reference §17](https://projectreactor.io/docs/netty/release/reference/http-client.html#timeout-configuration) — Reactor Netty 1.3.8의 responseTimeout·pool/connection/TLS timeout 구분.
 - [v1.3.8 HttpClient 고정 소스](https://raw.githubusercontent.com/reactor/reactor-netty/v1.3.8/reactor-netty-http/src/main/java/reactor/netty/http/client/HttpClient.java) — v1.3.8의 responseTimeout 읽기 간격·설치/제거 시점.

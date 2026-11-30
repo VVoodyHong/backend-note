@@ -1,7 +1,7 @@
 ---
 category: "인프라와 운영/CI-CD"
 tags: ["operations", "ci-cd", "devops", "자동화", "파이프라인"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # CI-CD 파이프라인 구성
@@ -41,7 +41,7 @@ flowchart LR
 | 아티팩트 저장 | Docker Registry(ECR, Harbor), Nexus | 태깅 규칙(semver, git sha) 준수 |
 | 배포 | Argo CD, Spinnaker, kubectl, Helm | 실패 감지 후 설정한 중단/롤백 정책 수행 |
 
-GitHub Actions 흐름 예시(레지스트리 로그인·kubectl 설치·클러스터 인증은 환경별 단계로 추가해야 함):
+GitHub Actions 예시는 러너의 Docker Buildx·`jq`를 사용한다. 이미지 저장소 주소를 바꾸고 레지스트리 로그인, `kubectl` 설치와 클러스터 인증을 환경에 맞게 추가한다.
 
 ```yaml
 name: ci-cd
@@ -52,6 +52,9 @@ on:
 
 permissions:
   contents: read
+
+env:
+  IMAGE_REPOSITORY: registry.example.com/team/app
 
 jobs:
   build-test:
@@ -71,22 +74,37 @@ jobs:
     needs: build-test
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.publish.outputs.digest }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: docker build -t registry/app:${{ github.sha }} .
-      - run: docker push registry/app:${{ github.sha }}
+      - id: publish
+        shell: bash
+        run: |
+          metadata="$RUNNER_TEMP/image-metadata.json"
+          docker buildx build --push \
+            --tag "${IMAGE_REPOSITORY}:${GITHUB_SHA}" \
+            --metadata-file "$metadata" .
+          digest="$(jq -er '."containerimage.digest"' "$metadata")"
+          if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            printf '%s\n' 'Invalid image digest' >&2
+            exit 1
+          fi
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
 
   deploy:
     needs: build-image
     runs-on: ubuntu-latest
     steps:
-      - run: kubectl set image deployment/app app=registry/app:${{ github.sha }}
+      - env:
+          IMAGE_DIGEST: ${{ needs.build-image.outputs.digest }}
+        run: kubectl set image deployment/app "app=${IMAGE_REPOSITORY}@${IMAGE_DIGEST:?missing digest}"
       - run: kubectl rollout status deployment/app --timeout=5m
 ```
 
-파이프라인은 GitOps 방식(Argo CD, Flux)으로 구성하면 "배포 = 매니페스트 저장소의 상태 변경"이 되어, 배포 이력이 Git 커밋 로그로 남고 롤백도 `git revert` 수준으로 단순해진다.
+GitOps 방식(Argo CD, Flux)에서는 배포할 구성을 Git에 선언한다. 되돌릴 때는 Git의 선언을 이전 구성으로 복구한 뒤 동기화 결과를 확인한다. Argo CD 3.6.3에서는 자동 동기화(automated sync)가 켜진 Application에서 Argo CD의 이력 롤백을 수행할 수 없으므로, 이미지·설정 버전을 되돌리는 Git 변경과 그 반영 여부를 확인하는 절차를 둔다.
 
 예제의 Java 21은 프로젝트가 선택한 기준 버전이며 최신 버전을 뜻하지 않는다. GitHub Actions major tag도 이동할 수 있으므로 운영에서는 검증한 full commit SHA로 고정하고 업데이트를 관리한다. 각 job은 별도 러너이므로 인증·도구 설정이 공유되지 않는다. PR의 비신뢰 코드를 운영 자격증명으로 실행하지 않고, 배포 job은 보호된 환경·동시성 정책과 실제 롤아웃 결과 확인을 구성한다. Git revert는 원하는 코드 상태를 되돌릴 뿐 이미 실행한 데이터 변경을 취소하지 않는다.
 
@@ -97,7 +115,7 @@ jobs:
 - 트레이드오프: 파이프라인 단계를 늘릴수록 안전성은 올라가지만 리드타임(커밋~배포)이 늘어난다. 단위 테스트는 매 커밋마다, 느린 통합/E2E 테스트는 병렬화하거나 머지 후 별도 파이프라인으로 분리하는 것이 일반적이다.
 - 흔한 실수: 테스트 환경과 운영 환경의 설정(프로파일, 시크릿)을 코드에 하드코딩해 파이프라인에서만 통과하고 운영에서 장애가 나는 패턴. 반드시 Spring profile, Vault/Secrets Manager 등으로 분리해야 한다.
 - 흔한 장애 패턴: 캐시된 의존성이나 Docker 레이어 캐시가 오염되어 "로컬은 되는데 파이프라인은 실패"하는 경우. 캐시 키에 lock 파일 해시를 포함시켜 무효화 조건을 명확히 해야 한다.
-- 아티팩트는 git SHA/빌드 번호 태그와 레지스트리의 tag immutability 정책 또는 digest로 관리하고, `latest` 태그로 배포하지 않는다. 그래야 어떤 커밋이 운영에 떠 있는지 추적 가능하다.
+- 배포 입력은 빌드에서 얻은 이미지 다이제스트로 고정한다. Git SHA 태그는 커밋을 찾기 쉽게 하고, 레지스트리의 태그 불변성 정책(tag immutability)은 태그 재지정을 줄인다. 예제는 Buildx가 보고한 `containerimage.digest`를 배포 job으로 전달하므로, 검증과 배포 사이에 태그가 바뀌어도 같은 다이제스트를 참조한다.
 - 튜닝 포인트: 테스트 병렬 실행(Gradle의 `--parallel`, JUnit5 parallel execution), 빌드 캐시(Gradle build cache, Docker BuildKit cache mount), 파이프라인 단계별 타임아웃 설정.
 - 시크릿 관리: 파이프라인 로그에 시크릿이 노출되지 않도록 마스킹 설정을 확인하고, 장기 저장 크리덴셜보다 OIDC 기반 단기 토큰(예: GitHub Actions OIDC → AWS IAM Role)을 우선 고려한다.
 
@@ -114,6 +132,12 @@ PR 제목·브랜치명 등 외부 입력을 `${{ ... }}`로 `run` 스크립트 
 GitHub Actions의 같은 concurrency group은 실행 중인 작업 수를 제한하지만 모든 커밋을 순서대로 배포하는 큐를 자동으로 뜻하지 않는다. 기본 `queue: single`에서는 새 작업이 기존 pending 작업을 대체한다. 여러 대기를 보존하려면 `queue: max`의 정책을 확인하고, 이 설정은 `cancel-in-progress: true`와 함께 사용할 수 없다. 처리 순서도 커밋 시각이 아니라 그룹에서 대기를 시작한 시각에 영향을 받으므로 배포 직전 대상 커밋·이미지·환경의 적합성을 다시 확인한다.
 
 워크플로 취소는 러너의 작업 프로세스를 중단하는 절차이지, 이미 Kubernetes나 클라우드에 제출한 변경을 취소·롤백하는 트랜잭션이 아니다. 취소 뒤에는 외부 배포 상태를 대조하고 다음 실행이 이어받을지 복구할지 정한다. 서로 다른 브랜치가 같은 운영 환경을 변경한다면 브랜치별 그룹만으로 배포 충돌을 막을 수 없으므로 보호할 배포 대상 기준으로 그룹을 설계한다.
+
+### GitOps 동기화와 Kubernetes 필드 소유권
+
+Kubernetes 1.37.2의 서버 측 적용(Server-Side Apply, SSA)은 `managedFields`로 필드별 관리자를 추적한다. 두 관리자가 같은 값을 적용하면 소유권을 공유할 수 있고, 다른 관리자가 소유한 값을 변경하려 하면 기본 요청은 `409 Conflict`가 된다. `--force-conflicts`를 사용하면 값을 바꾸면서 해당 필드 소유권도 가져온다. 다른 관리자가 없는 필드를 기존 관리자가 적용에서 빼면 값이 삭제되거나 기본값으로 돌아갈 수 있다.
+
+Argo CD 3.6.3의 `ServerSideApply=true`는 `--force-conflicts`를 사용한다. HPA가 관리할 `spec.replicas`처럼 다른 컨트롤러가 맡을 필드는 필드 이관과 Git 설정을 함께 조정한다. Argo CD의 `ignoreDifferences`만 지정하면 비교에서 제외돼도 동기화 시 적용될 수 있다. `RespectIgnoreDifferences=true`도 쿠버네티스에 대상이 이미 있을 때 적용되므로 최초 생성 시에는 Git의 명세를 확인한다.
 
 ## 심화 Q&A
 
@@ -142,11 +166,14 @@ A. 빠르고 결정적인 검증(컴파일, 단위 테스트, 린트, 정적 분
 
 ## 참고 자료
 
-- [GitHub Actions Secure Use](https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions) — 권한·불변 action SHA·OIDC.
 - [actions/checkout](https://github.com/actions/checkout) — v6 README.
 - [actions/setup-java](https://github.com/actions/setup-java) — v5 README.
-- [Argo CD auto sync](https://argo-cd.readthedocs.io/en/stable/user-guide/auto_sync/) — selfHeal/prune 명시 설정.
-- [GitHub Actions Secure Use](https://docs.github.com/en/actions/reference/security/secure-use) — 특권 트리거·비신뢰 checkout/아티팩트/캐시·스크립트 주입 방어.
+- [Docker Buildx build](https://docs.docker.com/reference/cli/docker/buildx/build/) — `--push`, `--metadata-file`과 `containerimage.digest` 출력.
+- [GitHub Actions job outputs](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/pass-job-outputs) — `outputs` 및 `needs`를 통한 job 간 다이제스트 전달.
+- [Argo CD 3.6.3 Auto Sync](https://github.com/argoproj/argo-cd/blob/v3.6.3/docs/user-guide/auto_sync.md) — 자동 동기화의 `selfHeal`·`prune`과 이력 롤백 제약.
+- [Argo CD 3.6.3 Sync Options](https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.3/docs/user-guide/sync-options.md) — SSA 강제 충돌 처리와 `RespectIgnoreDifferences`의 기존 리소스 조건.
+- [Kubernetes Server-Side Apply](https://kubernetes.io/docs/reference/using-api/server-side-apply/) — 1.37의 필드 소유권, 충돌, 값 생략과 이관.
+- [GitHub Actions Secure Use](https://docs.github.com/en/actions/reference/security/secure-use) — 최소 권한·액션 커밋 SHA 고정·OIDC, 특권 트리거와 비신뢰 입력 처리.
 - [GitHub Actions concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency) — GitHub.com의 single/max 대기·cancel-in-progress 제약·대기 시작 시각; GHES 지원과 구분.
 - [Workflow cancellation](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-cancellation) — 러너 프로세스 종료 절차와 외부 배포 복구 경계.
 - [actions/checkout v6 README](https://github.com/actions/checkout/blob/v6/README.md) — checkout v6 major ref의 persist-credentials·RUNNER_TEMP 저장·후속 Git 인증·post-job 정리.

@@ -1,7 +1,7 @@
 ---
 category: "Spring/Spring Security"
 tags: ["spring", "oauth2", "oidc", "social-login", "spring-security"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # OAuth2와 소셜 로그인
@@ -80,7 +80,7 @@ public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
 
 ## 실무 관점
 - **제공자 설정**: 카카오는 OIDC를 지원하며 앱 설정과 요청 scope에 따라 활성화한다. 위 카카오 YAML은 OAuth2 사용자 정보 API 방식의 예시다. OIDC 모드를 사용하려면 제공자의 discovery·openid scope·콘솔 설정을 맞춘다. 사용자 정의 userService와 OIDC용 oidcUserService는 별도 확장 지점이다.
-- **회원 연동**: OIDC는 iss+sub 조합, 순수 OAuth 사용자 정보는 제공자와 안정적인 사용자 ID를 외부 계정 키로 사용한다. 이메일은 변경·재사용될 수 있으므로 기본 식별자로 쓰거나 일치만으로 기존 계정에 연결하지 않는다.
+- **회원 연동** — OIDC 계정 키는 `iss`와 `sub`의 조합으로 관리한다. UserInfo를 별도로 가져오는 경우에는 응답의 `sub`가 검증한 ID Token의 `sub`와 일치해야 한다. Spring Security 7.2.0의 `OidcUserService`는 UserInfo의 `sub`가 없거나 일치하지 않으면 인증을 실패시킨다. 사용자 정보 로딩을 직접 구현할 때도 이 조건을 유지한다. 순수 OAuth 사용자 정보는 제공자와 안정적인 사용자 ID를 외부 계정 키로 사용한다. 이메일 일치만으로 기존 계정을 자동 연결하지 않는다.
 - **토큰 저장**: 기본 InMemoryOAuth2AuthorizedClientService는 재시작·다중 인스턴스 공유에 한계가 있다. 외부 API 지속 호출과 갱신이 필요하면 JdbcOAuth2AuthorizedClientService 또는 적절한 공유 저장 구현을 고려한다. 토큰 저장과 로그인 HttpSession 공유는 별개의 문제다.
 - **로그인 후 자체 인증 수단 발급**: 소셜 로그인 성공 후 그 자체로 API 인증에 쓰기보다, 자체 JWT 또는 세션을 발급해 이후 요청은 자체 토큰으로 처리하는 구조가 일반적이다. 소셜 제공자의 Access Token을 그대로 자사 API 인증에 재사용하면 제공자 쪽 토큰 정책 변경에 서비스 전체가 종속된다.
 - **state와 PKCE**: state는 인증 요청과 콜백을 브라우저 세션에 결합해 로그인 CSRF를 방어한다. PKCE는 코드와 원래 요청의 verifier를 결합해 코드 탈취·주입을 완화한다. 각각의 검증을 생략하지 말고 제공자와 클라이언트 타입에 맞춰 적용한다.
@@ -116,16 +116,16 @@ A. RFC 9700은 브라우저에 Access Token을 직접 발급하는 implicit 방�
 
 ## 참고 자료
 
-적용 범위: Spring Security 7.1.1, OpenID Connect Core 1.0, RFC 9700 및 Boot 4.1.1 starter 구성.
+적용 범위: Spring Security 7.1.1의 PKCE와 7.2.0의 OIDC UserInfo 검증, OpenID Connect Core 1.0, RFC 9700 및 Boot 4.1.1 starter 구성.
 
 - [OAuth2 Login Core](https://docs.spring.io/spring-security/reference/servlet/oauth2/login/core.html) — 로그인·클라이언트 설정.
 - [OAuth2 Client Core](https://docs.spring.io/spring-security/reference/servlet/oauth2/client/core.html) — Service/Repository 역할과 JDBC 저장.
-- [OIDC Core](https://openid.net/specs/openid-connect-core-1_0.html) — ID Token 검증과 iss/sub 식별자.
+- [OIDC Core](https://openid.net/specs/openid-connect-core-1_0.html#UserInfoResponse) — ID Token 검증, `iss`·`sub` 식별자 및 §5.3.2의 UserInfo `sub` 일치 요구.
 - [OAuth 보안 권고](https://www.rfc-editor.org/rfc/rfc9700.html) — PKCE·CSRF·password grant 금지.
 - [카카오 로그인](https://developers.kakao.com/docs/ko/kakaologin/common) — OIDC 지원과 제공자 엔드포인트.
 - [Boot 4.1.1 OAuth2 starter](https://raw.githubusercontent.com/spring-projects/spring-boot/v4.1.1/starter/spring-boot-starter-security-oauth2-client/build.gradle) — OAuth2 정식 스타터 이름.
 - [Boot 4.1.1 compatibility starter](https://raw.githubusercontent.com/spring-projects/spring-boot/v4.1.1/starter/spring-boot-starter-oauth2-client/build.gradle) — 호환 스타터 deprecation.
-- [OidcUserService 7.1.1](https://raw.githubusercontent.com/spring-projects/spring-security/7.1.1/oauth2/oauth2-client/src/main/java/org/springframework/security/oauth2/client/oidc/userinfo/OidcUserService.java) — 조건부 UserInfo 조회.
+- [OidcUserService 7.2.0](https://raw.githubusercontent.com/spring-projects/spring-security/7.2.0/oauth2/oauth2-client/src/main/java/org/springframework/security/oauth2/client/oidc/userinfo/OidcUserService.java) — 조건부 UserInfo 조회와 `sub` 누락·불일치 처리.
 - [OAuth2 Authorization Grants](https://docs.spring.io/spring-security/reference/servlet/oauth2/client/authorization-grants.html) — PKCE와 인증 요청 저장소.
 - [ClientRegistration 7.1.1](https://raw.githubusercontent.com/spring-projects/spring-security/7.1.1/oauth2/oauth2-client/src/main/java/org/springframework/security/oauth2/client/registration/ClientRegistration.java) — ClientSettings.Builder의 requireProofKey 기본값.
 - [DefaultOAuth2AuthorizationRequestResolver 7.1.1](https://raw.githubusercontent.com/spring-projects/spring-security/7.1.1/oauth2/oauth2-client/src/main/java/org/springframework/security/oauth2/client/web/DefaultOAuth2AuthorizationRequestResolver.java) — 공개 클라이언트 또는 proof key 설정에 따른 PKCE 적용 조건.

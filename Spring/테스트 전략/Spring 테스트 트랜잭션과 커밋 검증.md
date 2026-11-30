@@ -2,7 +2,7 @@
 category: Spring/테스트 전략
 tags: [spring, testing, transaction]
 aliases: [TestTransaction, 테스트 관리 트랜잭션]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # Spring 테스트 트랜잭션과 커밋 검증
@@ -63,7 +63,7 @@ void committedOrderCanBeRead() {
 
 ## 실무 관점
 
-- `@SpringBootTest(webEnvironment = RANDOM_PORT)`로 HTTP 요청을 보내면 서버 처리 스레드는 테스트 스레드와 다르다. 테스트의 롤백으로 서버가 커밋한 데이터를 지울 수 없으므로 고유 fixture와 명시적인 정리가 필요하다.
+- `@SpringBootTest(webEnvironment = RANDOM_PORT)`의 HTTP 요청은 서버 스레드에서 처리된다. 테스트 트랜잭션에서 준비한 미커밋 데이터는 서버 트랜잭션에서 보이지 않을 수 있고, 테스트 롤백으로 서버가 커밋한 변경을 정리할 수도 없다. 예를 들어 Spring Framework 7.1.0의 `@SqlConfig(transactionMode = ISOLATED)`는 SQL 준비 스크립트를 별도 트랜잭션에서 커밋한다. 일반 `@Sql`은 구성과 기존 트랜잭션 유무에 따라 기존 테스트 트랜잭션에 참여할 수 있다. 커밋된 테스트 데이터에는 고유 키와 명시적 정리 경로를 둔다.
 - 선점형 타임아웃(Preemptive Timeout)은 테스트 본문을 다른 스레드에서 실행할 수 있다. `assertTimeoutPreemptively` 안의 DB 작업이 테스트 트랜잭션 밖에서 커밋되는지 확인한다.
 - 롤백만 하는 테스트에서는 해당 트랜잭션의 `AFTER_COMMIT` 이벤트와 커밋된 아웃박스 데이터의 후속 처리를 확인할 수 없다. `REQUIRES_NEW`의 독립 커밋은 남을 수 있으므로 별도 조회·정리로 검증한다. 커밋 이후 작업에는 결과와 실패 복구를 확인하는 테스트를 둔다.
 - 정리도 실패할 수 있다. 커밋 테스트에는 전용 DB·스키마나 고유 키, 실패해도 동작하는 정리를 둔다. `@DirtiesContext`는 DB 레코드 삭제 수단이 아니다.
@@ -94,9 +94,11 @@ A. 콜백 실행 사실과 외부 브로커의 저장은 별개다. 커밋 후 �
 
 ## 참고 자료
 
-적용 범위: Spring Framework 7.0.9·Boot 4.1.1 테스트 트랜잭션과 Jakarta Persistence 3.2.
+적용 범위: Spring Framework 7.0.9·Boot 4.1.1의 테스트 트랜잭션, Framework 7.1.0의 `@Sql` 트랜잭션 모드 및 Jakarta Persistence 3.2.
 
 - [TestContext transaction management](https://docs.spring.io/spring-framework/reference/testing/testcontext-framework/tx.html) — 기본 롤백·생명주기·flush·별도 스레드와 공식 속성 지원표.
+- [Executing SQL Scripts](https://docs.spring.io/spring-framework/reference/testing/testcontext-framework/executing-sql.html) — Framework 7.1의 `@Sql` 준비·정리 스크립트와 별도 커밋.
+- [SqlConfig.TransactionMode API](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/test/context/jdbc/SqlConfig.TransactionMode.html) — Framework 7.1.0의 `INFERRED` 트랜잭션 선택과 `ISOLATED` 커밋.
 - [TestTransaction 7.0.9 API](https://docs.spring.io/spring-framework/docs/7.0.9/javadoc-api/org/springframework/test/context/transaction/TestTransaction.html) — 명시적 종료·재시작 API.
 - [TransactionalTestExecutionListener 7.0.9 소스](https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-test/src/main/java/org/springframework/test/context/transaction/TransactionalTestExecutionListener.java) — 서비스 AOP와 다른 테스트 경계 관리.
 - [TransactionContext 7.0.9 소스](https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-test/src/main/java/org/springframework/test/context/transaction/TransactionContext.java) — 속성 전달과 rollback flag에 따른 종료.

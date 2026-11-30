@@ -1,7 +1,7 @@
 ---
 category: "Java/언어 핵심"
 tags: ["java", "optional", "nullpointerexception", "함수형스타일"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Optional
@@ -58,7 +58,7 @@ map의 함수가 null을 반환하면 빈 Optional이 되지만 flatMap의 함�
 `orElse(T value)`는 `Optional`에 값이 있든 없든 인자로 넘긴 표현식을 항상 즉시 평가한다. `orElseGet(Supplier<T>)`는 `Optional`이 비어 있을 때만 `Supplier`를 실행한다. 따라서 기본값 생성 비용이 크거나(DB 조회, 새 객체 생성 등) 부수 효과가 있는 경우 `orElseGet`을 써야 불필요한 연산을 피할 수 있다.
 
 ### Q. `map()`과 `flatMap()`을 언제 구분해서 써야 하는가?
-변환 함수의 반환 타입이 일반 값(`T`)이면 `map()`을, 변환 함수가 이미 `Optional<T>`를 반환하면 `flatMap()`을 쓴다. `map()`에 `Optional`을 반환하는 함수를 쓰면 `Optional<Optional<T>>`처럼 중첩되어 버리므로, 중첩을 평탄화(flatten)하려면 `flatMap()`이 필요하다. `Stream`의 `map`/`flatMap` 관계와 동일한 패턴이다.
+변환 함수의 반환 타입이 일반 값(`T`)이면 `map()`을, 변환 함수가 이미 `Optional<T>`를 반환하면 `flatMap()`을 쓴다. `map()`에 `Optional`을 반환하는 함수를 쓰면 `Optional<Optional<T>>`처럼 중첩되어 버리므로, 중첩을 평탄화(flatten)하려면 `flatMap()`이 필요하다. 값을 펼치는 패턴은 [[Stream API]]의 `flatMap()`과 같다. 다만 변환 함수가 `null`을 반환하면 `Optional.flatMap()`은 `NullPointerException`을 던지고 `Stream.flatMap()`은 빈 내부 스트림으로 처리한다.
 
 ### Q. `Optional.of(null)`을 호출하면 어떻게 되며, `ofNullable()`과 어떻게 다른가?
 `Optional.of(null)`은 즉시 `NullPointerException`을 던진다. 값이 절대 `null`이 아님을 호출부가 확신할 때만 `of()`를 쓰라는 의도적 설계다. 값이 `null`일 수도 있는 경우에는 `ofNullable()`을 써서, `null`이면 `Optional.empty()`를, 아니면 값을 감싼 `Optional`을 반환받는다.

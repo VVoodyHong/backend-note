@@ -2,7 +2,7 @@
 category: "Java/JVM과 메모리 관리"
 tags: ["java", "jvm", "classloader", "바이트코드"]
 aliases: ["JVM 아키텍처", "클래스 로딩"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # JVM 구조와 클래스 로더
@@ -43,7 +43,7 @@ graph TD
 ## 실무 관점
 - **같은 클래스, 다른 로더 = 다른 타입**: 클래스를 실제 정의한 로더(defining loader)와 바이너리 이름이 함께 클래스의 유일성(identity)을 결정한다. WAS에서 여러 애플리케이션이 각자의 클래스 로더를 갖는 이유이자, `ClassCastException`이 발생하는 대표 원인이다.
 - **Fat JAR 실행 방식**: Spring Boot의 실행 가능한 JAR(executable jar)는 표준 클래스패스 방식이 아니라 자체 `LaunchedClassLoader`(Spring Boot 3.2+; 구 버전은 `LaunchedURLClassLoader`)를 사용해 내부 `BOOT-INF/lib`의 라이브러리를 로드한다. 일반 IDE 실행과 `java -jar` 실행 시 클래스 로딩 방식 차이로 인한 이슈가 종종 발생한다.
-- **ClassNotFoundException vs NoClassDefFoundError**: 전자는 명시적으로 `Class.forName()` 등으로 로드를 시도했으나 클래스패스에 없는 경우, 후자는 JVM이 클래스 정의를 필요로 할 때 찾지 못하거나, 이전 초기화 실패로 erroneous 상태가 된 클래스를 다시 사용할 때도 발생한다. 초기 초기화 실패의 cause를 먼저 찾아야 한다.
+- **클래스 탐색과 초기화**: Java SE 25의 `Class.forName(name)`은 호출 클래스의 정의 로더로 클래스를 찾고 초기화한다. `Class.forName(name, false, loader)`는 지정한 로더로 초기화 없이 클래스를 찾는다. 앞서 초기화에 실패한 클래스도 이 조회에서는 `Class` 객체를 반환할 수 있다. 따라서 클래스 조회 성공과 초기화 성공을 별도로 확인한다. `ClassNotFoundException`은 명시적으로 요청한 클래스를 찾지 못했을 때, `NoClassDefFoundError`는 JVM이 필요한 클래스 정의를 찾지 못했거나 이전 초기화 실패로 오류 상태가 된 정의를 사용할 때 발생할 수 있다. 후속 `NoClassDefFoundError`가 보이면 최초 실패 로그도 확인한다.
 - **부모 위임을 깨는 경우**: JDBC 드라이버 로딩, SPI(`ServiceLoader`) 등은 Application ClassLoader가 로드한 하위 로더에만 보이는 서비스 구현을 상위 로더의 API 코드가 발견해야 하는 역전 상황이 생긴다. 이때 `Thread.currentThread().getContextClassLoader()`(Thread Context ClassLoader)를 활용해 위임 모델의 한계를 우회한다.
 - **핫 리로드/데브툴즈**: `spring-boot-devtools`는 애플리케이션 클래스만 별도 클래스 로더로 다시 로드해 재시작 속도를 높인다.
 
@@ -59,7 +59,7 @@ graph TD
 JVM은 (defining loader, 바이너리 이름) 조합을 타입의 유일한 식별자로 취급한다. 따라서 같은 바이트코드라도 다른 로더가 로드하면 서로 다른 타입으로 취급되어, 한쪽 로더가 만든 인스턴스를 다른 쪽 타입으로 캐스팅하면 `ClassCastException`이 발생한다. WAS의 애플리케이션 간 격리, OSGi 번들 격리가 이 특성을 이용한다.
 
 ### Q. 부모 위임 모델(Parent Delegation Model)을 우회해야 하는 대표적인 경우와 해결 방법은?
-JDBC `DriverManager`, JNDI, JAXP처럼 핵심 API는 상위 로더가 로드하지만 실제 구현체는 Application ClassLoader가 로드하는 서드파티 라이브러리인 경우가 대표적이다. Bootstrap 클래스 로더는 자식 로더가 로드한 클래스를 볼 수 없으므로, `Thread Context ClassLoader`를 명시적으로 설정해 필요한 시점에 알맞은 로더를 참조하도록 우회한다. `ServiceLoader` 기반 SPI 메커니즘이 이 패턴을 표준화한 것이다.
+JDBC `DriverManager`, JNDI, JAXP처럼 핵심 API는 상위 로더가 로드하지만 실제 구현체는 Application ClassLoader가 로드하는 서드파티 라이브러리인 경우가 대표적이다. Bootstrap 클래스 로더는 자식 로더가 로드한 클래스를 볼 수 없으므로, `Thread Context ClassLoader`를 명시적으로 설정해 필요한 시점에 알맞은 로더를 참조하도록 우회한다. `ServiceLoader.load(Service.class)`는 호출 시점의 컨텍스트 로더로 구현체를 찾는다. 플러그인 로더가 이미 있다면 `ServiceLoader.load(Service.class, pluginLoader)`로 탐색 범위를 지정할 수 있다. 기존 `ServiceLoader`의 `reload()`는 제공자 캐시를 지우지만 탐색 로더는 그대로 사용한다. 서로 다른 플러그인의 로더나 제공자를 JVM 전역 캐시에 보관하면 재배포 시 이전 로더의 수명이 길어질 수 있다.
 
 ### Q. Metaspace에서 OutOfMemoryError가 발생하는 근본 원인은 무엇이며, 클래스 언로딩은 어떤 조건에서 일어나는가?
 Metaspace는 클래스 메타데이터를 저장하는 네이티브 메모리 영역으로, 기본적으로 힙 크기와 무관하게 시스템 메모리 한도까지 커질 수 있다(단, `-XX:MaxMetaspaceSize`로 제한 가능). 일반 클래스의 언로딩은 defining loader가 회수 가능해야 한다. 약하게 연결된 hidden class는 로더보다 먼저 언로드될 수 있는 예외다. 즉 클래스 로더를 참조하는 것이 하나도 남지 않아야 하는데, 동적 프록시나 리플렉션 캐시, 리소스 재배포(hot deploy)를 반복하는 환경에서 이전 클래스 로더가 해제되지 않고 누적되면 Metaspace OOM으로 이어진다.
@@ -74,7 +74,7 @@ static 초기화(Initialization 단계, `<clinit>` 실행)는 해당 클래스�
 A. 같은 클래스 정의에서는 재시도되지 않는다. JLS 25 §12.4.2에 따라 첫 초기화 실패가 Error가 아니면 보통 `ExceptionInInitializerError`로 감싸지고, 해당 클래스는 erroneous 상태가 되어 후속 능동 사용에서 `NoClassDefFoundError`가 발생한다. 네트워크 재시도 가능한 초기화를 정적 블록에 숨기면 일시 장애가 클래스 전체의 지속 실패로 바뀔 수 있다.
 
 ### Q. static final이면 모두 초기화 없이 사용할 수 있는 상수인가?
-A. 아니다. 컴파일 타임 상수 식으로 초기화한 기본 타입·String의 상수 변수와 `static final Integer` 또는 메서드 호출로 얻은 값을 구분한다. `static final int N = 3`의 읽기는 선언 클래스 초기화를 유발하지 않지만, `static final int N = load()`는 그렇지 않다. 초기화가 재귀적으로 현재 스레드에 다시 요청되면 초기화 전 기본값을 관찰할 수 있으므로 순환 static 의존성도 피한다.
+A. 아니다. 컴파일 타임 상수 식으로 초기화한 기본 타입·String의 상수 변수와 `static final Integer` 또는 메서드 호출로 얻은 값을 구분한다. `static final int N = 3`의 읽기는 선언 클래스 초기화를 유발하지 않지만, `static final int N = load()`는 그렇지 않다. 컴파일 타임 상수 값은 사용하는 쪽의 클래스 파일에 기록되므로 라이브러리의 상수 값만 바꾸고 사용 코드를 재컴파일하지 않으면 예전 값을 계속 읽을 수 있다. 초기화가 재귀적으로 현재 스레드에 다시 요청되면 초기화 전 기본값을 관찰할 수 있으므로 순환 static 의존성도 피한다.
 
 ## 관련 개념
 - [[런타임 데이터 영역]]
@@ -84,9 +84,11 @@ A. 아니다. 컴파일 타임 상수 식으로 초기화한 기본 타입·Stri
 ## 참고 자료
 
 - [JVMS 25 §5](https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-5.html) — 로딩·링크·타입 식별·초기화 실패.
-- [JLS 25 §12](https://docs.oracle.com/javase/specs/jls/se25/html/jls-12.html) — 초기화 트리거·상수 예외·재귀 초기화·언로딩.
+- [JLS 25 §12](https://docs.oracle.com/javase/specs/jls/se25/html/jls-12.html) — 초기화 트리거·상수 예외·재귀 초기화와 §12.7의 defining loader 회수 및 클래스 언로딩 조건.
+- [JLS 25 §13.4.9](https://docs.oracle.com/javase/specs/jls/se25/html/jls-13.html#jls-13.4.9) — 공개 상수 값을 바꿨을 때 기존 바이너리에 남는 값.
 - [Java SE 25 ClassLoader](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/ClassLoader.html) — 부모 위임·platform/system loader·모듈.
+- [Java SE 25 Class.forName](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Class.html#forName(java.lang.String,boolean,java.lang.ClassLoader)) — 탐색에 사용할 로더와 초기화 여부.
 - [Spring Boot LaunchedClassLoader](https://docs.spring.io/spring-boot/api/java/org/springframework/boot/loader/launch/LaunchedClassLoader.html) — Spring Boot 4.1.1 API의 실행 JAR 로더, Since 3.2.0.
+- [Java SE 25 ServiceLoader](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/ServiceLoader.html) — 명시적 로더, 컨텍스트 로더 선택과 `reload()`의 제공자 캐시 초기화.
 - [Java SE 25 URLClassLoader.close](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/net/URLClassLoader.html#close()) — 새 로딩 중단, 기존·부모 클래스 접근, 동시 로딩 중 close의 미정의 결과.
 - [Java SE 25 Thread.contextClassLoader](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Thread.html#setContextClassLoader(java.lang.ClassLoader)) — 현재 스레드의 컨텍스트 로더 설정.
-- [JLS 25 §12.7](https://docs.oracle.com/javase/specs/jls/se25/html/jls-12.html#jls-12.7) — 클래스 언로딩과 defining loader의 회수 가능성.

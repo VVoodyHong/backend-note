@@ -1,7 +1,7 @@
 ---
 category: "캐시/Redis"
 tags: ["cache", "redis", "자료구조", "캐시전략", "인메모리db"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # Redis 자료구조
@@ -65,6 +65,8 @@ cursor = 0
 
 위 인코딩 표는 8.4의 구현 범위다. Redis Open Source 8.10은 같은 스키마를 공유하는 Hash 키들의 필드명을 공통으로 저장하는 compact hash 인코딩과 대량 삽입용 `HIMPORT`를 추가했다. 따라서 업그레이드 후 Hash 메모리를 8.4의 listpack/hashtable 두 경우만으로 설명하면 빠지는 경로가 생긴다. 압축 효과는 필드명 공유와 데이터 형태에 따라 달라지므로 실제 키의 인코딩·메모리와 쓰기 비용을 측정하고, 새 명령의 서버·클라이언트 호환성을 확인한다.
 
+`HIMPORT PREPARE`가 정의한 필드 집합(fieldset)은 연결 단위로 유지된다. 같은 필드 집합을 사용하는 `HIMPORT SET`은 필드의 선언 순서대로 값을 넘기며, PREPARE를 실행한 연결에서 호출해야 한다. 연결 풀이나 클러스터 라우팅을 사용하면 대상 연결에 필드 집합을 준비했는지 확인하고, 재연결이나 `RESET` 뒤에는 다시 준비한다.
+
 ## 실무 관점
 
 - 단순 캐시라도 무조건 String을 쓰기보다, 객체의 일부 필드만 자주 갱신된다면 Hash로 모델링해 불필요한 직렬화/역직렬화 비용을 줄인다.
@@ -114,3 +116,4 @@ List는 양쪽 끝에서의 push/pop이 빈번하고 크기가 무한정 커질 
 - [Redis ZADD](https://redis.io/docs/latest/commands/zadd/) — 정수 점수 범위·바이트 사전순·기존 멤버 갱신.
 - [Redis 8.4 t_zset.c](https://raw.githubusercontent.com/redis/redis/8.4/src/t_zset.c) — double score와 동일 점수의 멤버 비교.
 - [Redis 8.10 What's New](https://redis.io/docs/latest/develop/whats-new/8-10/) — compact hash의 필드명 공유와 HIMPORT 추가.
+- [HIMPORT PREPARE](https://redis.io/docs/latest/commands/himport-prepare/) · [HIMPORT SET](https://redis.io/docs/latest/commands/himport-set/) — Redis 8.10+ 연결별 필드 집합의 수명과 순서에 맞춘 값 삽입.

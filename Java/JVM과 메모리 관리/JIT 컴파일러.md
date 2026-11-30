@@ -2,7 +2,7 @@
 category: "Java/JVM과 메모리 관리"
 tags: ["java", "jit", "hotspot", "성능최적화", "바이트코드"]
 aliases: ["Just-In-Time Compiler", "JIT 컴파일"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # JIT 컴파일러
@@ -41,10 +41,11 @@ graph LR
   - **점진적 트래픽 유입(warm-up ramp-up)**: 로드밸런서에서 신규 인스턴스에 트래픽을 서서히 늘려 붓기
   - **Project Leyden(AOT 캐시 등)**: Java 25의 JEP 514는 AOT 캐시 생성 명령을 단순화하고 JEP 515는 이전 훈련 실행의 메서드 프로파일을 재사용해 JIT이 일찍 최적화하도록 한다. 네이티브 코드 전체를 저장하는 AOT 컴파일과 구분한다
 - **디버깅/관측**: `-XX:+PrintCompilation`으로 어떤 메서드가 언제 어느 티어로 컴파일되는지 확인 가능하며, JIT 관련 이상(예상보다 느린 처리량)은 JFR(Java Flight Recorder)의 컴파일 이벤트로 분석한다.
+- **JDK 27의 JVMCI 제거**: HotSpot JDK 27은 실험적 컴파일러 인터페이스(JVMCI)와 관련 모듈·옵션을 제거했다. `-XX:+EnableJVMCI`, `-XX:+UseJVMCICompiler`, `-XX:+UseGraalJIT`가 실행 스크립트에 남아 있으면 OpenJDK 27.0.1.1에서 인식되지 않는 옵션으로 JVM 시작이 실패한다. 이 변경의 범위는 HotSpot의 JVMCI이며, [[Spring AOT와 네이티브 이미지]]의 이미지 생성은 GraalVM 배포판과 빌드 도구의 지원 범위를 별도로 확인한다.
 
 ### 컴파일 티어와 관측의 경계
 
-OpenJDK 25 HotSpot의 계층형 정책은 항상 인터프리터 → C1 → C2를 한 번씩 통과하는 직선 경로가 아니다. 레벨 0은 인터프리터, 1–3은 프로파일 수집 정도가 다른 C1, 4는 C2다. 호출·루프 횟수와 컴파일 대기열 부하 등에 따라 중간 티어를 건너뛰거나 다른 경로를 선택할 수 있다. 고정된 호출 횟수를 넘으면 반드시 C2로 바뀐다는 설명은 피한다.
+OpenJDK 25·27의 기본 64비트 HotSpot에서 레벨 0은 인터프리터, 1–3은 프로파일 수집 정도가 다른 C1, 4는 C2다. 호출·루프 횟수와 컴파일 대기열 부하 등에 따라 중간 티어를 건너뛸 수 있다. `-XX:TieredStopAtLevel=1`을 지정하면 C1 레벨 1까지만 사용한다. `-XX:-TieredCompilation`을 지정하면 계층형 정책이 꺼지고 C2 컴파일은 계속 가능하다.
 
 `PrintCompilation`에서 OSR 엔트리와 일반 메서드 엔트리를 구분한다. `made not entrant`는 기존 코드로 새로 진입하지 못하게 했다는 표시이며, 상위 티어로 교체될 때도 나와 이것만으로 최적화 가정이 깨진 장애라고 판단할 수 없다. 처리량 저하와 연관된 반복 역최적화인지 컴파일·실행 프로파일을 함께 본다.
 
@@ -52,7 +53,7 @@ OpenJDK 25 HotSpot의 계층형 정책은 항상 인터프리터 → C1 → C2�
 
 Java 25에서는 `java -XX:AOTCacheOutput=app.aot -cp app.jar App`으로 훈련 실행과 캐시 생성을 연결하고, 다음 실행은 `-XX:AOTCache=app.aot`를 지정한다. JEP 515의 저장된 프로파일은 운영 중 추가 프로파일링·재최적화를 막지 않는다. [[Spring AOT와 네이티브 이미지]]의 빈 초기화 코드 생성과는 별도 단계다.
 
-캐시는 애플리케이션·JDK·OS/CPU 조합에 맞춰 만든다. 비어 있지 않은 클래스 디렉터리를 classpath에 넣은 개발 실행을 그대로 캐시 생성 명령으로 옮기지 말고 JAR 등 지원되는 패키징을 사용한다. 기본 `AOTMode=auto`는 캐시를 못 읽으면 캐시 없이 계속 실행하므로 기동 성공만으로 적용 여부를 판단하지 않고 `-Xlog:aot`를 확인한다. `AOTMode=on`은 실패 시 종료하는 진단용 선택이다.
+캐시는 애플리케이션·JDK·OS/CPU 조합에 맞춰 만든다. 비어 있지 않은 클래스 디렉터리를 classpath에 넣은 개발 실행을 그대로 캐시 생성 명령으로 옮기지 말고 JAR 등 지원되는 패키징을 사용한다. 기본 `AOTMode=auto`는 캐시를 못 읽으면 캐시 없이 계속 실행하므로 기동 성공만으로 적용 여부를 판단하지 않고 `-Xlog:aot`를 확인한다. 지정한 캐시를 못 읽으면 기동을 실패시키려는 경우 JDK 25에서는 `-XX:AOTMode=on`을 쓴다. JDK 27에서는 같은 동작의 별칭 `-XX:AOTMode=required`를 권장한다.
 
 JEP 514의 한 단계 명령은 캐시를 조립하는 별도 JVM을 띄운다. 훈련 JVM과 같은 힙 크기가 전달되므로, 두 JVM의 힙과 비힙 메모리를 감당할 생성 환경이 필요하다. 예를 들어 두 JVM 모두 `-Xms4g -Xmx4g`면 힙만 합계 8GB가 필요할 수 있다. 메모리가 빠듯하면 훈련과 생성 단계를 분리하거나 생성 JVM의 `JDK_AOT_VM_OPTIONS`를 검토한다.
 
@@ -85,5 +86,7 @@ C2만 사용하면 컴파일 자체에 시간이 오래 걸려 애플리케이�
 - [JEP 514](https://openjdk.org/jeps/514) — Java 25 AOT 학습·캐시 생성 명령.
 - [JEP 515](https://openjdk.org/jeps/515) — Java 25 AOT 메서드 프로파일과 자식 JVM.
 - [JDK 25 java](https://docs.oracle.com/en/java/javase/25/docs/specs/man/java.html) — PrintCompilation·컴파일 옵션과 AOTMode·클래스 경로 제약.
+- [JDK 27 릴리스 노트](https://www.oracle.com/java/technologies/javase/27-relnote-issues.html) — 실험적 JVMCI 인터페이스·옵션 제거(JDK-8382582)와 `AOTMode=required` 별칭(JDK-8374348).
 - [OpenJDK jdk-25-ga compilationPolicy.cpp](https://raw.githubusercontent.com/openjdk/jdk/jdk-25-ga/src/hotspot/share/compiler/compilationPolicy.cpp) — 0–4 레벨 및 가능한 티어 전이.
+- [OpenJDK jdk-27-ga compilationPolicy.cpp](https://raw.githubusercontent.com/openjdk/jdk/jdk-27-ga/src/hotspot/share/compiler/compilationPolicy.cpp) — 계층형 정책과 레벨 4 컴파일 경로.
 - [OpenJDK jdk-25-ga compilationPolicy.hpp](https://raw.githubusercontent.com/openjdk/jdk/jdk-25-ga/src/hotspot/share/compiler/compilationPolicy.hpp) — 레벨별 프로파일링과 중간 티어를 건너뛰는 경로 설명.

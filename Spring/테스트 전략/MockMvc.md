@@ -1,7 +1,7 @@
 ---
 category: "Spring/테스트 전략"
 tags: ["spring", "mockmvc", "웹계층테스트", "spring-mvc", "슬라이스테스트"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # MockMvc
@@ -78,7 +78,8 @@ assertThat(mockMvcTester.get().uri("/api/users/1"))
 - `standaloneSetup`은 빠르지만 `@ControllerAdvice`, 커스텀 `HandlerMethodArgumentResolver`, 메시지 컨버터 설정이 자동으로 포함되지 않아, 실제 운영 환경과 다른 결과가 나올 수 있다. 전역 예외 처리나 공통 응답 포맷을 검증해야 한다면 `@WebMvcTest` 기반이 안전하다.
 - 흔한 실수: `jsonPath` 검증에서 필드 하나만 확인하고 전체 응답 스키마 변경(필드 추가/삭제)을 놓치는 경우. 계약이 중요한 API라면 스냅샷 테스트나 JSON 스키마 검증을 병행한다.
 - **보안 검증**: 미인증 요청은 설정에 따라 401·로그인 리다이렉트·403이 될 수 있다. `@WithMockUser`만으로 unsafe 메서드의 CSRF 검증이 해결되지는 않으므로 `csrf()`와 인증·권한 조건을 각각 테스트한다. 필터를 제거해 모든 요청을 통과시키면 운영 인가 동작을 검증할 수 없다.
-- MockMvc는 컨버터 직렬화를 실제 수행하지만 포트·TLS·서블릿 컨테이너의 multipart 처리·reverse proxy 경로는 완전히 검증하지 못한다. 필요한 경우 RANDOM_PORT 서버 테스트와 배포 환경 검증을 추가한다. RANDOM_PORT 자체가 운영 프록시를 띄워주는 것은 아니다.
+- **JWT 검증 경계** — Spring Security의 MockMvc `jwt()` 요청 후처리기는 테스트용 인증을 구성하므로 지정한 권한에 대한 인가 규칙을 검사할 수 있다. 실제 서명, 발급자, 수신 대상과 운영 권한 변환을 검증하려면 요청에 Bearer 헤더를 넣고 리소스 서버 필터와 실제 `JwtDecoder`를 사용한다. 디코더를 mock으로 대체하면 서명과 클레임 검증은 검사 범위에서 빠진다.
+- **멀티파트 파싱 경계** — MockMvc의 `multipart(...)`는 `MockMultipartHttpServletRequest`를 구성하므로 컨테이너가 실제 요청 바이트를 파싱하는 과정은 거치지 않는다. 컨트롤러의 파일 처리와 실제 multipart 크기 초과·입력 파싱은 서로 다른 검증 항목이다. 실제 소켓과 서버 설정이 관여하는 경우 `RANDOM_PORT`에서 HTTP 요청을 보내고, 프록시의 제한·경로 재작성은 배포 경로에서 따로 확인한다.
 - 요청·응답 출력에는 `alwaysDo(print())`나 로그 핸들러를 사용할 수 있지만 매 요청 출력인지 실패 시 출력인지 설정을 구분한다. 토큰·개인정보가 테스트 로그에 남지 않도록 출력 대상을 관리한다.
 
 ## 심화 Q&A
@@ -89,8 +90,8 @@ A. 확인하려는 위험에 따라 다르다. standaloneSetup은 명시적으�
 ### Q. MockMvc 테스트가 통과했는데 실제 배포 환경에서 404가 발생하는 경우는 왜 생기는가?
 A. 대표적으로 컨텍스트 경로(context-path)나 서블릿 매핑 설정 차이, 혹은 `standaloneSetup`으로 인해 실제 라우팅 설정(예: 전역 prefix, API 버저닝 인터셉터)이 테스트에 반영되지 않았을 가능성이 크다. 또한 리버스 프록시나 게이트웨이 레벨의 경로 재작성(rewrite)은 MockMvc 범위 밖이므로, 이런 부분은 E2E 테스트나 실제 배포 환경 점검으로 커버해야 한다.
 
-### Q. MockMvc와 `WebTestClient`, `TestRestTemplate`의 근본적인 차이는 무엇인가?
-A. MockMvc는 MVC를 모의 서블릿 객체 위에서 실행한다. TestRestTemplate은 실제 서버에 HTTP 요청을 보내는 클라이언트이고, WebTestClient는 실제 서버 또는 모의 서버 양쪽에 연결할 수 있다. MVC 모의 바인딩은 `MockMvcWebTestClient.bindToController(...)`/`bindToApplicationContext(...)`를 사용한다. `WebTestClient.bindToController(...)` 자체는 WebFlux 바인딩이므로 두 API를 혼동하지 않는다.
+### Q. RestTestClient나 WebTestClient를 쓰면 실제 네트워크까지 검증하는가?
+A. 연결 방식에 따라 달라진다. `RestTestClient.bindToApplicationContext(...)`는 MockMvc를 통해 모의 서블릿 객체로 요청을 처리하고 `bindToServer()`는 실행 중인 서버에 HTTP 요청을 보낸다. WebTestClient를 MVC에 모의 연결하려면 `MockMvcWebTestClient`를 사용한다. Boot 4.2는 `TestRestTemplate`을 deprecated 처리하고 `@AutoConfigureRestTestClient`를 전환 경로로 안내한다. 포트·실제 컨테이너 동작·서버 스레드의 트랜잭션을 검증하려면 `@SpringBootTest(webEnvironment = RANDOM_PORT)`처럼 서버를 실행하는 테스트 구성을 선택한다.
 
 ### Q. `MockMvcTester`(AssertJ 기반)가 기존 `perform().andExpect()` 방식보다 나은 이유는 구체적으로 무엇인가?
 A. 미해결 요청 처리 예외를 `MvcTestResult`에 담아 `.failure()`로 검증할 수 있고, AssertJ 기반 상태·헤더·JSON 검증을 일관되게 작성할 수 있다. assertion이 실패하면 여전히 AssertionError로 테스트가 실패한다. 기존 andExpect 테스트를 일괄 변경할 필요 없이 팀이 사용하는 assertion 방식에 맞춰 선택한다.
@@ -107,14 +108,18 @@ A. Boot 4.1.1에서는 테스트 의존성부터 확인한다. MVC 테스트 스
 
 ## 참고 자료
 
-적용 범위: Spring Framework 6.2–7.0, Boot 3.4–4.1. 보안 테스트 모듈 구성은 Boot 4.1.1·Security 7.1.1 기준.
+적용 범위: Spring Framework 6.2–7.1, Boot 3.4–4.2. 보안 테스트 모듈 구성은 Boot 4.1.1·Security 7.1.1 기준.
 
 - [MockMvc overview](https://docs.spring.io/spring-framework/reference/testing/mockmvc/overview.html) — 모의 서블릿 기반 MVC 검증.
 - [MockMvc setup](https://docs.spring.io/spring-framework/reference/testing/mockmvc/hamcrest/setup.html) — standalone과 WebApplicationContext 구성.
+- [MockMvc Performing Requests](https://docs.spring.io/spring-framework/reference/testing/mockmvc/hamcrest/requests.html) — Spring Framework 7.1의 `multipart()`와 모의 멀티파트 요청 구성.
+- [Spring Security MockMvc OAuth 2.0 Testing](https://docs.spring.io/spring-security/reference/servlet/test/mockmvc/oauth2.html) — `jwt()`가 만드는 테스트 인증과 `JwtDecoder`가 관여하는 요청을 구분.
 - [Async requests](https://docs.spring.io/spring-framework/reference/testing/mockmvc/hamcrest/async-requests.html) — 수동 asyncDispatch.
 - [MockMvcTester](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/test/web/servlet/assertj/MockMvcTester.html) — 미해결 요청 예외와 AssertJ 검증.
 - [Boot testing](https://docs.spring.io/spring-boot/reference/testing/spring-boot-applications.html) — WebMvcTest 범위와 실제 서버 테스트.
 - [Boot 4 migration](https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.0-Migration-Guide) — MockBean 제거와 테스트 모듈 변경.
 - [MockMvcWebTestClient](https://docs.spring.io/spring-framework/reference/testing/webtestclient.html) — MockMvc와 WebFlux 바인딩 구분.
+- [RestTestClient](https://docs.spring.io/spring-framework/reference/testing/resttestclient.html) — MockMvc 바인딩과 실제 HTTP 연결.
+- [Boot 4.2 릴리스 노트](https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.2-Release-Notes) — TestRestTemplate 사용 중단과 AutoConfigureRestTestClient.
 - [Boot 4.1.1 Security MockMvc imports](https://raw.githubusercontent.com/spring-projects/spring-boot/v4.1.1/module/spring-boot-security-test/src/main/resources/META-INF/spring/org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc.imports) — 보안 테스트 모듈의 자동 설정 등록.
 - [Boot 4.1.1 Security test starter](https://raw.githubusercontent.com/spring-projects/spring-boot/v4.1.1/starter/spring-boot-starter-security-test/build.gradle) — 보안 테스트 스타터의 모듈 의존성.

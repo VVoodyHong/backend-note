@@ -1,7 +1,7 @@
 ---
 category: "Spring/인프라 연동"
 tags: ["spring", "spring-cloud", "config-server", "서비스-디스커버리", "eureka", "kubernetes"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # Spring Cloud Config와 서비스 디스커버리
@@ -46,7 +46,7 @@ flowchart TB
 
 ## 실무 관점
 - Kubernetes에서는 ConfigMap/Secret을 배포 설정과 연결하고 변경 시 재배포하는 방식, Service/DNS를 통한 탐색을 사용할 수 있다. Reloader는 설정 변경으로 워크로드 재시작을 유도하는 별도 컨트롤러다. Git 기반 설정 이력만으로 Config Server가 필수인 것은 아니며, GitOps로도 관리할 수 있다. 실행 중 refresh나 여러 플랫폼을 함께 지원해야 하는 요구를 기준으로 선택한다.
-- 공식 호환 표에서 Spring Cloud 2025.1(Oakwood)은 Boot 4.0.x 및 Config 5.0.x, 2025.0(Northfields)은 Boot 3.5.x에 대응한다. 이 매핑을 모든 Boot 4.x/3.x에 일반화하지 말고 사용하는 release train의 호환 범위를 확인한다.
+- Spring Cloud 2026.0.0(Paddington)은 Boot 4.2.0 기반이며 Config 5.1.0을 포함한다. 2025.1(Oakwood)은 Config 5.0.x와 Boot 4.0.x 조합이고 2025.1.2부터 Boot 4.1.x도 지원한다. Boot 마이너 버전을 올릴 때 사용할 Cloud BOM과 하위 프로젝트의 변경을 함께 확인한다.
 - 실행 중인 클라이언트의 메모리 설정 유지와 새 프로세스의 설정 복구는 다르다. Config Client가 마지막 성공 설정을 디스크에 자동 저장해 다음 기동에 복구하는 기능은 없다. 서버 HA·재시도, 명시적인 로컬 대체 설정과 필수값 검증을 설계한다. `fail-fast=false`는 영속 캐시 기능이 아니다.
 - Eureka의 self-preservation mode(자기 보호 모드)는 네트워크 파티션으로 heartbeat 유실률이 임계치를 넘으면 인스턴스를 함부로 제거하지 않고 레지스트리를 보존하는 안전장치다. 개발 환경에서 이 때문에 죽은 인스턴스가 계속 목록에 남아있는 걸 보고 "장애"로 오인하는 경우가 흔하다.
 - Spring Cloud Bus로 전체 브로드캐스트할 때, 리스너가 많은 대규모 클러스터에서는 짧은 시간에 다수 인스턴스가 동시에 설정을 재조회하면서 Config Server/Git 저장소에 순간적인 부하 스파이크가 생길 수 있다.
@@ -56,7 +56,7 @@ flowchart TB
 ## 심화 Q&A
 
 ### Q. Config Server가 다운된 상태에서 새 인스턴스를 배포하면 어떤 일이 생기는가?
-A. 이 노트의 Config Data 방식에서는 `spring.config.import`에 `optional:`이 없으면 연결 실패로 기동이 실패한다. `optional:configserver:`는 원격 설정 없이 진행할 수 있게 하지만 필수값 검증이나 빈 생성 때문에 결국 실패할 수도 있다. 레거시 bootstrap의 `fail-fast` 기본값과 혼동하지 않는다. 재시도에는 문서에 명시된 의존성(`spring-retry`, AOP)과 설정이 필요하다. 이미 실행 중인 프로세스는 메모리의 기존 설정을 유지하지만 새 프로세스는 이를 물려받지 않는다.
+A. Config Data에서 필수 import를 읽지 못하면 기동이 실패한다. `optional:configserver:`과 `fail-fast=false` 조합은 원격 설정 없이 진행할 수 있지만 이후 필수값 검증이나 빈 생성에서 실패할 수 있다. Config 5.0의 재시도는 Spring Retry와 AOP 의존성이 필요했다. Config 5.1은 Framework의 재시도 지원을 사용하며, `spring.cloud.config.fail-fast=true`와 `spring.cloud.config.retry.enabled=true`를 설정해 켠다. 기본 `max-attempts=6`은 최초 시도 1회와 최대 재시도 5회다. 의존성만으로 재시도를 켰던 서비스는 업그레이드 후 설정 서버가 늦게 기동하는 상황에서 재시도 횟수와 전체 기동 시간을 확인한다.
 
 ### Q. `@RefreshScope`로 갱신되지 않는 값이 있는 이유는 무엇인가?
 A. 프록시의 대상 빈을 다음 호출 때 다시 만드는 기능이지 모든 객체의 필드를 일괄 교체하는 기능이 아니다. 다른 빈에 복사된 값이나 실행 중 작업이 캡처한 값은 그대로 남을 수 있다. 생성자 바인딩/record `@ConfigurationProperties`, 기본 never-refreshable인 `HikariDataSource`, AOT/native 환경에는 제약이 있다. 프록시가 아닌 일반 빈의 재바인딩도 여러 프로퍼티를 읽는 코드에 원자적인 스냅샷을 보장하지 않으므로 일관된 설정 묶음의 교체 방식을 설계한다.
@@ -81,14 +81,17 @@ A. `{label}`은 Git 브랜치·태그·커밋 ID, `{profile}`은 활성 설정 �
 
 ## 참고 자료
 
-적용 범위: Spring Cloud Config/Commons/Netflix 5.0.x, Spring Cloud 2025.1–Boot 4.0.x 호환 조합. 재바인딩 구현은 Cloud Context 5.0.3 기준.
+적용 범위: Spring Cloud Config 5.0·5.1, Commons/Netflix 5.0.x, Cloud 2025.1·2026.0과 Boot 4.x 호환 조합. 재바인딩 구현은 Cloud Context 5.0.3 기준.
 
-- [Config Client](https://docs.spring.io/spring-cloud-config/reference/client.html) — Config Data import·필수 설정과 재시도.
+- [Config Client 5.1](https://docs.spring.io/spring-cloud-config/reference/client.html) — Config Data import·기동 실패 조건·재시도 설정과 횟수.
+- [Config Client 5.0](https://docs.spring.io/spring-cloud-config/reference/5.0/client.html) — Spring Retry·AOP 의존성 기반 재시도.
+- [ConfigServerConfigDataLoader 5.1.0](https://raw.githubusercontent.com/spring-cloud/spring-cloud-config/v5.1.0/spring-cloud-config-client/src/main/java/org/springframework/cloud/config/client/ConfigServerConfigDataLoader.java) — 필수 import와 fail-fast 각각의 실패 처리.
 - [Refresh Scope](https://docs.spring.io/spring-cloud-commons/reference/spring-cloud-commons/application-context-services.html) — Environment Changes·Refresh Scope의 차이, 프록시 재생성과 재바인딩 제한.
 - [ConfigurationPropertiesRebinder 5.0.3](https://raw.githubusercontent.com/spring-cloud/spring-cloud-commons/v5.0.3/spring-cloud-context/src/main/java/org/springframework/cloud/context/properties/ConfigurationPropertiesRebinder.java) — 기본값 초기화 조건과 동시 읽기 한계.
 - [Eureka Client](https://docs.spring.io/spring-cloud-netflix/reference/spring-cloud-netflix.html) — Eureka 등록·heartbeat·캐시·자기 보호.
 - [Eureka config properties](https://docs.spring.io/spring-cloud-netflix/reference/configprops.html) — heartbeat·lease·fetch 기본값.
 - [Cloud Commons](https://docs.spring.io/spring-cloud-commons/reference/spring-cloud-commons/common-abstractions.html) — DiscoveryClient와 LoadBalanced builder.
-- [Supported Versions](https://github.com/spring-cloud/spring-cloud-release/wiki/Supported-Versions) — release train별 Boot 호환.
+- [Spring Cloud 프로젝트](https://spring.io/projects/spring-cloud/) — Oakwood의 Boot 4.0·4.1 호환 범위.
+- [Spring Cloud 2026.0.0 릴리스](https://spring.io/blog/2026/11/20/spring-cloud-2026-0-0-has-been-released/) — Boot 4.2.0 기반과 Config 5.1.0 구성.
 - [Kubernetes Service](https://kubernetes.io/docs/concepts/services-networking/service/) — Service·EndpointSlice·DNS의 역할.
 - [Istio Architecture](https://istio.io/latest/docs/ops/deployment/architecture/) — 메시 제어부와 데이터 경로.

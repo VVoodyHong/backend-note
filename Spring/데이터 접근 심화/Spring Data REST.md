@@ -1,7 +1,7 @@
 ---
 category: "Spring/데이터 접근 심화"
 tags: ["spring", "spring-data", "rest", "hateoas", "jpa"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # Spring Data REST
@@ -49,7 +49,8 @@ public interface MemberRepository extends JpaRepository<Member, Long> {
 - **이벤트 훅**: 저장/삭제 전후 로직이 필요하면 `@RepositoryEventHandler` + `@HandleBeforeSave`/`@HandleAfterCreate` 등을 사용한다. 다만 이런 훅이 늘어날수록 "자동 생성 API에 수동 로직을 끼워 넣는" 구조가 되어 결국 일반 컨트롤러 방식보다 코드 흐름 추적이 어려워지는 역설이 발생하기 쉽다.
 - **프로젝션과 Excerpt**: excerpt는 목록·연관 리소스의 기본 표현에 적용되며 개별 리소스에는 자동 적용되지 않는다. 프로젝션은 @JsonIgnore로 숨긴 필드도 getter로 다시 노출할 수 있어 보안 allowlist로 간주하면 안 된다. 연관 필드를 펼치면 N+1도 발생할 수 있다.
 - **클라이언트 계약**: 링크를 따라 리소스를 발견하는지, 고정 URL과 필드만 사용하는지 합의한다. 생성 API를 쓰더라도 페이지·정렬·표현 형식과 변경 호환성을 계약으로 테스트한다.
-- **ETag 제공과 조건부 수정 강제는 별개**: Data REST 5.1.1은 JPA `@Version`을 ETag로 제공하고, 요청의 `If-Match`가 현재 버전과 다르면 412로 거부한다. 하지만 헤더가 없는 수정까지 자동으로 거부하지 않는다. 클라이언트가 오래전에 읽은 값을 덮어쓰지 못하게 해야 한다면 수정 요청에 이전 ETag를 보내도록 계약을 정하고 누락 처리도 별도로 구현·시험한다. `@Version`의 DB 저장 충돌 검사가 사용자 조회 시점부터 이어진 수정 의도를 대신 기억해 주지는 않는다. 412를 받았을 때는 새 버전을 조회해 충돌을 해결하며 최신 ETag로 무조건 재전송하지 않는다.
+- Data REST 5.1.1은 JPA `@Version`을 ETag로 제공한다. 기존 리소스를 수정할 때 요청의 `If-Match`가 현재 버전과 다르면 412로 거부한다. 인자 리졸버는 헤더를 단일 문자열로 읽어 비교하므로 클라이언트 계약에는 앞선 응답의 ETag 하나를 사용한다. 태그 목록·와일드카드를 포함한 표준 HTTP 형식은 [[HTTP 메서드와 상태 코드#조건부 조회와 조건부 쓰기는 결과가 다르다]]에서 다룬다.
+- `If-Match`가 없는 수정도 기본값으로 허용한다. `@Version`은 DB 저장 시점의 충돌을 잡는다. 그보다 앞선 사용자 조회 시점의 버전을 확인하려면 이전 ETag를 보내도록 계약을 정하고 헤더 누락 처리도 구현·시험한다. 412를 받으면 새 버전을 조회해 충돌을 해결한 뒤 다시 수정한다.
 
 ## 심화 Q&A
 
@@ -86,5 +87,6 @@ PUT은 리소스 교체, PATCH는 부분 변경을 표현한다. PATCH에서도 
 - [Projections and Excerpts](https://docs.spring.io/spring-data/rest/reference/projections-excerpts.html) — excerpt 범위와 숨김 데이터 노출.
 - [Security](https://docs.spring.io/spring-data/rest/reference/security.html) — 메서드 인가.
 - [RepositoryEntityController 소스](https://raw.githubusercontent.com/spring-projects/spring-data-rest/main/spring-data-rest-webmvc/src/main/java/org/springframework/data/rest/webmvc/RepositoryEntityController.java) — 저장 전후 이벤트 발행 순서.
-- [Conditional Operations — Data REST 5.1.1](https://docs.spring.io/spring-data/rest/reference/etags-and-other-conditionals.html) — 버전 기반 ETag·If-Match와 조건부 수정.
+- [Conditional Operations — Data REST 5.1.1](https://github.com/spring-projects/spring-data-rest/blob/5.1.1/src/main/antora/modules/ROOT/pages/etags-and-other-conditionals.adoc) — 버전 기반 ETag·If-Match와 조건부 수정.
 - [ETag 5.1.1 소스](https://raw.githubusercontent.com/spring-projects/spring-data-rest/5.1.1/spring-data-rest-webmvc/src/main/java/org/springframework/data/rest/webmvc/support/ETag.java) — NO_ETAG와 버전 비교 조건.
+- [ETagArgumentResolver 5.1.1 소스](https://github.com/spring-projects/spring-data-rest/blob/5.1.1/spring-data-rest-webmvc/src/main/java/org/springframework/data/rest/webmvc/support/ETagArgumentResolver.java) — 단일 If-Match 필드값 추출.

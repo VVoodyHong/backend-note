@@ -1,7 +1,7 @@
 ---
 category: "Java/언어 핵심"
 tags: ["java", "record", "불변객체", "값타입", "jep"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Record
@@ -14,7 +14,7 @@ updated: 2026-11-09
 public record Point(int x, int y) { }
 ```
 
-위 한 줄은 대략 다음과 동일한 클래스를 컴파일러가 생성한 것과 같다.
+일반 클래스로 같은 필드·생성자·접근자를 표현하면 아래와 같다. 값 동등성·해시·문자열 표현이 필요하면 일반 클래스에는 `equals()`, `hashCode()`, `toString()`도 직접 구현해야 한다. 위 record 선언은 이 세 메서드를 컴포넌트 기준으로 제공한다.
 
 ```java
 public final class Point {
@@ -23,7 +23,6 @@ public final class Point {
     public Point(int x, int y) { this.x = x; this.y = y; }
     public int x() { return x; }
     public int y() { return y; }
-    // equals(), hashCode(), toString()은 모든 컴포넌트 기준으로 자동 생성
 }
 ```
 
@@ -54,9 +53,9 @@ double area(Shape shape) {
 }
 ```
 
-`sealed` 인터페이스(Java 17, JEP 409)와 record를 결합하면 컴파일러가 `switch`의 분기 누락을 검사해주는 exhaustiveness check까지 얻을 수 있다.
+`sealed` 인터페이스(Java 17, JEP 409)와 record를 결합하면 컴파일러가 `switch`의 분기 누락을 검사해주는 exhaustiveness check까지 얻을 수 있다. 레코드 패턴은 컴포넌트 접근자를 호출한다. 직접 구현한 접근자가 예외를 던지면 `instanceof`에서도 패턴 불일치로 처리되지 않고, 원래 예외를 원인으로 둔 `MatchException`이 발생한다.
 
-자동 생성된 equals는 참조형 컴포넌트의 equals를 사용한다. 따라서 배열 컴포넌트는 내용이 아닌 배열 참조로 비교된다. 배열 방어적 복사와 접근자 재정의를 도입할 때는 record 복사 불변식(`new R(r.x(), ...)`와 r의 동등성)도 점검한다.
+자동 생성된 equals는 참조형 컴포넌트의 equals를 사용한다. 따라서 배열 컴포넌트는 내용이 아닌 배열 참조로 비교된다. 배열을 입력과 접근자 양쪽에서 복사하면 `new R(r.x(), ...)`가 별도의 배열을 갖는다. 이때 내용 기준의 값 객체로 쓰려면 `equals()`와 `hashCode()`를 함께 재정의한다. 예를 들어 `int[]` 컴포넌트에는 `Arrays.equals`와 `Arrays.hashCode`를 사용해 복사본과 원본이 같은 값으로 비교되게 한다.
 
 ## 실무 관점
 - DTO, API 요청/응답 바디, 값 객체, 불변 설정값 등 "데이터를 담기만 하는" 타입에 record를 쓰면 코드량이 크게 줄고 기본 멤버 구현 누락을 줄인다. 가변 컴포넌트나 잘못된 사용자 재정의까지 방지하지는 않는다.
@@ -98,10 +97,9 @@ A. 아니다. JLS 25는 접근자 호출 대신 컴포넌트 필드를 직접 �
 
 ## 참고 자료
 
-- [JLS 25 §8.10](https://docs.oracle.com/javase/specs/jls/se25/html/jls-8.html#jls-8.10) — record 멤버·생성자·애노테이션 전파.
+- [JLS 25 §8.10](https://docs.oracle.com/javase/specs/jls/se25/html/jls-8.html#jls-8.10) — §8.10.3–4의 암묵적 필드·접근자·`equals`·`hashCode`·`toString`, 정규 생성자와 애노테이션 전파.
 - [Java SE 25 Record](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Record.html) — equals·NaN·부호 있는 0·배열 컴포넌트와 복사 불변식.
 - [JEP 395](https://openjdk.org/jeps/395) — Java 16 정식화.
 - [JEP 440](https://openjdk.org/jeps/440) — Java 21 record pattern.
+- [JLS 25 §14.30.2](https://docs.oracle.com/javase/specs/jls/se25/html/jls-14.html#jls-14.30.2) — 컴포넌트 접근자 호출과 `MatchException`.
 - [Jakarta Persistence 3.2](https://jakarta.ee/specifications/persistence/3.2/jakarta-persistence-spec-3.2.html) — 엔티티 제외 및 embeddable record 지원.
-- [JLS 25 §8.10.3](https://docs.oracle.com/javase/specs/jls/se25/html/jls-8.html#jls-8.10.3) — 컴포넌트·필드·자동 접근자의 애노테이션 전파.
-- [JLS 25 §8.10.4](https://docs.oracle.com/javase/specs/jls/se25/html/jls-8.html#jls-8.10.4) — 정규·compact 생성자 매개변수의 애노테이션 전파.

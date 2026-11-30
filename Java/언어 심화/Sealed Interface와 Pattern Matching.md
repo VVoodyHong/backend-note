@@ -1,7 +1,7 @@
 ---
 category: "Java/언어 심화"
 tags: ["java", "sealed", "patternmatching", "jep", "타입시스템"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Sealed Interface와 Pattern Matching
@@ -19,7 +19,7 @@ final class Circle implements Shape {
     public final double radius;
     public Circle(double radius) { this.radius = radius; }
 }
-non-sealed class Rectangle implements Shape { // 누구나 상속 가능하도록 개방
+non-sealed class Rectangle implements Shape { // 접근 가능한 곳에서 확장
     private final double width, height;
     public Rectangle(double width, double height) { this.width = width; this.height = height; }
     public double width() { return width; }
@@ -41,7 +41,7 @@ final class IsoscelesTriangle extends Triangle {
 }
 ```
 
-`permits`를 생략하면 같은 컴파일 단위에 선언된 직접 하위 타입만 추론한다. 명시한 허용 하위 타입의 위치는 named module에서는 같은 모듈, unnamed module에서는 같은 패키지로 제한된다.
+`permits`를 생략하면 같은 컴파일 단위에 선언된 직접 하위 타입만 추론한다. 명시한 허용 하위 타입의 위치는 named module에서는 같은 모듈, unnamed module에서는 같은 패키지로 제한된다. `non-sealed`는 하위 타입 목록 제한을 해제한다. 위 `Rectangle`은 package-private이므로 같은 패키지에서만 그 타입을 직접 상속할 수 있다.
 
 instanceof pattern matching은 타입 검사에 성공하면 캐스팅 없이 바로 지역 변수를 바인딩한다.
 
@@ -81,12 +81,14 @@ flowchart TD
 ```
 
 ### Java 27의 기본형 패턴은 별도 프리뷰
-이 노트의 sealed 타입과 참조형 패턴 switch는 정식 언어 기능이다. `long` 값에 `instanceof int i`를 적용하는 기본형 패턴과 확장된 기본형 switch는 Java 27에서 JEP 532의 다섯 번째 프리뷰이며 `javac --release 27 --enable-preview`와 실행 시 `java --enable-preview`가 필요하다. 기본형 패턴은 단순 강제 캐스팅과 달리 값을 정확히 표현할 수 있는지 검사한다. 기존 참조형 패턴의 정식화가 모든 기본형 패턴의 정식화를 뜻하지 않는다.
+이 노트의 sealed 타입과 참조형 패턴 switch는 정식 언어 기능이다. `long` 값에 `instanceof int i`를 적용하는 기본형 패턴과 확장된 기본형 switch는 Java 27에서 JEP 532의 다섯 번째 프리뷰이며 `javac --release 27 --enable-preview`와 실행 시 `java --enable-preview`가 필요하다. 기본형 패턴은 변환할 타입이 원래 값을 정확히 표현할 수 있는지 검사한다. 예를 들어 `long n = Long.MAX_VALUE`에서 `(long) (double) n == n`은 다시 `long`으로 좁힐 때 상한에 도달해 `true`를 반환하지만, `n instanceof double d`는 정밀도 손실 때문에 `false`다. 부동소수점의 `-0.0`도 정수로 변환하면 부호를 잃어 정수 패턴과 일치하지 않는다.
+
+정적 타입에 따라 검사할 변환이 달라진다. `Object value = 4L`의 `value instanceof int i`는 `false`다. 이 표현식은 `Integer` 여부를 먼저 검사하고 언박싱하며, `Long`의 수치까지 꺼내 `int`로 변환하지 않는다. 이 경계는 Java 25의 세 번째 프리뷰와 Java 27의 다섯 번째 프리뷰에 적용된다.
 
 ## 실무 관점
 - 상태 머신(state machine), 도메인 이벤트 계층, 결제 수단·주문 상태처럼 "가능한 경우의 수가 유한하고 고정된" 도메인 모델링에 적합하다. `instanceof` 연쇄나 방문자 패턴(visitor pattern)보다 코드가 짧고 안전하다.
 - 새 하위 타입 추가 후 재컴파일 시 그 타입을 다루는 상위 타입 case나 default가 없는 switch에서 누락이 드러나므로, 리팩터링 시 "빠뜨린 곳"을 컴파일러가 찾아준다. 이는 트레이드오프이기도 하다. 자주 확장되는 타입 계층에 `sealed`를 쓰면 하위 타입 추가마다 여러 파일을 함께 고쳐야 해서 변경 비용이 커진다.
-- 라이브러리 공개 API에 `sealed`를 쓰면 외부 사용자가 임의로 구현체를 추가하지 못하게 막을 수 있다(API 안정성 보장). 반대로 확장 지점을 열어주고 싶다면 `non-sealed`로 명시해야 한다.
+- 라이브러리에서 하위 타입 목록을 통제하려면 `sealed`를 사용한다. 라이브러리 외부의 확장 지점에는 접근 가능한 `non-sealed` 하위 타입을 지정한다. 모듈을 쓰는 경우 해당 패키지의 내보내기(export) 여부도 확인한다.
 - 하위 타입 누락 없이 `default -> throw new IllegalStateException()`을 습관적으로 넣으면 sealed가 주는 컴파일 타임 안전성이 무력화된다. 완전성 검사를 활용하려면 `default`를 넣지 않는 것이 원칙이다.
 
 ## 심화 Q&A
@@ -123,12 +125,14 @@ if (obj instanceof String s || obj instanceof Integer) {
 
 ## 참고 자료
 
+- [JLS 25 §6.6.1](https://docs.oracle.com/javase/specs/jls/se25/html/jls-6.html#jls-6.6.1) — package-private 타입과 모듈의 공개 타입 접근 범위.
 - [JLS 25 §8.1.6](https://docs.oracle.com/javase/specs/jls/se25/html/jls-8.html#jls-8.1.6) — sealed 클래스 허용 타입과 위치.
 - [JLS 25 §9.1.4](https://docs.oracle.com/javase/specs/jls/se25/html/jls-9.html#jls-9.1.4) — sealed 인터페이스 permits 추론.
-- [JLS 25 §14.11](https://docs.oracle.com/javase/specs/jls/se25/html/jls-14.html#jls-14.11) — switch 완전성·지배 관계·null.
+- [JLS 25 §14.11](https://docs.oracle.com/javase/specs/jls/se25/html/jls-14.html#jls-14.11) — switch 완전성·null과 §14.11.1의 무가드·상수 true 가드 지배 관계.
 - [JEP 409](https://openjdk.org/jeps/409) — Java 17 sealed 정식화.
 - [JEP 394](https://openjdk.org/jeps/394) — Java 16 instanceof 패턴과 흐름 스코프.
 - [JEP 441](https://openjdk.org/jeps/441) — Java 21 패턴 switch·분리 컴파일 MatchException.
 - [JEP 440](https://openjdk.org/jeps/440) — Java 21 record 패턴.
 - [Java 27 Language Changes](https://docs.oracle.com/en/java/javase/27/language/primitive-types-patterns-instanceof-switch.html) — Java 27 기본형 패턴·switch의 프리뷰 상태.
-- [JLS 25 §14.11.1](https://docs.oracle.com/javase/specs/jls/se25/html/jls-14.html#jls-14.11.1) — 무가드·상수 true 가드의 지배 관계와 비상수 가드 구분.
+- [Java SE 25 기본형 패턴 프리뷰 명세](https://docs.oracle.com/en/java/javase/25/docs/specs/primitive-types-in-patterns-instanceof-switch-jls.html) — 세 번째 프리뷰의 테스트 변환과 정밀도 기준.
+- [Java SE 27 기본형 패턴 프리뷰 명세](https://docs.oracle.com/en/java/javase/27/docs/specs/primitive-types-in-patterns-instanceof-switch-jls.html) — §5.7의 테스트 변환, 부동소수점 특수값과 참조형에서 기본형 검사.

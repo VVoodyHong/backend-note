@@ -1,7 +1,7 @@
 ---
 category: "캐시/Redis"
 tags: ["cache", "redis", "분산시스템", "sharding", "고가용성"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Redis Cluster
@@ -42,15 +42,25 @@ flowchart LR
 
 노드 추가/제거 시 슬롯을 다른 노드로 옮기는 리샤딩(resharding)은 온라인 수행이 가능하지만 지연 증가와 일부 다중 키 명령의 `TRYAGAIN`을 처리해야 한다. 아래는 Redis 8.4에서 사용하는 전통적인 키 단위 슬롯 이동 설명이다. 이동 대상 슬롯의 키들을 하나씩 `MIGRATE` 명령으로 옮기며, 이동한 키는 `ASK`로 안내하며 아직 원본에 있는 키는 원본이 처리한다. Redis 8.4의 atomic slot migration은 별도의 개선된 이관 방식이므로 운영 도구의 사용 모드를 확인한다.
 
+Redis 8.12.0의 원자적 슬롯 이관은 대상 프라이머리에서 `CLUSTER MIGRATION IMPORT`로 시작한다. 데이터를 복사하는 동안 원본이 슬롯을 계속 제공하므로 같은 슬롯의 두 키를 `MGET`으로 함께 조회할 수 있다. 이때 대상에 직접 요청하면 `MOVED`가 원본을 안내한다. 복사 중 원본에서 받은 쓰기는 증분 전송에 포함된다. 소유권을 넘길 때 원본의 쓰기가 잠시 대기할 수 있으며, 전환 뒤에는 원본이 반환한 `MOVED`를 따라 대상에서 조회한다.
+
+Redis Open Source 8.12의 `CLUSTER MIGRATION STATUS`는 atomic slot migration의 스냅샷·증분 전송 진행 상황을 보여 준다. 이관 중 가져오거나 정리하는 노드의 `SCAN`·`DBSIZE`는 소유하지 않은 슬롯의 키를 제외할 수 있고, `INFO KEYSPACE`는 가져오는 중인 키도 집계한다. 노드별 키 수만 비교하면 두 집계가 다른 대상을 센다. 작업 상태, 최종 슬롯 소유권과 이전·이후 데이터 확인을 함께 사용한다.
+
 ### 같은 노드와 같은 슬롯의 차이
 
 서로 다른 슬롯이 우연히 같은 마스터에 있어도 단일 다중 키 명령의 같은 슬롯 조건을 충족하지 않는다. 노드를 기준으로 키를 묶으면 리샤딩 전에도 `CROSSSLOT`이 날 수 있다. 클라이언트가 여러 GET으로 쪼개 구현하는 API는 서버의 단일 MGET과 원자성·관찰 시점이 다르다.
 
 접속용 seed 주소만 통한다고 운영 준비가 끝나지 않는다. `MOVED`와 `CLUSTER SHARDS`가 반환하는 각 노드의 주소·포트로 애플리케이션이 직접 접속할 수 있어야 한다. NAT·컨테이너 네트워크에서 내부 주소가 광고되면 최초 접속은 성공해도 다른 슬롯 조회나 페일오버 뒤 실패할 수 있다.
 
+Redis 8.12.0에서 `cluster-bus-port-protected-mode`는 기본값이 `yes`다. 이 설정에서 Cluster를 시작하려면 클러스터 버스에 `tls-cluster yes`가 필요하다.
+
+### 복제본 읽기의 연결 범위
+
+Redis 8.12에서 복제본에 연결한 클라이언트가 `READONLY`를 보내면 그 연결에서 프라이머리가 소유한 슬롯의 읽기를 복제본이 처리할 수 있다. 쓰기 명령이나 다른 프라이머리의 슬롯은 `MOVED`로 안내한다. 새 연결에서는 `READONLY`를 다시 보내고, 같은 연결에서 `READWRITE`를 보내면 복제본 읽기 모드를 해제한다. 비동기 복제 지연에 따라 복제본의 값은 늦게 반영될 수 있다.
+
 ## 실무 관점
 
-- 비동기 복제로 인해 승인된 쓰기도 failover 시 유실될 수 있다. `WAIT`는 위험을 줄이지만 강한 일관성 저장소로 바꾸지는 않는다. Cluster는 DB 0만 지원한다.
+- 비동기 복제로 인해 승인된 쓰기도 failover 시 유실될 수 있다. `WAIT`로 복제 여부를 확인하려면 쓰기를 처리한 프라이머리와 동일한 연결에서 명령을 보내고 반환된 복제본 수를 검사한다. 여러 프라이머리에 쓴 결과는 각 연결의 범위에서 확인한다. `WAIT`를 추가해도 장애 시 그 복제본이 승격된다는 보장은 없다. 복제 확인과 디스크 동기화의 차이는 [[영속화 RDB와 AOF]]에서 다룬다. Cluster는 DB 0만 지원한다.
 
 - 단일 인스턴스로 감당 안 되는 메모리/처리량이 필요할 때, 또는 고가용성(자동 페일오버)이 필수일 때 도입을 검토한다. 반대로 데이터 전체가 하나의 인스턴스에 충분히 들어가고 Sentinel 수준의 페일오버로 충분하다면 Cluster의 운영 복잡도를 감수할 필요는 없다.
 - 멀티 키 연산(MGET, MSET, 트랜잭션, Lua 스크립트)은 관련된 모든 키가 같은 슬롯에 있어야 한다. 해시 태그 없이 서로 다른 슬롯의 키를 묶어 연산하면 `CROSSSLOT` 에러가 발생한다. 데이터 모델링 단계에서 함께 접근되는 키들의 해시 태그 전략을 미리 설계해야 한다.
@@ -70,8 +80,10 @@ Cluster 자체는 크로스 슬롯 트랜잭션을 지원하지 않는다. 해�
 ### Q. 과반수(majority) 기반 FAIL 판정 로직 때문에 마스터 노드 수가 짝수일 때 어떤 위험이 생기는가?
 클러스터의 페일오버 합의는 마스터 노드들의 투표로 이루어지는데, 네트워크 분할(split-brain) 상황에서 노드 수가 짝수로 정확히 절반씩 나뉘면 어느 쪽도 과반수를 얻지 못해 페일오버가 결정되지 않을 수 있다. 홀수 구성이 같은 장애 허용 수에서 투표자 수를 효율적으로 사용할 수 있지만, 짝수 마스터도 지원한다. 홀수라고 모든 분할에서 서비스가 유지되는 것은 아니며 슬롯 소유 마스터의 과반수와 장애 마스터를 대신할 복제본이 필요하다.
 
-### Q. 리샤딩 도중 특정 키를 요청했는데 그 키가 아직 이전 노드에도, 새 노드에도 완전히 자리잡지 못한 경우 어떻게 처리되는가?
-슬롯 이동 중(`MIGRATING`/`IMPORTING` 상태) 특정 키가 아직 옮겨지지 않았다면 원래 노드가 정상적으로 응답한다. 이미 옮겨진 키라면 원래 노드는 `ASK <새 노드>`로 리다이렉션을 보낸다. 클라이언트는 `ASK`를 받으면 새 노드에 `ASKING` 명령을 먼저 보낸 뒤(해당 노드가 아직 공식적으로 그 슬롯을 소유하지 않은 상태에서도 일시적으로 요청을 받아들이게 하기 위해) 원래 명령을 재전송한다. `ASK`는 해당 요청만의 우회이며 슬롯 캐시를 영구 변경하는 신호가 아니다. 일부 키가 양쪽에 나뉜 다중 키 요청은 `TRYAGAIN`이 가능하다.
+### Q. 리샤딩 중 원래 노드에 요청한 키가 없으면 어떻게 처리되는가?
+전통적인 키 단위 슬롯 이동에서 `MIGRATING`인 원래 노드는 자기 노드에 남아 있는 키를 처리한다. 이미 옮긴 키나 한 번도 생성되지 않은 키처럼 원래 노드에 키가 없으면 `ASK`가 `IMPORTING` 대상 노드를 안내한다. 클라이언트는 대상 노드의 같은 연결에서 `ASKING`을 보낸 직후 원래 명령을 재전송한다. 허용 범위는 그다음 명령 한 건이다. 클라이언트는 `ASK`를 처리할 때 슬롯 캐시의 소유 노드를 유지하고, 소유권 전환 후 `MOVED`를 받으면 새 소유 노드로 갱신한다.
+
+Redis 8.12.0의 키 단위 이관 도중 같은 슬롯의 키가 두 노드에 나뉘면 `MGET`·`MSET`은 `TRYAGAIN`을 반환할 수 있다. 대상 연결에서 `ASKING` 후 나뉜 두 키를 한 번에 조회하면 같은 오류가 발생한다. `MULTI`에서 쓰기들이 `QUEUED`된 뒤 키가 나뉘면 `EXEC` 단계의 라우팅에서 `TRYAGAIN`이 발생할 수 있다. 이 경우 Redis는 쓰기를 실행하기 전에 묶음을 폐기하므로 재시도는 `MULTI`부터 다시 시작한다.
 
 ### Q. Redis Cluster를 도입했을 때 애플리케이션 코드에서 반드시 점검해야 할 부분은?
 멀티 키 명령(MGET, MSET, SUNION 등)과 트랜잭션/Lua 스크립트가 크로스 슬롯 키를 다루고 있지 않은지 전수 점검해야 한다. 단일 인스턴스나 Sentinel 환경에서는 문제없던 코드가 Cluster 전환 후 `CROSSSLOT` 에러로 대량 실패하는 경우가 흔하다. 또한 클라이언트 라이브러리가 클러스터 모드를 명시적으로 지원하는지(토폴로지 캐싱, MOVED/ASK 처리) 확인해야 한다. Cluster 지원 클라이언트가 서로 다른 노드로 명령을 나누는 파이프라이닝을 제공할 수 있지만, 지원 API와 부분 실패·재시도 동작을 확인해야 한다. 파이프라인 자체는 여러 명령의 원자성을 제공하지 않는다.
@@ -88,8 +100,11 @@ Cluster 자체는 크로스 슬롯 트랜잭션을 지원하지 않는다. 해�
 
 ## 참고 자료
 
-- [Redis Cluster Specification](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/) — Redis Open Source Cluster: 슬롯·해시 태그·리다이렉션·투표·쓰기 유실 경계.
-- [WAIT](https://redis.io/docs/latest/commands/wait/) — Redis 3.0+: 복제 확인과 강한 일관성의 차이.
+- [Redis Cluster Specification](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/) — 슬롯·해시 태그·투표와 쓰기 유실, Redirection and resharding 절의 MOVED·CLUSTER SHARDS·ASKING과 슬롯 기반 요청 검사.
+- [Redis 8.12.0 Cluster 라우팅](https://github.com/redis/redis/blob/8.12.0/src/cluster.c#L1476-L1502) · [명령 처리](https://github.com/redis/redis/blob/8.12.0/src/server.c#L4902-L4911) — 나뉜 같은 슬롯 키의 `TRYAGAIN`과 `EXEC` 실행 전 대기 명령 폐기.
+- [READONLY](https://redis.io/docs/latest/commands/readonly/) — 복제본 읽기의 연결·슬롯 범위, 재라우팅과 READWRITE.
+- [Redis 8.12.0 Cluster 설정 검사](https://github.com/redis/redis/blob/8.12.0/src/config.c#L743-L755) — Cluster 시작 시 버스 보호 모드의 TLS 요구와 4233행의 보호 모드 기본값.
+- [WAIT](https://redis.io/docs/latest/commands/wait/) — Redis 3.0+ 연결별 쓰기 오프셋, 확인 수 반환과 failover 보장 범위.
 - [Redis 8.4 redis.conf](https://raw.githubusercontent.com/redis/redis/8.4/redis.conf) — 8.4: cluster 설정과 버스 포트.
 - [Redis 8.4 Release Features](https://redis.io/docs/latest/develop/whats-new/8-4/) — 8.4 atomic slot migration과 기존 key migration 경로 차이.
-- [Redis Cluster Specification: Redirection](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/#redirection-and-resharding) — 슬롯 기반 요청 검사·MOVED 목적지·CLUSTER SHARDS 갱신. 여러 GET 분해의 원자성 차이는 이 명령 경계에서 도출한 설명이다.
+- [Redis 8.12 Release Features](https://redis.io/docs/latest/develop/whats-new/8-12/#cluster-migration-progress) · [CLUSTER MIGRATION](https://redis.io/docs/latest/commands/cluster-migration/) — 대상에서 IMPORT 시작, 스냅샷·증분 진행과 소유권 인계 시 쓰기 대기, 명령별 키 가시성.

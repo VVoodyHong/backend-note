@@ -1,13 +1,13 @@
 ---
 category: "네트워크/애플리케이션 프로토콜"
 tags: ["network", "websocket", "실시간통신", "stomp", "rfc6455"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # WebSocket
 
 ## 핵심 정의
-WebSocket(RFC 6455)은 하나의 TCP 연결 위에서 클라이언트와 서버가 양방향으로 자유롭게 메시지를 주고받을 수 있는 전이중(full-duplex) 통신 프로토콜이다. HTTP 요청으로 연결을 시작해 프로토콜을 업그레이드(Upgrade)한 뒤에는 HTTP의 요청-응답 제약을 벗어나, 서버가 클라이언트 요청 없이도 임의 시점에 데이터를 보낼 수 있다. 채팅, 실시간 알림, 협업 편집, 시세/주문 스트리밍처럼 서버 주도 푸시(push)가 빈번한 상황에 적합하다.
+WebSocket(RFC 6455)은 하나의 전송 경로에서 클라이언트와 서버가 양방향으로 메시지를 주고받는 전이중(full-duplex) 통신 프로토콜이다. HTTP/1.1에서는 기존 TCP 연결을 업그레이드하고, HTTP/2와 HTTP/3에서는 지원을 협상해 HTTP 스트림 하나를 사용한다. 연결을 연 뒤에는 서버가 독립적으로 데이터를 보낼 수 있어 채팅, 실시간 알림, 협업 편집에 적합하다.
 
 ## 동작 원리 / 구조
 
@@ -35,7 +35,7 @@ WebSocket은 핸드셰이크 이후 데이터를 프레임(frame) 단위로 주�
 - **STOMP(Simple Text Oriented Messaging Protocol)**: WebSocket 위에 얹는 서브 프로토콜로 `/topic`(발행-구독), `/queue`(1:1), `/app`(서버 라우팅) 같은 목적지(destination) 기반 메시징을 제공. `@EnableWebSocketMessageBroker` + `@MessageMapping`으로 구현.
 - **SockJS**: WebSocket을 지원하지 않거나 프록시가 Upgrade 헤더를 제거하는 환경을 위한 폴백(long-polling 등). 현재는 대부분의 브라우저/모바일 클라이언트가 WebSocket을 기본 지원하므로, 특정 기업망 프록시 대응이 필요한 경우가 아니면 생략하는 추세다.
 
-위 handshake는 RFC 6455의 HTTP/1.1 방식이다. HTTP/2(RFC 8441)와 HTTP/3(RFC 9220)는 지원되는 경우 extended CONNECT로 WebSocket을 열며 101 Upgrade를 그대로 사용하지 않는다. 클라이언트 masking은 암호화가 아니므로 전송 기밀성에는 wss/TLS를 사용한다. STOMP destination의 /topic·/queue·/app 의미는 브로커와 Spring 설정의 관례이지 STOMP 핵심 명세가 강제하는 주소 체계가 아니다.
+위 핸드셰이크는 RFC 6455의 HTTP/1.1 방식이다. HTTP/2(RFC 8441)와 HTTP/3(RFC 9220)에서는 서버가 `SETTINGS_ENABLE_CONNECT_PROTOCOL`로 지원을 알리고, 클라이언트가 확장 CONNECT(Extended CONNECT) 요청의 `:protocol`을 `websocket`으로 지정한다. 연결이 수립되면 해당 스트림에서 프레임을 주고받는다. 배포 경로에서 HTTP 버전 협상 성공과 WebSocket 수립 성공을 각각 확인한다. 클라이언트 masking은 전송 기밀성을 제공하지 않으므로 `wss`를 사용한다. STOMP의 `/topic`·`/queue`·`/app` 의미는 브로커와 Spring 설정의 관례다.
 
 ## 실무 관점
 - **가능하면 HTTP handshake에서 인증하고, STOMP CONNECT 인증을 쓴다면 미인증 연결의 시간·수를 제한한다.** `@MessageMapping` 레벨의 Spring Security 검증은 연결이 이미 열린 뒤에 동작하므로, 미인증 클라이언트가 연결을 붙잡고 자원을 소비할 수 있다. HTTP 업그레이드 요청 단계(`HandshakeInterceptor`)에서 토큰을 검증해 거부하거나, STOMP를 쓴다면 `ChannelInterceptor`로 `CONNECT` 프레임의 인증 헤더를 검사해 `accessor.setUser(...)`를 채워야 이후 메시지에서 `Principal`이 정상적으로 전파된다.
@@ -68,11 +68,11 @@ WebSocket은 핸드셰이크 이후 데이터를 프레임(frame) 단위로 주�
 
 ## 심화 Q&A
 
-### Q. WebSocket은 왜 처음부터 별도 프로토콜로 만들지 않고 HTTP 업그레이드 방식을 택했는가?
-기존 웹 인프라(방화벽, 리버스 프록시, 로드밸런서, 포트 80/443)는 HTTP 트래픽을 통과시키도록 설계돼 있다. 완전히 새로운 프로토콜이 새 포트를 쓴다면 방화벽 정책 변경 없이는 통과하지 못하는 경우가 많다. HTTP GET + Upgrade 헤더로 시작하면 기존 HTTP 인프라를 그대로 통과한 뒤 연결만 프로토콜을 전환하므로 배포 마찰이 훨씬 적다.
+### Q. WebSocket은 왜 HTTP로 연결을 시작하는가?
+HTTP 요청으로 시작하면 기존 웹 서비스의 주소와 포트, 인증 경로를 활용하기 쉽다. HTTP/1.1은 업그레이드가 성공한 뒤 연결 전체를 WebSocket에 사용한다. HTTP/2·3은 해당 스트림에서 WebSocket을 열어 같은 연결의 다른 스트림과 공존할 수 있다. 리버스 프록시가 앞뒤 구간을 따로 종단하면 각 홉이 어떤 방식으로 연결을 받아 전달하는지 확인한다.
 
 ### Q. WebSocket과 SSE(Server-Sent Events)의 차이는 무엇이고 언제 SSE를 선택하는가?
-SSE는 HTTP 위에서 서버→클라이언트 단방향 스트림만 지원하며(`text/event-stream`), 클라이언트의 입력은 별도 HTTP 요청 등으로 보낸다. 반면 WebSocket은 양방향 통신을 지원한다. 알림·실시간 피드·진행률처럼 서버 푸시가 주된 기능이면 SSE의 `EventSource` 재연결 기능을 활용할 수 있다. 마지막 이벤트 ID가 있으면 재연결 요청에 `Last-Event-ID`를 보내지만, 유실 이벤트의 자동 복구까지 보장하지는 않는다. 서버가 해당 ID 이후의 이벤트를 보관·재전송하거나 보존 기간을 벗어났을 때 전체 상태를 다시 조회하는 계약이 필요하다. 채팅처럼 양방향 상호작용이 핵심이면 WebSocket이 적합하다.
+SSE는 HTTP 위에서 서버→클라이언트 단방향 스트림만 지원하며(`text/event-stream`), 클라이언트의 입력은 별도 HTTP 요청 등으로 보낸다. 반면 WebSocket은 양방향 통신을 지원한다. 알림·실시간 피드·진행률처럼 서버 푸시가 주된 기능이면 SSE의 `EventSource` 재연결 기능을 활용할 수 있다. 마지막 이벤트 ID가 있으면 재연결 요청에 `Last-Event-ID`를 보낸다. 이벤트에 빈 `id:`가 오면 이전 ID를 지우고 다음 요청에서 헤더를 생략한다. 서버가 `204 No Content`를 반환하면 자동 재연결이 중단된다. 서버가 해당 ID 이후의 이벤트를 보관·재전송하거나 보존 기간을 벗어났을 때 전체 상태를 다시 조회하는 계약이 필요하다. 채팅처럼 양방향 상호작용이 핵심이면 WebSocket이 적합하다.
 
 ### Q. WebSocket과 롱폴링(long polling)의 근본적 차이는 무엇인가?
 롱폴링은 여전히 매 응답마다 새 HTTP 요청-응답 사이클을 반복한다(서버가 데이터를 줄 때까지 연결을 붙잡고 있다가 응답 후 클라이언트가 즉시 재요청). WebSocket은 한 번 연결을 맺으면 그 연결 위에서 매번 HTTP 헤더를 보내지 않고 WebSocket 프레임 헤더와 함께 메시지를 주고받으므로, 메시지 빈도가 높을수록 오버헤드 차이가 커진다. 다만 롱폴링은 순수 HTTP이므로 인프라 호환성 문제가 거의 없다는 장점이 있다.
@@ -81,7 +81,7 @@ SSE는 HTTP 위에서 서버→클라이언트 단방향 스트림만 지원하�
 sticky session은 특정 클라이언트를 항상 같은 서버로 라우팅해 세션 문제는 피하지만, 서버 A에 연결된 클라이언트에게 서버 B에서 발생한 이벤트를 전달할 방법이 없다. 예를 들어 사용자 A(서버1 연결)가 보낸 채팅을 사용자 B(서버2 연결)에게 브로드캐스트해야 하는 경우, 인스턴스 간 메시지 전파 체계(RabbitMQ 릴레이, Redis Pub/Sub, Kafka 등)가 없으면 서버2에 연결된 클라이언트는 메시지를 받지 못한다. sticky session은 연결 재수립이나 SockJS 다중 HTTP 요청의 서버 고정 문제를, 메시지 브로커는 인스턴스 간 전파 문제를 해결하는 것으로 서로 대체재가 아니다.
 
 ### Q. 프론트엔드 개발 시 WebSocket 재연결 로직을 잘못 설계하면 어떤 장애 패턴이 나타나는가?
-연결이 끊길 때마다 즉시 재연결을 시도하는 클라이언트를 다수 배포하면, 서버 재시작이나 일시적 장애 직후 모든 클라이언트가 동시에 재연결을 시도하는 "재연결 폭풍(reconnect storm)"이 발생해 서버가 복구되자마자 다시 과부하로 쓰러질 수 있다. 지수 백오프와 지터(jitter)를 섞은 재연결 전략이 필요하다.
+연결이 끊길 때마다 즉시 재연결을 시도하는 클라이언트를 다수 배포하면, 서버 재시작이나 일시적 장애 직후 모든 클라이언트가 동시에 재연결을 시도하는 "재연결 폭풍(reconnect storm)"이 발생해 서버가 복구되자마자 다시 과부하로 쓰러질 수 있다. 브라우저의 `WebSocket` API는 자동 재연결을 제공하지 않으므로, 재연결이 필요한 앱에서는 `close` 이후 지수 백오프와 지터(jitter)를 적용한다. 프로토콜의 Ping/Pong은 브라우저가 처리하며 JavaScript `message` 이벤트로 전달되지 않는다. 앱의 연결 상태나 처리 가능 여부를 확인해야 하면 별도의 애플리케이션 메시지를 사용한다.
 
 ### Q. gRPC의 스트리밍 RPC와 WebSocket은 둘 다 지속 연결·양방향 통신을 지원하는데 언제 무엇을 선택하는가?
 gRPC 스트리밍은 강타입 스키마(protobuf)와 서비스 간 RPC 의미론에 최적화돼 있어 내부 마이크로서비스 간 통신에 적합하고, WebSocket은 브라우저를 포함한 임의의 클라이언트와의 실시간 상호작용에 적합하다. 브라우저는 gRPC를 네이티브로 호출할 수 없어(gRPC-Web 프록시 필요) 웹 클라이언트 대상 실시간 기능은 WebSocket이 기본 선택지가 된다. 자세한 비교는 [[REST와 GraphQL과 gRPC 비교]] 참고.
@@ -94,7 +94,7 @@ gRPC 스트리밍은 강타입 스키마(protobuf)와 서비스 간 RPC 의미�
 
 ## 참고 자료
 
-- [RFC 6455: WebSocket](https://www.rfc-editor.org/rfc/rfc6455.html) — HTTP/1.1 handshake·16바이트 nonce·masking·control frame.
+- [RFC 6455 WebSocket](https://www.rfc-editor.org/rfc/rfc6455.html) — §4.1·§4.2.2의 HTTP/1.1 핸드셰이크 필수 헤더·16바이트 nonce·클라이언트 응답 검증, §5.3·§5.5의 마스킹·제어 프레임.
 - [RFC 8441: WebSockets over HTTP/2](https://www.rfc-editor.org/rfc/rfc8441.html) — extended CONNECT.
 - [RFC 9220: WebSockets with HTTP/3](https://www.rfc-editor.org/rfc/rfc9220.html) — HTTP/3 extended CONNECT.
 - [Spring Framework STOMP Token Authentication](https://docs.spring.io/spring-framework/reference/web/websocket/stomp/authentication-token-based.html) — 7.0 계열 ChannelInterceptor 인증 순서.
@@ -102,5 +102,5 @@ gRPC 스트리밍은 강타입 스키마(protobuf)와 서비스 간 RPC 의미�
 - [Spring Framework 외부 브로커](https://docs.spring.io/spring-framework/reference/web/websocket/stomp/handle-broker-relay.html) — Spring의 외부 STOMP 브로커 릴레이.
 - [성능·확장 안내](https://docs.spring.io/spring-framework/reference/web/websocket/stomp/configuration-performance.html) — simple broker의 다중 인스턴스 한계·성능과 확장.
 - [OWASP WebSocket Security Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/WebSocket_Security_Cheat_Sheet.html) — 연결 인증 수명·로그아웃 시 종료·메시지별 인가 설계.
-- [RFC 6455 §4.1·4.2.2](https://www.rfc-editor.org/rfc/rfc6455.html#section-4.1) — HTTP/1.1 핸드셰이크 필수 헤더와 클라이언트 응답 검증.
-- [WHATWG HTML §9.2.3–9.2.4](https://html.spec.whatwg.org/multipage/server-sent-events.html#the-last-event-id-header) — EventSource 재연결·Last-Event-ID 전달; 서버 이벤트 보관·복구 계약과 구분.
+- [WHATWG WebSockets](https://websockets.spec.whatwg.org/) — 브라우저 연결 종료 이벤트와 JavaScript에 노출되지 않는 Ping/Pong 제어 프레임.
+- [WHATWG HTML §9.2](https://html.spec.whatwg.org/multipage/server-sent-events.html) — EventSource 재연결·`Last-Event-ID` 초기화 및 `204` 처리.

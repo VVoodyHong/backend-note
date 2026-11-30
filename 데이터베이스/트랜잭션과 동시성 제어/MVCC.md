@@ -2,7 +2,7 @@
 category: "데이터베이스/트랜잭션과 동시성 제어"
 tags: ["database", "mvcc", "동시성제어", "transaction", "스냅샷격리"]
 aliases: ["Multi-Version Concurrency Control", "다중 버전 동시성 제어"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # MVCC
@@ -54,6 +54,8 @@ PostgreSQL 18의 `TRUNCATE`와 테이블을 재작성하는 일부 `ALTER TABLE`
 
 A가 이미 대상 테이블을 읽었다면 `ACCESS SHARE` 잠금 때문에 B의 DDL이 A 종료까지 기다리므로 조건이 다르다. 따라서 여러 테이블을 일관된 시점으로 읽는 리포트가 실행 중일 때, 참조 테이블을 `TRUNCATE` 후 다시 채우는 배치를 일반 `DELETE`와 같은 가시성으로 취급하면 안 된다. DDL·전체 교체 배치와 장기 스냅샷의 겹침을 배포·배치 설계에서 검토한다. 모든 `ALTER TABLE`이 테이블을 재작성하는 것은 아니다.
 
+PostgreSQL 19의 `REPACK (CONCURRENTLY)`에도 같은 가시성 예외가 있다. 이 옵션은 파일을 재작성하는 동안 일반 읽기·쓰기를 허용하지만, 커밋 전에 스냅샷을 확보하고 재작성 대상은 읽지 않은 트랜잭션에서 커밋 후 처음 조회하면 테이블이 비어 보일 수 있다. 재작성 시점과 장기 리포트의 겹침은 [[VACUUM과 오토바큠]]의 운영 조건을 함께 확인한다.
+
 ## 심화 Q&A
 
 ### Q. PostgreSQL은 왜 VACUUM이라는 별도 프로세스가 반드시 필요한가?
@@ -90,4 +92,5 @@ A. 다르다. MVCC는 DBMS 엔진 내부의 동시성 제어 메커니즘으로,
 - [InnoDB Multi-Versioning](https://dev.mysql.com/doc/refman/8.4/en/innodb-multi-versioning.html) — MySQL 8.4: undo 이전 버전 및 purge.
 - [Hibernate Optimistic Locking](https://docs.hibernate.org/orm/7.1/userguide/html_single/#locking-optimistic) — Hibernate ORM 7.1: 버전 검사.
 - [PostgreSQL 18 MVCC Caveats](https://www.postgresql.org/docs/18/mvcc-caveats.html) — TRUNCATE·테이블 재작성 DDL의 가시성 예외와 ACCESS SHARE 조건.
+- [PostgreSQL 19 MVCC Caveats](https://www.postgresql.org/docs/19/mvcc-caveats.html) — `REPACK (CONCURRENTLY)`의 재작성 전 스냅샷 가시성 예외.
 - [PostgreSQL 18 TRUNCATE](https://www.postgresql.org/docs/18/sql-truncate.html) — ACCESS EXCLUSIVE 잠금·MVCC 비안전성·트랜잭션 롤백 가능성의 구분.

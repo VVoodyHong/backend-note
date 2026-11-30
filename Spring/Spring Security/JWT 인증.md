@@ -1,7 +1,7 @@
 ---
 category: "Spring/Spring Security"
 tags: ["spring", "jwt", "spring-security", "stateless-auth", "token"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # JWT 인증
@@ -54,22 +54,30 @@ spring:
 
 issuer-uri를 사용하면 발급자 검증을 포함한 디코더를 구성하며, audiences로 이 API의 수신 대상을 제한한다. 허용 알고리즘·신뢰할 키·필수 클레임·시간 허용 오차는 발급 계약에 맞춘다. 잘못된 Bearer 토큰은 인증 실패로 처리하고, 커스텀 필터를 쓰더라도 예외와 SecurityContext 정리를 빠뜨리지 않는다.
 
-**시간 검증과 필수값 검증은 다르다.** Security 7.1.1의 기본 `JwtTimestampValidator`는 존재하는 `exp`·`nbf`의 시간을 검사하지만 두 클레임이 빠진 토큰도 허용한다. 유효기간이 필수인 Access Token 계약이라면 누락도 거부하는 검증기를 추가하고, 기존 발급자·시간·수신 대상 검증을 대체해 없애지 않는다. ID Token을 Access Token으로 받아들이지 않도록 토큰 용도도 확인한다.
+### 발급자 메타데이터 조회와 키 로딩
 
-`NimbusJwtDecoder.setJwtValidator(...)`는 검증기를 추가하는 API가 아니라 기존 클레임 검증기를 **교체**한다. 예를 들어 aud만 검사하는 검증기로 바꾸면 기본 시간 검사나 기존 issuer 검사가 사라질 수 있다. 서명 검증은 별도 단계로 유지되므로 “정상 서명 토큰이 통과한다”는 시험만으로 이 누락을 찾을 수 없다. 다음은 신뢰할 키로 이미 구성된 `NimbusJwtDecoder decoder`에 일반 JWT 계약을 연결하는 예다(Security 7.1.1).
+Spring Security 7.2의 기본 Servlet 리소스 서버 자동 구성은 `issuer-uri`의 메타데이터 탐색을 첫 JWT 인증 요청까지 지연할 수 있다. 따라서 애플리케이션 기동이 끝났어도 첫 보호 요청이 발급 서버 장애나 네트워크 지연의 영향을 받을 수 있다. 사용자 `JwtDecoder` 빈을 등록했다면 그 빈을 만드는 시점과 초기화 경로를 따로 확인한다.
+
+신뢰하는 키 집합 주소를 알고 있으면 `issuer-uri`와 `jwk-set-uri`를 함께 제공한다. 키 주소를 직접 지정하면 발급자 메타데이터를 통해 키 주소를 찾는 단계가 빠지고, `issuer-uri`로 `iss` 검증은 유지된다. 실제 검증에 필요한 키 조회와 회전 의존성까지 사라지는 것은 아니다.
+
+**시간 검증과 필수값 검증은 다르다.** Security 7.1.1·7.2.0의 `JwtTimestampValidator`는 존재하는 `exp`·`nbf`를 기본 60초의 시간 오차(clock skew)를 두고 검사하며, 기본 설정에는 두 클레임의 누락을 거부하는 규칙이 없다. Access Token 계약에서 만료 시점이 필수라면 누락도 거부하도록 설정한다. 토큰 용도를 확인해 ID Token이 Access Token으로 해석되지 않게 한다.
+
+`NimbusJwtDecoder.setJwtValidator(...)`는 설정된 클레임 검증기 전체를 교체한다. 새 검증기 조합에도 발급자·시간·수신 대상과 필요한 토큰 유형 검증을 포함한다. 다음 예제는 신뢰할 키로 이미 구성한 디코더에 Security 7.1.1·7.2.0의 검증기를 연결한다.
 
 ```java
-var requireExpiry = new JwtTimestampValidator();
-requireExpiry.setAllowEmptyExpiryClaim(false); // 이 API의 Access Token 계약
-var audienceValidator = new JwtClaimValidator<List<String>>("aud",
+var timestamps = new JwtTimestampValidator();
+timestamps.setAllowEmptyExpiryClaim(false); // 이 API의 Access Token 계약
+var audienceValidator = new JwtClaimValidator<Collection<String>>("aud",
     values -> values != null && values.contains(expectedAudience));
-decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(
-    JwtValidators.createDefaultWithIssuer(expectedIssuer),
+decoder.setJwtValidator(JwtValidators.createDefaultWithValidators(List.of(
+    new JwtIssuerValidator(expectedIssuer),
     audienceValidator,
-    requireExpiry));
+    timestamps)));
 ```
 
-`expectedIssuer`·`expectedAudience`는 서버의 신뢰 설정에서 얻는다. 예제는 exp를 필수로 하고 nbf 누락은 허용한다. 토큰 프로파일에 따라 typ·추가 필수 클레임 검증도 유지하며, 만료·잘못된 발급자·수신 대상 누락/불일치·필수 exp 누락을 각각 테스트한다.
+`expectedIssuer`·`expectedAudience`는 서버의 신뢰 설정에서 얻는다. 기본 클레임 변환기는 문자열 하나로 받은 `aud`도 문자열 컬렉션으로 정규화한다. 위 조합은 표준 검증을 유지하면서 전달한 `JwtTimestampValidator`를 사용한다. 기본 시간 검증기와 별도의 시간 검증기를 함께 등록하면 두 시간 조건이 모두 적용되므로, 허용 오차는 이 검증기 하나에서 정한다.
+
+예제는 `exp`를 필수로 검사하고 `nbf`의 누락은 허용한다. 발급 계약에서 `nbf`도 필수라면 `setAllowEmptyNotBeforeClaim(false)`를 적용한다. 테스트에서는 `setClock()`으로 현재 시각을 고정해 `exp`·`nbf`의 허용 범위 안팎과 필수값 누락, 발급자·수신 대상 불일치를 각각 확인한다.
 
 서명 알고리즘은 대칭키 방식(HS256 등, 서버가 하나의 비밀키로 서명·검증 모두 수행)과 비대칭키 방식(RS256/ES256 등, 개인키로 서명하고 공개키로 검증)으로 나뉜다. 마이크로서비스 환경에서는 인증 서버만 개인키를 갖고 리소스 서버들은 공개키로 검증하는 비대칭키 방식이 키 노출 위험을 줄여 더 널리 쓰인다.
 
@@ -108,13 +116,13 @@ A. 일부 JWT 라이브러리 구현체가 header의 `alg` 값을 클라이언�
 
 ## 참고 자료
 
-적용 범위: JWT RFC 7519·8725, Spring Security 7.1.1 Resource Server.
+적용 범위: JWT RFC 7519·8725, Spring Security 7.1.1·7.2.0의 검증기와 7.2.0의 Servlet Resource Server 키 탐색 구성.
 
 - [JWT 명세](https://www.rfc-editor.org/rfc/rfc7519.html) — JWS/JWE와 클레임.
 - [JWT 보안 권고](https://www.rfc-editor.org/rfc/rfc8725.html) — 알고리즘·발급자·수신 대상 검증.
-- [Spring Resource Server JWT](https://docs.spring.io/spring-security/reference/servlet/oauth2/resource-server/jwt.html) — 인증 필터 경로와 issuer/audience 설정.
+- [Spring Resource Server JWT 7.2.0](https://github.com/spring-projects/spring-security/blob/7.2.0/docs/modules/ROOT/pages/servlet/oauth2/resource-server/jwt.adoc) — 기본 디코더의 지연 탐색, JWK Set 주소 직접 지정과 `iss` 검증 유지, 기본 검증기와 추가 검증기의 결합.
 - [OAuth 보안 권고](https://www.rfc-editor.org/rfc/rfc9700.html) — refresh token 회전과 재사용 탐지.
-- [JwtTimestampValidator 7.1.1 소스](https://raw.githubusercontent.com/spring-projects/spring-security/7.1.1/oauth2/oauth2-jose/src/main/java/org/springframework/security/oauth2/jwt/JwtTimestampValidator.java) — exp/nbf 누락 허용 기본값과 시간 비교.
+- [JwtTimestampValidator 7.1.1 소스](https://raw.githubusercontent.com/spring-projects/spring-security/7.1.1/oauth2/oauth2-jose/src/main/java/org/springframework/security/oauth2/jwt/JwtTimestampValidator.java) — exp/nbf 누락 옵션, 기본 시간 오차와 Clock 설정.
 - [NimbusJwtDecoder 7.1.1 소스](https://github.com/spring-projects/spring-security/blob/7.1.1/oauth2/oauth2-jose/src/main/java/org/springframework/security/oauth2/jwt/NimbusJwtDecoder.java) — 검증기 교체 및 서명·클레임 처리 단계.
-- [JwtValidators 7.1.1 소스](https://github.com/spring-projects/spring-security/blob/7.1.1/oauth2/oauth2-jose/src/main/java/org/springframework/security/oauth2/jwt/JwtValidators.java) — 기본 검증과 발급자 검증 조합.
-- [Resource Server JWT 사용자 검증기](https://docs.spring.io/spring-security/reference/servlet/oauth2/resource-server/jwt.html#_configuring_a_custom_validator) — 기존 검증기와 추가 검증기의 명시적 결합.
+- [JwtValidators 7.1.1 소스](https://github.com/spring-projects/spring-security/blob/7.1.1/oauth2/oauth2-jose/src/main/java/org/springframework/security/oauth2/jwt/JwtValidators.java) — 전달한 시간 검증기와 기본 검증을 조합하는 경로.
+- [MappedJwtClaimSetConverter 7.2.0 소스](https://raw.githubusercontent.com/spring-projects/spring-security/7.2.0/oauth2/oauth2-jose/src/main/java/org/springframework/security/oauth2/jwt/MappedJwtClaimSetConverter.java) — 기본 `aud` 변환.

@@ -1,7 +1,7 @@
 ---
 category: "Spring/배치와 스케줄링"
 tags: ["spring", "spring-scheduling", "taskscheduler", "virtual-thread", "distributed-lock", "배치"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Spring Scheduling
@@ -45,7 +45,7 @@ public TaskScheduler taskScheduler() {
 
 ### 리액티브 작업은 메서드 호출과 구독 시점이 다르다
 
-Framework 6.1+는 리액티브 `@Scheduled` 메서드를 호출해 Publisher를 한 번 얻고 매 실행 시 그 Publisher에 다시 구독한다. 실행마다 읽어야 하는 시간·토큰·조회 결과를 메서드 조립 시점에 고정하지 않는다.
+Framework 6.1부터 리액티브 `@Scheduled`는 예약 선언마다 메서드를 한 번 호출해 Publisher를 얻고, 해당 트리거가 실행될 때 그 Publisher에 다시 구독한다. 같은 메서드에 `@Scheduled`를 여러 번 선언하면 각 예약이 독립적으로 이 과정을 거친다. 실행마다 읽어야 하는 시간·토큰·조회 결과는 구독 시점에 얻는다.
 
 ```java
 @Scheduled(fixedDelay = 10_000)
@@ -54,7 +54,9 @@ public Mono<Void> refresh() {
 }
 ```
 
-`Mono.defer`의 함수는 구독마다 실행된다. 직접 `subscribe()`를 호출해 작업을 분리하지 않고 Publisher를 반환해야 스케줄러가 완료·오류를 관찰할 수 있다. 리액티브 `fixedDelay`는 완료 후 지연 의미를 지키기 위해 구독 완료를 기다린다. 끝나지 않는 Publisher는 다음 실행도 막는다. `CompletableFuture`처럼 지연 구독을 지원하지 않는 반환 타입은 리액티브 Scheduled 대상으로 지원되지 않는다.
+`Mono.defer`의 함수는 구독마다 실행된다. 작업의 완료·오류를 스케줄러가 관찰할 수 있도록 Publisher를 반환한다. 리액티브 `fixedDelay`는 완료 후 지연을 지키기 위해 구독이 끝날 때까지 기다린다. 끝나지 않는 Publisher는 다음 실행도 막는다. `fixedRate`의 예약 실행은 구독을 시작하고 돌아올 수 있어, 단일 스레드 스케줄러에 한 번 등록한 작업도 앞선 구독이 진행 중일 때 다시 구독할 수 있다. `CompletableFuture`처럼 지연 구독을 지원하지 않는 반환 타입은 리액티브 Scheduled 대상으로 지원되지 않는다.
+
+`ScheduledTask.cancel(false)`는 이후 예약 실행을 취소한다. 이미 시작된 구독은 그대로 진행할 수 있다. 빈 제거 또는 컨텍스트 종료 시 스프링은 추적하던 활성 구독에도 취소를 전달한다.
 
 ## 실무 관점
 - **완료와 취소의 대상**: Framework 7.0.9의 `SimpleAsyncTaskScheduler.schedule(Runnable, Instant)`가 반환한 `ScheduledFuture`는 실행 스레드로의 전달 완료를 나타낸다. `get()`이 반환되어도 본문은 실행 중일 수 있고 이미 전달된 작업을 그 Future의 취소로 중단한다고 가정하지 않는다. 실제 업무 완료·실패는 별도로 추적한다. `ThreadPoolTaskScheduler`의 같은 단발 API는 본문 완료까지 Future가 기다린다.
@@ -62,12 +64,13 @@ public Mono<Void> refresh() {
 - 기본 단일 스레드 스케줄러 풀 크기를 그대로 방치하면, 스케줄 작업 하나가 예상보다 오래 걸릴 때(외부 API 응답 지연 등) 다른 모든 스케줄 작업이 함께 밀리는 장애가 흔하다. 운영 전 반드시 풀 크기와 각 작업의 예상 실행 시간을 점검해야 한다.
 - 일반 반복 Runnable 작업은 기본 오류 핸들러가 실패를 기록하고 후속 실행을 유지한다. 오류를 재던지는 사용자 ErrorHandler는 주기 작업을 중단시킬 수 있다. 6.1 이후 리액티브 Scheduled의 onError는 WARN으로 기록·회복되며 이 ErrorHandler 경로를 사용하지 않는다. 실패 지표와 알림을 실행 모델별로 연결한다.
 - 장시간 배치성 작업은 `@Scheduled`보다 별도 배치 프레임워크(Spring Batch)나 외부 스케줄러(Kubernetes CronJob, Airflow)로 분리하는 것이 낫다. `@Scheduled`는 애플리케이션 프로세스와 생명주기를 공유하므로, 배포로 인한 재시작이 실행 중인 배치를 그대로 끊어버릴 수 있다.
+- **배포 설정으로 cron 비활성화** — `@Scheduled(cron = "${jobs.cleanup.cron:-}")`처럼 기본값을 `-`로 두면 프로퍼티가 없을 때 해당 cron을 등록하지 않는다. `Scheduled.CRON_DISABLED`는 Framework 5.1부터 지원한다. 등록 여부는 컨텍스트를 초기화할 때 결정되므로 실행 중 프로퍼티를 변경하려면 예약을 다시 등록하는 경계가 필요하다.
 - cron의 `zone`을 생략하면 스케줄러가 사용하는 시간대를 따른다. 기본 구성에서는 시스템 기본 시간대의 영향을 받지만 사용자 정의 Clock을 사용하는 경우도 있으므로 `zone`을 명시하고 배포 환경을 확인한다. 일광 절약 시간(DST) 전환이 있는 시간대는 존재하지 않거나 반복되는 지역 시각을 `CronExpression.next`로 점검한다. 업무 날짜별 실행 완료 기록과 멱등 키로 누락·중복을 별도로 관리한다.
 
 ## 심화 Q&A
 
 ### Q. `fixedRate`로 등록한 작업이 실행 시간보다 주기가 짧을 때 실제로는 어떻게 동작하는가?
-A. ThreadPoolTaskScheduler는 ScheduledThreadPoolExecutor를 사용하므로 하나의 scheduleAtFixedRate 등록은 풀 크기와 무관하게 중첩되지 않는다. 실행 시간이 길면 다음 실행이 늦어지고 밀린 실행을 바로 수행할 수 있어 종료 후 간격을 두는 fixedDelay와 다르다. 서로 다른 등록·반복 애노테이션·Async 위임·SimpleAsyncTaskScheduler에서는 같은 메서드도 겹칠 수 있다.
+A. ThreadPoolTaskScheduler는 ScheduledThreadPoolExecutor를 사용하므로 하나의 고정 주기 등록에서 동기 Runnable 실행끼리는 중첩되지 않는다. 실행 시간이 길면 다음 실행이 늦어지고 밀린 실행을 바로 수행할 수 있다. 리액티브 반환, 비동기 실행기로 위임, 별도 등록에서는 위임된 작업의 수명에 따라 겹칠 수 있다.
 
 ### Q. 여러 인스턴스로 스케일 아웃된 환경에서 특정 스케줄 작업만 한 인스턴스에서 실행되도록 보장하는 방법은?
 A. 대표적으로 ShedLock 같은 라이브러리로 DB/Redis 기반 분산 락을 걸어 락을 선점한 인스턴스만 실행하게 하거나, Quartz를 JDBC JobStore로 클러스터링해 Quartz 자체의 트리거 획득(acquire) 메커니즘에 위임하는 방법이 있다. Kubernetes 환경이라면 애플리케이션 스케줄링 자체를 걷어내고 `CronJob` 리소스로 별도 파드를 주기 실행시키는 방식도 널리 쓰인다.
@@ -92,15 +95,17 @@ A. 스케줄 작업이 애플리케이션과 동일한 커넥션 풀(예: Hikari
 
 ## 참고 자료
 
-적용 범위: Framework 6.1–7.0·7.0.9, JDK 25 ScheduledThreadPoolExecutor, Boot 4.1.1 스케줄러 구성.
+적용 범위: Framework 6.1–7.1, JDK 25 ScheduledThreadPoolExecutor, Boot 4.1.1 스케줄러 구성. 리액티브 구독과 취소는 Framework 7.0.9·7.1.0 기준.
 
-- [Spring Scheduling](https://docs.spring.io/spring-framework/reference/integration/scheduling.html) — 스케줄러·비동기·리액티브·가상 스레드와 실행기 정책.
+- [Spring Scheduling — Framework 7.0.9](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.0.9/framework-docs/modules/ROOT/pages/integration/scheduling.adoc) — 스케줄러·비동기·리액티브·가상 스레드와 실행기 정책.
 - [ScheduledThreadPoolExecutor](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/ScheduledThreadPoolExecutor.html) — 동일 주기 작업의 중첩 금지.
-- [ExecutorConfigurationSupport](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/scheduling/concurrent/ExecutorConfigurationSupport.html) — 6.2 virtualThreads API.
-- [SimpleAsyncTaskScheduler](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/scheduling/concurrent/SimpleAsyncTaskScheduler.html) — fixed-delay 실행 방식.
-- [Scheduled 7.0.9 API](https://docs.spring.io/spring-framework/docs/7.0.9/javadoc-api/org/springframework/scheduling/annotation/Scheduled.html) — 반복 구독·fixedDelay 완료 대기·zone 기본값.
+- [ExecutorConfigurationSupport 7.0.9 API](https://docs.spring.io/spring-framework/docs/7.0.9/javadoc-api/org/springframework/scheduling/concurrent/ExecutorConfigurationSupport.html) — 6.2에 추가된 `setVirtualThreads`.
+- [Scheduled 7.0.9 API](https://docs.spring.io/spring-framework/docs/7.0.9/javadoc-api/org/springframework/scheduling/annotation/Scheduled.html) — 반복 선언, `CRON_DISABLED` 도입, 리액티브 재구독·fixedDelay 완료 대기·zone 기본값.
+- [ScheduledAnnotationBeanPostProcessor 7.1.0 소스](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-context/src/main/java/org/springframework/scheduling/annotation/ScheduledAnnotationBeanPostProcessor.java) — 선언별 작업과 빈 제거·컨텍스트 종료 시 활성 구독 취소.
+- [ScheduledAnnotationReactiveSupport 7.1.0](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-context/src/main/java/org/springframework/scheduling/annotation/ScheduledAnnotationReactiveSupport.java) — 재구독 실행과 fixedDelay의 완료 대기.
+- [ScheduledTask 7.1.0](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-context/src/main/java/org/springframework/scheduling/config/ScheduledTask.java) — 예약 Future를 취소하는 `cancel(false)`.
 - [CronExpression 7.0.9 API](https://docs.spring.io/spring-framework/docs/7.0.9/javadoc-api/org/springframework/scheduling/support/CronExpression.html) — cron 6필드·요일 번호와 next API.
-- [Boot task execution and scheduling](https://docs.spring.io/spring-boot/reference/features/task-execution-and-scheduling.html) — 스케줄러 자동 구성과 가상 스레드.
+- [Task Execution and Scheduling — Boot 4.1.1](https://raw.githubusercontent.com/spring-projects/spring-boot/v4.1.1/documentation/spring-boot-docs/src/docs/antora/modules/reference/pages/features/task-execution-and-scheduling.adoc) — 스케줄러 자동 구성과 가상 스레드.
 - [SimpleAsyncTaskScheduler 7.0.9 소스](https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-context/src/main/java/org/springframework/scheduling/concurrent/SimpleAsyncTaskScheduler.java) — triggerExecutor/fixedDelayExecutor 분리와 작업 전달 경계.
-- [SimpleAsyncTaskScheduler 7.0.9 API](https://docs.spring.io/spring-framework/docs/7.0.9/javadoc-api/org/springframework/scheduling/concurrent/SimpleAsyncTaskScheduler.html) — 반환 Future의 작업 전달 완료 의미.
+- [SimpleAsyncTaskScheduler 7.0.9 API](https://docs.spring.io/spring-framework/docs/7.0.9/javadoc-api/org/springframework/scheduling/concurrent/SimpleAsyncTaskScheduler.html) — fixed-delay 실행 방식과 반환 Future의 작업 전달 완료 의미.
 - [ThreadPoolTaskScheduler 7.0.9 API](https://docs.spring.io/spring-framework/docs/7.0.9/javadoc-api/org/springframework/scheduling/concurrent/ThreadPoolTaskScheduler.html) — 스케줄러 스레드의 실행과 반환 Future의 본문 완료 의미.

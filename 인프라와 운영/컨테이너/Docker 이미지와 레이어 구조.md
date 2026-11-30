@@ -1,7 +1,7 @@
 ---
 category: "인프라와 운영/컨테이너"
 tags: ["operations", "docker", "container", "이미지빌드", "devops"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Docker 이미지와 레이어 구조
@@ -14,7 +14,7 @@ Docker 이미지(image)는 컨테이너 실행에 필요한 파일시스템과 �
 ## 동작 원리 / 구조
 
 ### 레이어와 캐시
-빌드 작업은 입력·명령·의존성으로 캐시 여부를 결정하고, 산출물은 다이제스트(digest, 내용 해시)로 식별한다. 캐시가 유효하려면 이전 레이어까지 동일하고, 현재 명령어(및 `COPY`/`ADD`의 경우 대상 파일 내용)도 동일해야 한다. 일반적인 순차 단계에서는 그 결과에 의존하는 이후 단계도 다시 실행된다. BuildKit의 독립 stage나 COPY --link 같은 경로까지 모든 캐시가 사라지는 것은 아니다.
+빌드 작업은 입력·명령·의존성으로 캐시 여부를 결정하고, 산출물은 다이제스트(digest, 내용 해시)로 식별한다. 캐시가 유효하려면 이전 레이어까지 동일하고, 현재 명령어와 해당 명령어가 참조하는 입력의 캐시 키도 일치해야 한다. 일반적인 순차 단계에서는 그 결과에 의존하는 이후 단계도 다시 실행된다. BuildKit의 독립 stage나 COPY --link 같은 경로까지 모든 캐시가 사라지는 것은 아니다.
 
 ```dockerfile
 FROM eclipse-temurin:21-jre-jammy
@@ -34,6 +34,10 @@ graph TD
     D --> E[Container Writable Layer]
 ```
 
+### 레이어 다이제스트와 DiffID
+
+OCI 이미지 명세 1.1.1에서 매니페스트의 레이어 다이제스트는 전송하는 blob 바이트의 해시이고, 이미지 config의 `rootfs.diff_ids`는 압축을 푼 tar 바이트의 해시를 레이어 적용 순서로 담는다. 같은 tar라도 gzip 헤더가 달라지면 레이어와 매니페스트의 다이제스트가 바뀔 수 있다. 반대로 파일 내용이 같아도 tar 안의 수정 시각 같은 메타데이터가 바뀌면 DiffID도 바뀐다. 동일한 레이어들을 적용 순서까지 식별하는 값은 ChainID다.
+
 ### Copy-on-Write와 스토리지 드라이버
 컨테이너가 하위 레이어에 존재하는 파일을 처음 수정하면 하위 읽기 전용 레이어는 건드리지 않고, 해당 파일을 쓰기 가능 레이어로 복사한 뒤 수정하는 copy-on-write(CoW) 방식을 사용한다. 이 동작을 관리하는 것이 스토리지 드라이버(storage driver)이며, Docker Engine29.0+ 신규 설치의 기본은 containerd image store와 snapshotter다. 이전 버전에서 업그레이드한 설치는 명시적으로 바꾸기 전 overlay2 같은 기존 graph driver를 유지할 수 있다. 여러 이미지가 같은 base 레이어(예: 동일한 JRE 이미지)를 공유하면 디스크에는 해당 레이어가 한 번만 저장되고, 여러 컨테이너가 참조만 한다.
 
@@ -44,7 +48,7 @@ graph TD
 
 ## 실무 관점
 - **레이어 순서 최적화**: 변경 빈도가 낮은 것(OS 패키지 설치, 의존성 설치)을 앞쪽에, 변경 빈도가 높은 것(애플리케이션 코드)을 뒤쪽에 배치해 캐시 재사용률을 높인다. Spring Boot의 경우 의존성(`build.gradle`, `pom.xml`)을 먼저 `COPY`하고 의존성 다운로드를 수행한 뒤, 소스 코드를 나중에 `COPY`하는 방식이 표준 패턴이다.
-- **멀티스테이지 빌드(multi-stage build)**: 빌드 도구(Gradle, Maven)와 컴파일 산출물이 섞인 무거운 이미지를 그대로 배포하지 않도록, 빌드 스테이지와 런타임 스테이지를 분리해 최종 이미지에는 실행에 필요한 JRE와 산출물만 남긴다. Spring Boot는 `spring-boot:build-image`(Cloud Native Buildpacks)나 레이어드 JAR(조회한 Boot4.1.1은 jarmode=tools) 기능으로 의존성/리소스/애플리케이션 클래스를 별도 레이어로 분리해 재빌드 시 변경분만 새로 캐시하도록 지원한다.
+- **멀티스테이지 빌드(multi-stage build)**: 빌드 도구(Gradle, Maven)와 컴파일 산출물이 섞인 무거운 이미지를 그대로 배포하지 않도록, 빌드 스테이지와 런타임 스테이지를 분리해 최종 이미지에는 실행에 필요한 JRE와 산출물만 남긴다. Spring Boot 4.2.0은 `spring-boot:build-image`를 통한 클라우드 네이티브 빌드팩(Cloud Native Buildpacks) 빌드와 레이어드 JAR(layered JAR) 추출을 지원한다. Dockerfile에서 분리할 때는 `java -Djarmode=tools -jar application.jar extract --layers`로 추출하고, 각 디렉터리를 개별 `COPY`로 붙여 변경된 레이어만 다시 전송할 수 있다.
 - **흔한 실수**: `COPY . .`를 최상단에서 실행해 코드 한 줄만 바뀌어도 이후 의존성 설치 레이어까지 캐시가 깨지는 패턴. `.dockerignore`를 설정하지 않아 `.git`, `node_modules`, 빌드 산출물 등이 컨텍스트로 전송되며 빌드가 느려지고 이미지가 비대해지는 문제.
 - **이미지 크기와 보안**: 불필요한 레이어(디버그 도구, 캐시 파일)가 남으면 이미지가 커지고 공격 표면(attack surface)도 늘어난다. `alpine`이나 `distroless` 같은 경량 base 이미지, 멀티스테이지에서 최종 스테이지에 빌드 도구를 포함하지 않는 방식으로 대응한다.
 - **튜닝 포인트**: `RUN` 명령어를 `&&`로 묶어 하나의 레이어로 합치면 레이어 수와 중간 산출물을 줄일 수 있지만, 캐시 세분화(granularity)와는 트레이드오프가 있다. BuildKit의 캐시 마운트(`--mount=type=cache`)를 사용하면 Gradle/Maven 의존성 캐시를 레이어에 굽지 않고 빌드 간 재사용할 수 있다.
@@ -64,7 +68,7 @@ BuildKit 시크릿 마운트의 내용은 빌드 캐시 체크섬에 포함되�
 ## 심화 Q&A
 
 ### Q. `COPY`와 `ADD`는 캐시 무효화 관점에서 어떻게 다른가?
-A. 둘 다 대상 파일의 내용 해시를 기준으로 캐시 유효성을 판단하지만, `ADD`는 원격 URL 다운로드나 tar 자동 압축 해제 같은 부가 기능이 있어 그 결과물이 매 빌드마다 달라질 수 있는(예: URL 컨텐츠 변경) 리스크가 있다. 예측 가능한 캐시 동작을 원하면 `ADD`보다 `COPY`를 기본으로 쓰고, 압축 해제나 원격 다운로드가 필요한 경우에만 `ADD`를 명시적으로 사용하는 것이 권장된다.
+A. BuildKit에서 로컬 입력을 사용하는 `COPY`와 `ADD`는 내용과 권한 같은 파일 메타데이터를 캐시 판정에 사용한다. 수정 시각(`mtime`)만 바뀌면 캐시를 유지한다. 로컬 파일을 그대로 복사할 때는 `COPY`를 쓰고, 로컬 tar 자동 풀기나 원격 소스가 필요할 때 `ADD`를 사용한다. 원격 HTTP 파일의 내용까지 고정하려면 지원되는 Dockerfile 프런트엔드에서 `ADD --checksum=sha256:…`로 기대 다이제스트를 명시한다.
 
 ### Q. 같은 base 이미지를 쓰는 컨테이너 10개를 띄우면 디스크 사용량이 10배가 되는가?
 A. 아니다. 읽기 전용 레이어는 이미지 간, 컨테이너 간 공유되며 디스크에 한 번만 존재한다. 각 컨테이너는 자신만의 얇은 쓰기 가능 레이어만 추가로 사용하므로, 실제 디스크 증가분은 컨테이너별 변경 데이터 양에 비례한다. 다만 컨테이너 내에서 대용량 쓰기가 발생하면(예: 로그를 컨테이너 파일시스템에 직접 쌓는 경우) CoW 오버헤드와 쓰기 가능 레이어 크기가 커질 수 있다.
@@ -73,7 +77,7 @@ A. 아니다. 읽기 전용 레이어는 이미지 간, 컨테이너 간 공유�
 A. 일반 fat JAR를 통째로 `COPY`하면 애플리케이션 코드 한 줄만 바뀌어도 JAR 전체가 새 레이어로 취급되어 해당 JAR를 담은 레이어와 그에 의존하는 단계의 캐시가 무효화된다. Spring Boot의 레이어드 JAR 기능은 JAR 내부를 `dependencies`, `spring-boot-loader`, `snapshot-dependencies`, `application` 레이어로 나눠 각각 별도 Docker 레이어로 `COPY`하므로, 애플리케이션 코드 변경 시 `application` 레이어만 재빌드되고 의존성 레이어는 캐시가 유지된다.
 
 ### Q. 이미지 다이제스트(digest)와 태그(tag)의 차이는 무엇이며 왜 프로덕션에서 다이제스트 고정이 권장되는가?
-A. 태그(예: `myapp:latest`)는 특정 시점에 특정 이미지를 가리키는 가변 포인터일 뿐이라 같은 태그라도 나중에 다른 내용의 이미지로 덮어써질 수 있다. 다이제스트(`sha256:...`)는 이미지 매니페스트의 내용 해시라 불변(immutable)이다. 프로덕션 배포나 CI/CD에서는 태그가 아니라 다이제스트를 고정해 배포 재현성(reproducibility)을 보장하는 것이 안전하다.
+A. 태그(예: `myapp:latest`)는 레지스트리 정책에 따라 다른 이미지를 가리킬 수 있다. 다이제스트(`sha256:...`)는 매니페스트 또는 이미지 인덱스 내용의 해시다. 배포에서 다이제스트를 고정하면 참조 대상을 재현할 수 있다. 롤백하려면 그 대상과 레이어도 계속 가져올 수 있어야 한다. 예를 들어 ECR에서 이미지가 수명주기 정책으로 삭제되거나 아카이브되면 해당 다이제스트를 적어둬도 곧바로 가져올 수 없으므로 배포·롤백에 필요한 보존 기간을 맞춘다.
 
 ### Q. 멀티 아키텍처(multi-arch) 이미지는 레이어 구조와 어떤 관계가 있는가?
 A. 멀티 아키텍처 이미지는 하나의 이미지 인덱스(manifest list) 아래 아키텍처별(amd64, arm64 등) 매니페스트와 그에 대응하는 레이어 셋이 별도로 존재하는 구조다. 즉 아키텍처별 바이너리 레이어는 다르지만 동일한 내용의 리소스 레이어는 digest가 같으면 공유 가능하며, 클라이언트는 자신의 아키텍처에 맞는 매니페스트만 pull한다. `docker buildx`로 여러 아키텍처를 한 번에 빌드해 하나의 태그 아래 인덱스로 묶는 것이 일반적인 방식이다.
@@ -88,11 +92,14 @@ A. 쓰기 가능 레이어는 컨테이너에 귀속되며 재시작(`docker res
 
 ## 참고 자료
 
-- [OCI Image Manifest](https://github.com/opencontainers/image-spec/blob/v1.1.1/manifest.md) — image-spec v1.1.1·config/layer descriptors.
+- [OCI Image Manifest](https://github.com/opencontainers/image-spec/blob/v1.1.1/manifest.md) — 1.1.1의 이미지 config와 레이어 blob 디스크립터.
+- [OCI Image Configuration](https://github.com/opencontainers/image-spec/blob/v1.1.1/config.md#layer-diffid) — 1.1.1의 DiffID, 적용 순서를 반영하는 ChainID, `rootfs.diff_ids`.
+- [OCI Image Layer Filesystem Changeset](https://github.com/opencontainers/image-spec/blob/v1.1.1/layer.md#file-attributes) — 1.1.1 레이어 tar의 파일 속성과 미디어 유형.
+- [Docker 이미지 다운로드](https://docs.docker.com/reference/cli/docker/image/pull/) — 이미지 다이제스트로 참조 고정.
+- [ECR 수명주기 정책](https://docs.aws.amazon.com/AmazonECR/latest/userguide/LifecyclePolicies.html) — 삭제·아카이브 규칙과 인덱스가 참조하는 이미지의 처리.
 - [Docker containerd image store](https://docs.docker.com/engine/storage/containerd/) — Engine29.0+ 신규설치 기본.
 - [Docker Cache invalidation](https://docs.docker.com/build/cache/invalidation/) — 파일checksum·mtime 제외·RUN캐시; Dockerfile frontend docker/dockerfile:1·BuildKit의 시크릿 내용/속성 캐시 참여 차이.
 - [Docker Pruning](https://docs.docker.com/engine/manage-resources/pruning/) — dangling image·unused image·build cache 구분.
 - [Docker Build secrets](https://docs.docker.com/build/building/secrets/) — BuildKit RUN 시크릿 마운트 수명; 명령 출력·산출물 유출과 구분.
-- [Spring Boot Dockerfiles](https://docs.spring.io/spring-boot/reference/packaging/container-images/dockerfiles.html) — 4.1.1·jarmode=tools·layer extraction.
-- [Dockerfile reference: ENTRYPOINT](https://docs.docker.com/reference/dockerfile/#entrypoint) — Linux 컨테이너의 shell/exec ENTRYPOINT·PID 1·신호 전달.
-- [exec 형식 변수 치환](https://docs.docker.com/reference/dockerfile/#variable-substitution) — exec 형식의 리터럴 인자와 변수 치환; Linux 컨테이너 범위.
+- [Spring Boot Dockerfiles](https://docs.spring.io/spring-boot/reference/packaging/container-images/dockerfiles.html) — Boot 4.2.0의 `jarmode=tools` 레이어 추출과 별도 `COPY`.
+- [Dockerfile reference](https://docs.docker.com/reference/dockerfile/) — Dockerfile frontend `docker/dockerfile:1`의 `ADD` 로컬 tar 처리·HTTP `--checksum`, Linux 컨테이너의 exec/shell `ENTRYPOINT`와 변수 치환.

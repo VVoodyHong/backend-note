@@ -1,7 +1,7 @@
 ---
 category: "Spring/IoC와 DI"
 tags: ["spring", "applicationcontext", "ioc", "container"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # ApplicationContext
@@ -35,7 +35,7 @@ flowchart TD
 1. `BeanDefinition` 등록 — 컴포넌트 스캔, `@Configuration` 클래스 파싱, XML 등에서 Bean 메타데이터 수집.
 2. `BeanFactoryPostProcessor` 실행 — `BeanDefinition` 자체를 조작(예: `PropertySourcesPlaceholderConfigurer`가 `${}` 플레이스홀더 해석).
 3. Bean 인스턴스화 및 의존성 주입, `BeanPostProcessor` 체인 적용 ([[Bean 생명주기]] 참고).
-4. `ContextRefreshedEvent` 발행, 컨텍스트 refresh 완료. Spring Boot의 Runner 실행과 `ApplicationReadyEvent`는 이후 단계이므로 서비스 준비 완료와 동일시하지 않는다.
+4. `ContextRefreshedEvent`를 발행하고 컨텍스트 refresh를 마친다. Spring Boot 4.2에서는 이후 `ApplicationStartedEvent` → Runner 실행 → `ApplicationReadyEvent` 순으로 이어진다. 트래픽 수락 상태인 `ReadinessState.ACCEPTING_TRAFFIC`의 `AvailabilityChangeEvent`는 `ApplicationReadyEvent` 뒤에 발행된다. 컨텍스트가 초기화된 시점과 프로브가 트래픽 수락을 알리는 시점을 구분한다.
 
 ```java
 ApplicationContext context =
@@ -88,7 +88,7 @@ public class OrderCreatedListener {
 
 ## 참고 자료
 
-적용 범위: Spring Framework 7.0·7.0.9, Boot 3.5의 서버 예시와 3.4 이후 종료 기본값.
+적용 범위: Spring Framework 7.0·7.0.9, Boot 3.5의 서버 예시와 3.4 이후 종료 기본값, Boot 4.2의 기동 이벤트 순서.
 
 - [ApplicationContext API](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/context/ApplicationContext.html) — 상속 관계와 getAutowireCapableBeanFactory.
 - [Additional Capabilities](https://docs.spring.io/spring-framework/reference/core/beans/context-introduction.html) — 메시지·이벤트·리소스·계층 컨텍스트.
@@ -96,5 +96,5 @@ public class OrderCreatedListener {
 - [Graceful Shutdown](https://docs.spring.io/spring-boot/3.5/reference/web/graceful-shutdown.html) — 종료 중 새 요청 처리와 유예 시간.
 - [Spring Boot 3.4 Release Notes](https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-3.4-Release-Notes) — graceful shutdown 기본 활성화 시점.
 - [Common Application Properties](https://docs.spring.io/spring-boot/appendix/application-properties/index.html) — 종료 phase당 기본 시간과 shutdown hook.
-- [Boot application events](https://docs.spring.io/spring-boot/reference/features/spring-application.html) — runner와 ReadyEvent 순서.
+- [Boot application events](https://docs.spring.io/spring-boot/reference/features/spring-application.html#features.spring-application.application-events-and-listeners) — Boot 4.2의 컨텍스트 refresh, Runner, ReadyEvent와 트래픽 수락 상태 발행 순서.
 - [Boot 4 Migration Guide](https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.0-Migration-Guide) — Boot 4의 MockBean·SpyBean 제거.

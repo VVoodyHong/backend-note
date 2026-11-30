@@ -2,7 +2,7 @@
 category: "Java/테스트와 진단"
 tags: ["java", "jfr", "프로파일링", "jdk-mission-control", "성능진단"]
 aliases: ["Java Flight Recorder", "자바 플라이트 레코더"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # JFR과 프로파일링
@@ -28,14 +28,19 @@ graph LR
 java -XX:StartFlightRecording=filename=recording.jfr,duration=60s,settings=profile.jfc -jar app.jar
 
 # 실행 중인 프로세스에 동적으로 부착 (jcmd)
-jcmd <pid> JFR.start name=diag settings=profile duration=120s filename=diag.jfr
-jcmd <pid> JFR.dump name=diag filename=snapshot.jfr
-jcmd <pid> JFR.stop name=diag
+pid=12345  # jcmd -l 등으로 확인한 대상 JVM의 PID로 교체
+jcmd "$pid" JFR.start name=diag settings=profile duration=120s filename=diag.jfr
+jcmd "$pid" JFR.dump name=diag filename=snapshot.jfr
+jcmd "$pid" JFR.stop name=diag
 ```
 `default.jfc`는 오버헤드를 극도로 낮춘 상시 운영용 설정, `profile.jfc`는 더 많은 정보를 수집하는 단기 진단용 설정이다. JEP 328의 1%는 SPECjbb2015 기본 설정에서의 성공 목표이며 모든 워크로드·이벤트 조합의 보장이 아니다.
 
 ### 샘플링 정확도 개선(JDK 25)
 기존 JFR 실행 시간 프로파일링(execution sampling)은 세이프포인트(safepoint) 편향을 피하려고 비동기 스택 파싱을 했지만, 안전하지 않은 지점의 휴리스틱 파싱 때문에 안정성 문제가 있었다. JDK 25에 도입된 JEP 518(JFR Cooperative Sampling)은 "샘플 요청(시간 기반)"과 "스택 워킹(세이프포인트 기반)"을 두 단계로 분리해, 샘플 요청 때 대상 스레드를 잠깐 중단해 program counter와 stack pointer를 기록하고 다시 실행한 뒤 다음 세이프포인트에서 스택을 재구성하는 방식으로 바꿨다. 같은 릴리스의 JEP 509(JFR CPU-Time Profiling)는 벽시계 시간이 아닌 실제 CPU 소모 시간 기준 프로파일링을 실험적으로 지원하며 `jdk.CPUTimeSample` 이벤트는 기본 비활성이다. 이를 활성화하면, I/O 대기가 긴 스레드와 CPU를 실제로 많이 쓰는 스레드를 구분해준다. 다만 스레드별 CPU 시간 타이머를 얻기 위해 리눅스 전용 API를 사용하므로 이 기능은 리눅스에서만 동작하며, Windows/macOS에서는 쓸 수 없다.
+
+### 가상 스레드를 멈춘 네이티브 호출
+
+HotSpot 25·27에서 외부 함수 호출이 Java 콜백으로 돌아와 `LockSupport.park()`에 도달하면 `jdk.VirtualThreadPinned`에 대기 동작(`blockingOperation`)과 원인(`pinnedReason`)이 표시될 수 있다. 외부 함수 내부에서만 `nanosleep()`하는 경우에는 캐리어가 묶여도 Java park 이벤트가 생기지 않을 수 있다. 이벤트가 없는데 실행이 밀리면 가상 스레드 덤프와 캐리어 상태도 확인한다. [[힙덤프와 스레드덤프 분석#가상 스레드 덤프와 JSON 형식]] 참고.
 
 ### 민감정보 가림의 범위(JDK 27)
 JDK 27(JEP 536)은 일부 명령행 인자와 최초 환경 변수·시스템 속성 값을 프로세스 안에서 가린다. `-XX:FlightRecorderOptions:redact-key=+audit.hidden`처럼 `+` 접두어를 쓰면 기본 키 필터에 애플리케이션 필터를 추가할 수 있다. `+` 없이 지정하면 기본 필터를 교체하므로 의도하지 않은 노출이 없는지 확인한다.
@@ -45,6 +50,8 @@ JDK 27(JEP 536)은 일부 명령행 인자와 최초 환경 변수·시스템 �
 ### 이벤트 스트리밍
 ```java
 try (RecordingStream rs = new RecordingStream()) {
+    rs.setMaxAge(Duration.ofMinutes(5));
+    rs.setMaxSize(64L * 1024 * 1024);
     rs.enable("jdk.GCPhasePause").withThreshold(Duration.ofMillis(100));
     rs.onEvent("jdk.GCPhasePause", event -> {
         if (event.getDuration().toMillis() > 500) {
@@ -54,7 +61,7 @@ try (RecordingStream rs = new RecordingStream()) {
     rs.start();
 }
 ```
-JDK 14부터 제공되는 Event Streaming API로 JFR 이벤트를 실시간으로 소비해, 자체 모니터링/알림 파이프라인에 연동할 수 있다.
+JDK 14부터 제공되는 Event Streaming API로 JFR 이벤트를 소비할 수 있다. Java SE 25의 `start()`는 호출 스레드에서 콜백을 처리하므로 계속 수집할 동안 그 스레드를 점유한다. 별도 스레드에서 처리하려면 `startAsync()`를 호출하고, 녹화 객체를 유지하다 종료 시 `close()`로 자원을 정리한다. 예제의 `alert`는 감시 코드에서 제공하는 알림 함수다.
 
 ## 실무 관점
 - 전통적인 프로파일러(agent 기반, bytecode instrumentation)는 오버헤드가 커서 운영 환경에서 상시 가동이 부담스럽지만, JFR은 `default.jfc` 기준 오버헤드가 매우 낮아 운영 서버에 상시 켜두고 장애 발생 시점의 레코딩을 그대로 분석하는 전략이 가능하다.
@@ -89,7 +96,7 @@ A. 기존 실행 시간 샘플링은 고정 주기(예: 20ms)마다 스레드가
 A. JFR은 이벤트 발생 지점에 이미 계측 훅이 내장돼 있어 별도 바이트코드 재작성이 필요 없고, 이벤트 기록도 스레드 로컬 버퍼에 락 경합 없이 적재하는 구조라 오버헤드가 낮다. `default.jfc`는 스택 샘플링 주기를 길게, 세부 이벤트 threshold를 높게 잡아 오버헤드를 최소화하고, 더 정밀한 진단이 필요할 때만 일시적으로 `profile.jfc`나 커스텀 설정으로 전환하는 방식으로 통제한다.
 
 ### Q. JFR 레코딩만으로 메모리 누수 원인을 특정할 수 있는가?
-A. 할당(allocation) 이벤트와 오래된 객체 샘플링(Old Object Sample) 이벤트로 "어떤 코드 경로가 어떤 타입의 객체를 계속 만들어내는지"는 파악할 수 있지만, 특정 시점의 힙 전체 객체 그래프와 참조 경로(GC Root까지의 도달 경로)를 정밀 분석하려면 [[힙덤프와 스레드덤프 분석]]에서 다루는 힙덤프와 Eclipse MAT 같은 도구가 더 적합하다. JFR로 의심 구간을 좁히고 힙덤프로 확정하는 조합이 효율적이다.
+A. 할당(allocation) 이벤트는 객체가 만들어지는 코드 경로를 보여주고, `jdk.OldObjectSample`은 오래 남은 객체의 표본을 보여준다. JDK 27의 세대형 ZGC에서는 `jdk.OldObjectSample`을 명시적으로 켜도 기록되지 않는다. 이 조합에서는 할당 이벤트와 GC 후 점유 추이로 의심 범위를 좁히고, [[힙덤프와 스레드덤프 분석]]에서 다루는 힙덤프로 전체 객체 그래프와 GC 루트까지의 참조 경로를 확인한다.
 
 ### Q. JFR 이벤트 스트리밍(Event Streaming API)은 전통적인 파일 덤프 방식과 무엇이 다르고 언제 선택하는가?
 A. 파일 덤프는 진행 중인 레코딩에서도 스냅샷을 저장해 오프라인으로 JMC에서 분석하는 사후(post-mortem) 방식이다. 스트리밍 API는 이벤트를 실시간으로 소비할 수 있어, GC 일시 정지가 임계치를 넘으면 수집·flush 지연 후 알림을 보내는 등 온라인 모니터링/오토스케일링 트리거에 연동할 수 있다. 다만 위 RecordingStream 예제의 소비 로직은 애플리케이션 프로세스 안에서 돌기 때문에, 소비 로직이 무겁거나 블로킹되면 애플리케이션에 부담을 줄 수 있어 필요한 이벤트 값을 복사해 별도 실행기/큐로 넘기는 방식을 고려한다. EventStream.openRepository(Path)나 원격 관리 API를 통한 프로세스 밖 소비도 가능하며, 스트리밍은 이벤트 발생과 동기화된 즉시 콜백이 아니다.
@@ -108,8 +115,10 @@ A. 파일 덤프는 진행 중인 레코딩에서도 스냅샷을 저장해 오�
 - [JDK 25 jcmd](https://docs.oracle.com/en/java/javase/25/docs/specs/man/jcmd.html) — JFR.check·dump·녹화 명령, profile/default 설정과 보관 한도.
 - [JMC 9 Flight Recorder](https://docs.oracle.com/en/java/java-components/jdk-mission-control/9/user-guide/using-jdk-flight-recorder.html) — 자동 분석과 이벤트 탐색.
 - [async-profiler 공식 저장소](https://github.com/async-profiler/async-profiler) — async-profiler 4.5 지원 플랫폼과 CPU·할당·네이티브 프로파일.
-- [JDK 27 Release Notes](https://www.oracle.com/java/technologies/javase/27-relnote-issues.html) — JEP 536 기본 가림 기능 도입.
+- [JEP 491](https://openjdk.org/jeps/491) — JDK 24 이후 네이티브 콜백에서 Java 대기가 남기는 핀닝 이벤트의 범위.
+- [JDK 27 Virtual Threads](https://docs.oracle.com/en/java/javase/27/core/virtual-threads.html) — `jdk.VirtualThreadPinned`에 기록되는 대기 동작·원인과 가상 스레드 덤프.
+- [JDK 27 Release Notes](https://www.oracle.com/java/technologies/javase/27-relnote-issues.html) — JEP 536 기본 가림 기능과 세대형 ZGC의 `jdk.OldObjectSample` 제한(JDK-8382740).
 - [JDK 27 java: FlightRecorderOptions](https://docs.oracle.com/en/java/javase/27/docs/specs/man/java.html) — redact-key/argument 필터 추가·교체·적용 이벤트.
 - [Java SE 25 SettingControl.combine](https://docs.oracle.com/en/java/javase/25/docs/api/jdk.jfr/jdk/jfr/SettingControl.html#combine(java.util.Set)) — 여러 녹화의 이벤트 설정 결합.
 - [Java SE 25 EventStream](https://docs.oracle.com/en/java/javase/25/docs/api/jdk.jfr/jdk/jfr/consumer/EventStream.html) — 콜백의 이벤트 수명·재사용 허용과 처리 스레드.
-- [Java SE 25 RecordingStream.setReuse](https://docs.oracle.com/en/java/javase/25/docs/api/jdk.jfr/jdk/jfr/consumer/RecordingStream.html#setReuse(boolean)) — 이벤트 객체 재사용 설정.
+- [Java SE 25 RecordingStream](https://docs.oracle.com/en/java/javase/25/docs/api/jdk.jfr/jdk/jfr/consumer/RecordingStream.html) — 수집 객체의 수명, 보관 기간·크기 제한과 이벤트 객체 재사용.

@@ -2,7 +2,7 @@
 category: "인프라와 운영/관측성 심화"
 tags: ["operations", "sre", "sli", "slo", "error-budget", "alerting"]
 aliases: ["SLI", "SLO", "Error Budget"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # SLI SLO와 에러 버짓
@@ -49,9 +49,9 @@ Google SRE 진영에서 정립한 **다중 윈도우·다중 소진율(multiwind
 |---|---|---|---|---|
 | 긴급(page) | 1시간 (+ 5분 확인 윈도우) | 14.4x | 1시간 만에 30일 버짓의 2% 소진 | 즉시 대응(page) |
 | 경고(page) | 6시간 (+ 30분 확인 윈도우) | 6x | 6시간 만에 버짓의 5% 소진 | 즉시 대응(page) |
-| 완만(ticket) | 3일 | 1x | 3일간 버짓의 10% 소진 | 티켓 생성, 다음 근무일 처리 |
+| 완만(ticket) | 3일 (+ 6시간 확인 윈도우) | 1x | 3일간 버짓의 10% 소진 | 티켓 생성, 다음 근무일 처리 |
 
-계산식: `전체_버짓_소진시간 = 전체_SLO_기간 / burn_rate`, `소진된_버짓_비율 = burn_rate × 윈도우_크기 / 전체_SLO_기간`. 예를 들어 99.9% SLO에서 1시간 동안 에러율이 1.44%(=14.4 × 0.1%)를 넘으면 해당 속도로 30일 버짓의 2%를 단 1시간에 태우고 있다는 뜻이므로 즉시 알림을 울린다.
+계산식: `전체_버짓_소진시간 = 전체_SLO_기간 / burn_rate`, `소진된_버짓_비율 = burn_rate × 윈도우_크기 / 전체_SLO_기간`. 예를 들어 99.9% SLO에서는 1시간과 최근 5분 에러율이 모두 1.44%(= 14.4 × 0.1%)를 넘을 때 긴급 알림을 보낸다. 요청률이 일정하다는 가정에서 1시간의 14.4배 소진율은 30일 버짓의 2%에 해당한다.
 
 ```yaml
 # Prometheus 룰 예시 (Google SRE Workbook 패턴)
@@ -64,6 +64,8 @@ Google SRE 진영에서 정립한 **다중 윈도우·다중 소진율(multiwind
     severity: page
 ```
 
+예시의 PromQL `and`는 두 윈도우 시계열의 라벨이 같은 항목을 남긴다. 긴 윈도우와 짧은 윈도우의 기록 규칙이 같은 서비스·리전 등의 라벨 집합을 내는지 확인한다. 라벨이 다르면 두 조건이 각자 임계치를 넘더라도 알림에서 결합되지 않을 수 있다.
+
 요청 기반 SLO에서 관측 구간의 실제 소진 비율은 실패 요청 수 / 전체 평가 기간의 허용 실패 요청 수다. burn_rate × 관측시간 / SLO기간 환산은 요청률이 일정하다는 가정의 근사이며 트래픽 변동 시 요청 수로 계산한다. 잔여 버짓 비율 r의 소진 예상 시간은 같은 가정에서 r × SLO기간 / burn_rate다. 지연 SLI의 개별 요청 임계치와 집계 percentile은 서로 다른 정의다.
 
 ## 실무 관점
@@ -72,7 +74,7 @@ Google SRE 진영에서 정립한 **다중 윈도우·다중 소진율(multiwind
 
 SLO를 계산하기 전에 유효 요청의 경계와 실패 판정을 정한다. 클라이언트 재시도 각각을 셀지 최종 사용자 작업을 셀지, 정상적인 404·정책에 맞는 429와 서버 과부하로 생긴 실패를 어떻게 구분할지 명시한다. 애플리케이션까지 도착하지 않은 DNS·TLS·게이트웨이 실패는 서버 내부 메트릭만으로 포착할 수 없으므로 외부 관측과 대조한다.
 
-인스턴스별 성공률이나 p99를 평균내면 서비스 전체의 성공률·p99가 되지 않는다. 성공·전체 요청 수를 각각 합산한 뒤 비율을 계산하고, 지연 SLO는 임계치 이하 histogram bucket의 요청 수를 전체 관측 수와 비교한다. classic histogram은 SLO 임계치와 같은 bucket 경계를 두면 그 경계의 비율을 직접 집계할 수 있다.
+인스턴스별 성공률이나 p99를 평균내면 서비스 전체의 성공률·p99가 되지 않는다. 성공·전체 요청 수를 각각 합산한 뒤 비율을 계산하고, 지연 SLO는 임계치 이하 histogram bucket의 요청 수를 전체 관측 수와 비교한다. 클래식 히스토그램(classic histogram)은 SLO 임계치와 같은 버킷 경계를 두면 그 경계의 누적 요청 수를 전체 요청 수로 나눌 수 있다. 네이티브 히스토그램은 합산한 뒤 `histogram_fraction()`으로 임계치 이하 비율을 구할 수 있다. 예를 들어 Prometheus 3.16.0의 `histogram_fraction(-Inf, 0.3, sum by (job) (rate(http_request_duration_seconds[5m])))`은 300ms 이하의 비율을 계산한다. 임계치가 버킷 사이에 있으면 보간한 추정치가 된다. 요청이 없는 구간은 별도 상태로 표시한다.
 
 트래픽이 없어서 분모가 0인 경우, 메트릭 수집이 중단된 경우, 실제로 모두 성공한 경우를 구분한다. 빈 시계열을 무조건 100% 성공으로 바꾸면 장애를 가릴 수 있다. 저트래픽 서비스는 단일 실패에도 비율이 크게 변하므로 실패의 업무 가치에 맞춰 경보 정책을 정한다. 합성 요청을 추가하더라도 정상 합성 트래픽이 실제 사용자 실패를 희석하지 않도록 별도로 관찰한다.
 
@@ -112,7 +114,8 @@ SLO를 계산하기 전에 유효 요청의 경계와 실패 판정을 정한다
 
 ## 참고 자료
 
-- [Google SRE Workbook Alerting on SLOs](https://sre.google/workbook/alerting-on-slos/) — burn rate·multiwindow 계산.
+- [Google SRE Workbook Alerting on SLOs](https://sre.google/workbook/alerting-on-slos/) — 30일 SLO 소진율과 긴·짧은 윈도우 조합, 저트래픽 서비스의 알림 해석.
 - [Google SRE Workbook Implementing SLOs](https://sre.google/workbook/implementing-slos/) — SLI 정의·사용자 관점·error budget.
-- [Google SRE Workbook의 low-traffic 논의](https://sre.google/workbook/alerting-on-slos/#low-traffic-services-and-error-budget-alerting) — 저트래픽 서비스의 에러 버짓 알림 경계.
-- [Prometheus Histograms and summaries](https://prometheus.io/docs/practices/histograms/) — histogram 집계·quantile 평균 불가·임계치 bucket.
+- [Prometheus PromQL 연산자](https://prometheus.io/docs/prometheus/latest/querying/operators/#logicalset-binary-operators) — Prometheus 3.x의 벡터 `and`와 라벨 일치.
+- [Prometheus Histograms and summaries](https://prometheus.io/docs/practices/histograms/) — 지연 목표와 버킷 경계 설정, 분포 합산.
+- [PromQL `histogram_fraction()`](https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_fraction) — Prometheus 3.16.0에서 임계치 구간의 비율과 보간 동작.

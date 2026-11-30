@@ -1,7 +1,7 @@
 ---
 category: "캐시/Redis"
 tags: ["cache", "redis", "pubsub", "streams", "메시징"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Redis Pub-Sub와 Streams
@@ -53,7 +53,7 @@ flowchart LR
 
 Redis 8.4에서 `XGROUP CREATE stream group $`는 생성 당시 스트림 끝을 시작점으로 잡아 기존 이력을 건너뛴다. 처음부터 남아 있는 이력을 읽으려면 `0`을 선택한다. `XREADGROUP ... STREAMS stream >`는 아직 그룹에 전달되지 않은 항목을 읽는 경로다. 같은 consumer 이름의 pending 복구는 `0` 등 ID로 조회하고, 죽은 다른 consumer의 항목은 claim 절차로 넘겨받는다. `>`만 반복한다고 오래된 PEL이 자동으로 처리되지는 않는다(8.4의 명시적 CLAIM 옵션은 별도).
 
-`XAUTOCLAIM`은 한 번 호출해 빈 결과를 받았다고 스캔이 끝난 것이 아니다. 반환된 다음 시작 ID로 계속 진행하고 `0-0`이면 해당 순회를 마친다. 순회 이후 시간이 지나면 idle 조건을 새로 만족한 항목이 있으므로 주기적으로 다시 수행한다. Redis 7.0+의 삭제된 ID 반환 목록은 이미 trim된 원문이 복구되었다는 뜻이 아니라 PEL의 끊어진 참조를 정리했다는 뜻이다.
+`XAUTOCLAIM`이 반환한 다음 시작 ID로 순회를 이어가고 `0-0`이면 마친다. 회수 목록이 비어 있어도 다음 시작 ID를 확인한다. 순회 이후 시간이 지나면 idle 조건을 새로 만족한 항목이 있을 수 있다. Redis 7.0+의 세 번째 응답은 원문이 이미 사라져 요청한 그룹의 PEL에서 제거한 ID 목록이다. 그룹별로 PEL을 관리하므로 다른 그룹에는 같은 ID의 참조가 남을 수 있다.
 
 ### 여러 Stream 조회의 반환량 제한
 
@@ -69,6 +69,12 @@ MAXSIZE는 무조건 지켜지는 메시지 크기 상한이 아니다. 읽을 �
 - 흔한 실수: Streams를 쓰면서 `MAXLEN`/`MINID` 트리밍을 설정하지 않아 스트림이 무한히 커지고 메모리를 잠식하는 경우. `XACK`만으로는 처리 완료 엔트리가 삭제되지 않으므로 운영 정책으로 트리밍을 명시해야 한다.
 - 흔한 실수: 컨슈머가 `XACK`을 호출하지 않고 죽는 경우 PEL에 엔트리가 쌓이는데, 이를 회수하는 `XAUTOCLAIM` 배치나 모니터링(`XPENDING`으로 오래된 pending 확인)이 없으면 그 메시지들은 영원히 처리되지 않은 채 방치된다.
 - 튜닝/운영 포인트: Streams의 컨슈머 그룹 idle 임계치(회수 판단 기준), `MAXLEN` 트리밍 주기, Pub-Sub의 경우 클러스터 환경에서 전체 브로드캐스트 대신 `SPUBLISH`(shard pub/sub) 사용 여부, AOF/RDB에 Streams 데이터가 포함되므로(Pub-Sub 메시지는 영속화 대상이 아님) 영속화 전략도 함께 고려해야 한다.
+
+### 여러 그룹이 같은 엔트리를 소비할 때의 삭제
+
+Redis 8.2부터 `XACKDEL`은 한 그룹의 처리 확인과 엔트리 삭제 시도를 한 명령에 담는다. 기본값 `KEEPREF`는 원문을 삭제하면서 다른 그룹의 PEL 참조를 남길 수 있다. 다른 그룹이 아직 처리할 수 있어야 한다면 `XACKDEL ... ACKED`로 모든 그룹이 읽고 확인한 엔트리만 삭제한다. 반환값 2는 대상 그룹에서 확인했지만 원문은 삭제하지 않았음을 뜻하므로, 처리 확인 건수와 삭제 건수를 분리해 집계한다.
+
+Redis 8.12.0의 `XACKDEL`은 먼저 요청 그룹의 PEL에서 ID를 찾는다. 그 그룹에 pending 참조가 없으면 스트림이나 다른 그룹에 같은 ID가 남아 있어도 `-1`을 반환한다. 요청 그룹에 참조가 있으면 `DELREF`로 모든 그룹의 해당 참조를 제거할 수 있다. 원문이 이미 사라진 상태에서 참조 정리만 성공해도 이 경우 `1`을 반환한다.
 
 ### 죽은 consumer를 삭제하기 전에 pending을 넘긴다
 
@@ -106,8 +112,10 @@ Sentinel 구성에서는 일반 Pub-Sub이 마스터를 통해 전파되므로 �
 
 - [Redis Pub/Sub](https://redis.io/docs/latest/develop/pubsub/) — Pub/Sub at-most-once, 패턴·출력 버퍼, Redis 7.0+ sharded Pub/Sub.
 - [XREADGROUP](https://redis.io/docs/latest/commands/xreadgroup/) — Redis 5.0+ 그룹·PEL·NOACK, 8.4 CLAIM, 8.10 MAXCOUNT/MAXSIZE 누적 제한과 새 항목·PEL 읽기 적용.
-- [XAUTOCLAIM](https://redis.io/docs/latest/commands/xautoclaim/) — Redis 6.2+ pending 회수와 중복 처리 가능성.
+- [XAUTOCLAIM](https://redis.io/docs/latest/commands/xautoclaim/) — Redis 6.2+ pending 회수와 중복 처리, 7.0+ 요청 그룹의 삭제된 ID 정리.
 - [XTRIM](https://redis.io/docs/latest/commands/xtrim/) — Redis 8.2+ KEEPREF/DELREF/ACKED와 approximate trim.
+- [XACKDEL](https://redis.io/docs/latest/commands/xackdel/) — Redis 8.2+ 처리 확인과 조건부 삭제, 다중 컨슈머 그룹의 참조와 ID별 반환 코드.
+- [Redis 8.12.0 XACKDEL 구현](https://github.com/redis/redis/blob/8.12.0/src/t_stream.c#L4526-L4569) — 요청 그룹의 PEL 조회, DELREF의 전체 참조 정리와 원문 삭제 여부에 따른 응답 처리.
 - [Redis Persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/) — Redis Open Source: Streams도 RDB/AOF 설정의 손실 경계 적용.
 - [XGROUP CREATE](https://redis.io/docs/latest/commands/xgroup-create/) — Redis 8.4: 그룹 시작 ID 0/$와 기존·새 항목의 구분.
 - [XREAD](https://redis.io/docs/latest/commands/xread/) — Redis 8.10 누적 응답 예산·COUNT와의 관계·단일 엔트리 예외·Stream 순서.

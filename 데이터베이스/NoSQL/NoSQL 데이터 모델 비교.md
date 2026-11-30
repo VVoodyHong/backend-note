@@ -1,7 +1,7 @@
 ---
 category: "데이터베이스/NoSQL"
 tags: ["database", "nosql", "데이터모델링", "분산시스템", "cap-theorem"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # NoSQL 데이터 모델 비교
@@ -20,7 +20,7 @@ NoSQL(Not Only SQL)은 관계형 모델의 고정 스키마와 조인(join) 중�
 |---|---|---|---|
 | Key-Value | key → value | Redis, DynamoDB, Riak | 기본은 키 조회. Redis 자료구조 연산, DynamoDB 보조 인덱스·문서 필드처럼 제품별 확장이 있음 |
 | Document | key → 중첩 가능한 JSON/BSON 문서 | MongoDB, Couchbase | 필드 기반 쿼리, 보조 인덱스 지원 |
-| Column-family | row key + column family + column | Cassandra, HBase, Bigtable | row key 범위 스캔, 컬럼 단위 조회 |
+| Column-family | 행을 식별하는 키와 관련 컬럼 | Cassandra, HBase, Bigtable | Cassandra는 파티션 키로 범위를 먼저 좁히고 clustering 컬럼의 연속 범위를 조회. Bigtable은 정렬된 row key 범위 스캔 지원 |
 | Graph | 노드(node) + 엣지(edge) + 속성 | Neo4j, JanusGraph | 순회(traversal) 쿼리, 관계 탐색 |
 
 ```mermaid
@@ -85,6 +85,7 @@ Cassandra는 리더가 없는(leaderless) 구조로 설계되어 있어 파티�
 - [Cassandra Dynamo Architecture](https://cassandra.apache.org/doc/stable/cassandra/architecture/dynamo.html) — Cassandra stable 문서: 토큰 분산·쿼럼·last-write-wins.
 - [Cassandra Guarantees](https://cassandra.apache.org/doc/stable/cassandra/architecture/guarantees.html) — 일관성 수준 및 LWT 보장.
 - [Cassandra Data Modeling](https://cassandra.apache.org/doc/stable/cassandra/developing/data-modeling/intro.html) — query-first 모델링과 CQL 스키마.
+- [Cassandra CQL Data Manipulation](https://cassandra.apache.org/doc/stable/cassandra/developing/cql/dml.html) · [Bigtable Schema Design](https://docs.cloud.google.com/bigtable/docs/schema-design) — CQL 기본 키 조건과 Bigtable의 row key 정렬·범위 조회.
 - [MongoDB Data Modeling](https://www.mongodb.com/docs/manual/data-modeling/) — 문서 모델과 embedding 선택.
 - [MongoDB Read Concern majority](https://www.mongodb.com/docs/manual/reference/read-concern-majority/) — 문서 모델과 일관성 구분.
 - [MongoDB 8.0 Data Modeling Best Practices](https://www.mongodb.com/docs/v8.0/data-modeling/best-practices/) — 자주 함께 갱신하는 데이터의 embedding, 쓰기 집약 환경의 독립 갱신과 참조 선택.

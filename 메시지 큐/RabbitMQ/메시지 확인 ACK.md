@@ -1,7 +1,7 @@
 ---
 category: "메시지 큐/RabbitMQ"
 tags: ["messaging", "rabbitmq", "ack", "consumer-acknowledgement", "publisher-confirm", "reliability"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # 메시지 확인 ACK
@@ -71,9 +71,15 @@ template.setConfirmCallback((correlation, ack, cause) -> {
 template.setReturnsCallback(returned -> { /* 라우팅 실패 처리 */ });
 ```
 
-위 두 콜백은 서로 배타적인 성공·실패 알림이 아니다. RabbitMQ 4.4에서도 `mandatory` 발행이 라우팅되지 않으면 `basic.return` 뒤 confirm ACK가 올 수 있다. ACK만 보고 아웃박스 발행 완료로 기록하면 반환된 메시지를 놓친다. Spring AMQP 4.1.2의 발행별 `CorrelationData`를 전달하면 confirm future 완료 시 `getReturned()`도 함께 확인할 수 있으며, returns와 confirms를 모두 켠 경우 반환 정보가 ACK future 완료 전에 채워진다. 업무 이벤트 ID에 연결해 반환·nack·응답 불확실성을 한 발행 상태로 관리한다. 반환 없음과 ACK도 의도한 모든 큐의 존재나 소비자의 업무 완료를 증명하지 않는다([[Exchange와 Queue 바인딩]]).
+RabbitMQ 4.4의 confirm 채널에서 `mandatory` 발행이 최종적으로 라우팅되지 않으면 브로커는 같은 발행의 `basic.return`을 먼저 보내고 확인 ACK를 보낸다. 순서 보장은 그 발행의 두 프레임에 적용되며 다른 발행의 confirm은 섞일 수 있다. Spring AMQP 4.1.2에서 returns와 confirms를 모두 켜고 발행별 `CorrelationData`를 넘기면 ACK future가 완료되기 전에 `getReturned()`에 반환 정보가 채워진다. 업무 이벤트 ID에 연결해 반환·nack·응답 불확실성을 한 발행 상태로 관리한다. 의도한 큐 경로와 소비자의 처리 완료는 별도로 확인한다([[Exchange와 Queue 바인딩]]).
 
 컨슈머 측 acknowledge mode는 `SimpleMessageListenerContainer`(또는 `@RabbitListener` 설정)에서 `NONE`(auto-ack), `AUTO`(리스너가 예외 없이 반환하면 자동 ACK, 예외·오류 처리 정책에 따라 reject/nack·requeue·복구 결정), `MANUAL`(리스너 안에서 `Channel.basicAck`를 직접 호출) 중 선택한다. 실무에서는 `AUTO`로 두고 예외 처리 전략(재시도, DLX)을 `RetryTemplate`/`MessageRecoverer`에 위임하는 경우가 많다.
+
+Spring Boot 4.2에서 이 AMQP 0-9-1 구성(`RabbitTemplate`, `@RabbitListener`)을 유지하려면 `spring-boot-starter-rabbitmq`를 사용한다. `spring-boot-starter-amqp`는 4.2부터 일반 AMQP 1.0용이다. 기존 `spring.rabbitmq.*` 설정 키는 유지되며, Boot 자동 구성 클래스를 직접 참조했다면 `org.springframework.boot.rabbitmq`로 바뀐 패키지를 확인한다.
+
+### 여러 큐 중 일부가 발행을 거부한 경우
+
+RabbitMQ 4.4에서 같은 발행이 여러 큐에 라우팅되면, 큐 하나가 `overflow=reject-publish` 정책으로 거부해도 다른 큐에 들어간 사본은 유지된다. 예를 들어 알림 큐가 메시지를 받아들이고 감사 큐만 꽉 찼다면 발행자는 `basic.nack`을 받고, 알림 컨슈머는 이미 처리 중일 수 있다. 재발행에도 같은 업무 이벤트 ID를 사용해 이미 메시지를 받아들인 구독자가 중복 효과를 막을 수 있게 한다.
 
 ### 연결 복구와 발행 재전송은 별개다
 
@@ -89,11 +95,13 @@ Confirm을 받기 전에 연결이 끊기면 브로커가 메시지를 저장하
 - **manual ack 컨슈머에서 채널을 스레드 간 공유하지 않는다.** delivery tag는 받은 채널에서만 유효하다. 원래 채널을 캡처하는 것만으로 동시성이 안전해지지는 않는다. Java 클라이언트에서 다른 스레드가 완료 ACK를 보낼 때 `multiple=false`로 개별 확인하고 중복 ACK·채널 수명·동시 발행을 통제하거나 컨테이너의 비동기 지원을 사용한다.
 - **모니터링 포인트**: unacked 메시지 수(`rabbitmqctl list_queues messages_unacknowledged`)가 지속적으로 증가하면 컨슈머 처리 지연이나 ACK 누락 버그를 의심해야 한다. confirm 실패율과 반환(returned) 메시지 수도 함께 관찰한다.
 
-### ACK 시간 초과의 채널 단위 영향
+### ACK 시간 초과와 재전달 범위
 
-RabbitMQ 4.3부터 전달 확인 시간 제한(delivery acknowledgement timeout)은 quorum queue에서만 지원한다. 기본값은 30분이고 1분 간격으로 검사하므로 정확히 임계 시각에 발생하는 작업 취소 타이머가 아니다. 이 값은 메시지 TTL이나 연결 heartbeat와 목적이 다르다.
+RabbitMQ 4.3부터 전달 확인 시간 제한(delivery acknowledgement timeout)은 quorum queue에서 지원한다. 큐 정책의 `consumer-timeout` 또는 AMQP 0-9-1 큐·소비자의 `x-consumer-timeout`으로 적용 범위를 지정할 수 있다. 브로커의 미확인 전달을 회수하는 시간이며 메시지 만료와 연결 상태는 TTL·heartbeat로 별도 관리한다.
 
-확인이 늦으면 `PRECONDITION_FAILED`로 채널이 닫히고 그 채널의 다른 consumer들에 전달된 미확인 항목도 재큐잉될 수 있다. 오래 걸리는 작업 하나가 공유 채널의 다른 작업까지 재전달하게 만드는 경계를 확인한다. 브로커의 채널 종료는 이미 실행 중인 DB·외부 API 작업을 취소하지 않으므로, 재전달 이후 늦은 원작업 완료에 대한 멱등성도 필요하다. 처리 시간 분포·prefetch·동시 작업 수와 채널 분리를 검토하고, timeout을 늘렸다는 이유로 ACK 누락이나 무제한 작업을 방치하지 않는다.
+AMQP 0-9-1에서는 `consumer_cancel_notify`를 지원하면 해당 소비자만 취소되고, 같은 채널의 다른 소비자는 미확인 전달을 계속 처리할 수 있다. 이를 지원하지 않으면 `PRECONDITION_FAILED`로 해당 채널이 닫히고, 같은 채널의 다른 소비자에게 전달된 미확인 항목도 반환된다.
+
+RabbitMQ 4.4.1 quorum queue에서 시간 초과로 직접 반환된 전달은 재전달 시 획득 횟수(`x-acquired-count`)만 증가한다. 채널이 닫히면서 함께 반환된 다른 소비자의 미확인 전달은 실패 횟수(`x-delivery-count`)도 증가해 delivery-limit에 반영된다. 반복 시간 초과를 발견하려면 실패 횟수 한도 외에도 ACK 지연과 미확인 전달을 관측한다. 브로커가 전달을 회수한 뒤에도 기존 DB·외부 API 작업은 계속 실행될 수 있어 멱등 처리가 필요하다.
 
 ## 심화 Q&A
 
@@ -110,7 +118,7 @@ RabbitMQ 4.3부터 전달 확인 시간 제한(delivery acknowledgement timeout)
 Classic queue는 durable 선언과 persistent 메시지, publisher confirm이 재시작 보존의 기본 조합이다. Quorum queue는 delivery mode와 무관하게 메시지를 디스크에 기록하고 과반 복제 확인 후 confirm한다. 그래도 unroutable 메시지에도 confirm ACK가 가능하므로 mandatory/returns를 확인해야 하고, TTL·삭제 정책·복제 다수의 디스크 손실·처리 전 ACK는 별도 유실 원인이다. 두 ACK만으로 종단 exactly-once가 되지는 않는다.
 
 ### Q. `basic.reject`와 `basic.nack`의 차이는 언제 의미가 있는가?
-`basic.reject`는 한 번에 메시지 하나만 거부할 수 있고, `basic.nack`은 `multiple` 플래그로 특정 delivery tag 이하의 여러 미확인 메시지를 한 번에 거부할 수 있다. 배치로 여러 메시지를 처리하다가 중간에 실패한 경우 처리된 만큼은 ack, 나머지는 nack(multiple)으로 한 번에 정리할 수 있지만 해당 tag 이하의 아직 미확인인 다른 작업까지 포함하므로 병렬 작업에서는 특히 주의한다. RabbitMQ 4.3 quorum queue에서 requeue하는 `basic.reject`는 실패 delivery-count를 증가시키고 `basic.nack`은 증가시키지 않는 차이도 있다.
+`basic.reject`는 한 번에 한 전달을 거부한다. `basic.nack(multiple=true)`는 같은 채널에서 지정한 delivery tag 이하의 미확인 전달을 모두 거부한다. `basic.ack(multiple=true)`도 그 범위를 한꺼번에 확인하므로, 5·7번만 완료되고 6번이 진행 중이면 7번까지 묶어서 ACK할 경우 6번까지 제거될 수 있다. 완료 순서가 섞인 경우 각 전달을 `multiple=false`로 확인하거나, 같은 방식으로 처리해도 되는 미확인 연속 구간만 묶는다. RabbitMQ 4.3 quorum queue에서 requeue하는 `basic.reject`는 실패 delivery-count를 증가시키고 `basic.nack`은 증가시키지 않는 차이도 있다.
 
 ### Q. prefetch_count를 1로 설정하는 것과 크게(예: 100) 설정하는 것의 실무적 판단 기준은?
 prefetch=1은 컨슈머 간 작업 분배(work distribution)가 균등해져 느린 작업과 빠른 작업이 섞여 있을 때 유리하지만, 매 메시지마다 브로커와의 왕복(ACK 후 다음 메시지 수신)이 필요해 네트워크 지연이 큰 환경에서는 처리량 손해가 크다. 처리 시간이 균일하고 처리량이 중요하다면 prefetch를 높여 배치로 받아 처리하는 편이 유리하며, 실무에서는 워커별 처리 시간 편차를 보고 값을 튜닝한다.
@@ -122,15 +130,15 @@ prefetch=1은 컨슈머 간 작업 분배(work distribution)가 균등해져 느
 
 ## 참고 자료
 
-- [Consumer ACK and Publisher Confirms](https://www.rabbitmq.com/docs/confirms) — RabbitMQ 4.3, ACK 범위·confirm 조건·prefetch 2000.
-- [Quorum Queues](https://www.rabbitmq.com/docs/quorum-queues) — RabbitMQ 4.3, 영속화·delivery-count/nack/reject 차이.
+- [Consumer ACK and Publisher Confirms](https://www.rabbitmq.com/docs/confirms) — RabbitMQ 4.3의 ACK 범위·confirm 조건·prefetch 2000, 4.4 문서 When Publishes Are Confirmed 절의 라우팅 실패 confirm과 mandatory return 순서.
+- [Negative Acknowledgements](https://www.rabbitmq.com/docs/nack) — 채널의 미확인 전달을 묶어서 거부하는 multiple 플래그 범위.
+- [Quorum Queues](https://www.rabbitmq.com/docs/quorum-queues) — RabbitMQ 4.3의 영속화·nack/reject 차이와 소비자별 timeout 설정, 4.4의 시간 초과·채널 종료에 따른 재전달 카운터와 delivery-limit.
 - [Dead Letter Exchanges](https://www.rabbitmq.com/docs/dlx) — RabbitMQ 4.3, x-death는 dead-letter 이력.
-- [Java Client API Guide](https://www.rabbitmq.com/client-libraries/java-api-guide) — Java 클라이언트 5.x, 채널 동시성·비동기 개별 ACK.
-- [Spring AMQP Template](https://docs.spring.io/spring-amqp/reference/amqp/template.html) — confirm·returns 설정.
+- [Java Client API Guide](https://www.rabbitmq.com/client-libraries/java-api-guide) — Java 클라이언트 5.x의 채널 동시성·비동기 개별 ACK, Automatic Recovery 절의 연결 단절 중 발행과 재전송 경계.
+- [Spring AMQP Correlated Publisher Confirms and Returns](https://docs.spring.io/spring-amqp/reference/amqp/template.html#template-confirms) — 4.1.2의 confirm·returns 설정, `CorrelationData.getReturned()`와 ACK future 완료 순서.
 - [Listener Container Configuration](https://docs.spring.io/spring-amqp/reference/amqp/containerAttributes.html) — NONE/AUTO/MANUAL.
+- [Spring Boot 4.2 Release Notes](https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.2-Release-Notes#amqp-09-support-moved) — AMQP 0-9-1 starter·패키지 이동과 spring.rabbitmq 설정 유지.
 - [RabbitMQ Reliability](https://www.rabbitmq.com/docs/reliability) — confirm 유실과 발행 재전송, redelivered의 전달 단위 의미.
-- [Java Client Automatic Recovery](https://www.rabbitmq.com/client-libraries/java-api-guide#recovery) — 연결 단절 중 발행을 복구 후 자동 재전송하지 않는 경계.
-- [RabbitMQ 4.3 Delivery Acknowledgement Timeout](https://www.rabbitmq.com/docs/consumers#acknowledgement-timeout) — 적용 큐 종류·시간 경계·채널에 속한 다른 전달의 영향.
-- [RabbitMQ Publisher Confirm Conditions](https://www.rabbitmq.com/docs/confirms#when-publishes-are-confirmed) — 4.4: 라우팅 실패에도 confirm하고 mandatory return을 먼저 전송.
-- [Spring AMQP Correlated Publisher Confirms and Returns](https://docs.spring.io/spring-amqp/reference/amqp/template.html#template-confirms) — 4.1.2: CorrelationData.getReturned와 ACK future 완료 순서.
+- [RabbitMQ Delivery Acknowledgement Timeout](https://www.rabbitmq.com/docs/consumers#acknowledgement-timeout) — RabbitMQ 4.3+ 적용 큐, AMQP 0-9-1 소비자 취소·채널 종료, 재전달과 정책 설정.
+- [RabbitMQ Queue Overflow Behaviour](https://www.rabbitmq.com/docs/maxlength#overflow-behaviour) — RabbitMQ 4.4에서 일부 큐가 거부한 발행의 NACK과 나머지 큐의 수락.
 - [CorrelationData 4.1.2 고정 소스](https://github.com/spring-projects/spring-amqp/blob/v4.1.2/spring-rabbit/src/main/java/org/springframework/amqp/rabbit/connection/CorrelationData.java) — 실제 조회 API는 `getReturned()`이며 반환 정보는 future 완료 전에 채워진다.

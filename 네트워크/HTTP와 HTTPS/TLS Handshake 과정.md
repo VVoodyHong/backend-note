@@ -2,7 +2,7 @@
 category: "네트워크/HTTP와 HTTPS"
 tags: ["network", "tls", "https", "암호화", "security"]
 aliases: ["TLS 핸드셰이크"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # TLS Handshake 과정
@@ -37,6 +37,12 @@ sequenceDiagram
 3. **서버 인증**: 서버는 인증서 체인(Certificate), 개인키로 서명한 CertificateVerify, 그리고 지금까지의 핸드셰이크 메시지 전체에 대한 무결성 검증값인 Finished를 보낸다.
 4. **클라이언트 검증 및 완료**: 클라이언트는 인증서 체인을 신뢰 루트(CA, Certificate Authority)까지 검증하고, 도메인 일치 여부와 유효기간을 확인한 뒤 자신의 Finished를 보낸다. 이후 양측은 마스터 시크릿(master secret)에서 파생된 애플리케이션 트래픽 키로 대칭 암호화 통신을 시작한다.
 
+### 암호 스위트, 키 교환 그룹과 인증 서명
+
+TLS 1.3의 암호 스위트는 레코드를 보호할 AEAD 알고리즘과 키 파생에 쓰는 해시 조합을 정한다. 예를 들어 `TLS_AES_128_GCM_SHA256`은 AES-128-GCM과 SHA-256을 지정한다. 서버 인증서의 키 종류나 임시 키 교환 그룹까지 이 이름으로 정하지는 않는다. 클라이언트는 `supported_groups`·`key_share`로 키 교환을, `signature_algorithms`로 서명 방식의 지원을 별도로 알린다.
+
+TLS 1.3 핸드셰이크가 실패하면 양쪽 암호 스위트 목록뿐 아니라 사용할 수 있는 키 교환 그룹과 인증서·`CertificateVerify` 서명 호환성을 함께 확인한다.
+
 ### 0-RTT 재접속 (Session Resumption)
 이전에 접속한 적이 있는 서버라면, 클라이언트는 이전 세션에서 파생한 PSK(Pre-Shared Key)와 서버가 발급한 세션 티켓를 이용해 ClientHello와 동시에 암호화된 애플리케이션 데이터(early data)까지 실어 보낼 수 있다. 왕복 없이 요청을 보낼 수 있어 매우 빠르지만, 이 early data는 재전송 공격(replay attack)에 취약하고 완전 순방향 비밀성(forward secrecy)을 제공하지 않으므로 애플리케이션의 재생 안전성을 확인한 요청에 한정한다. 멱등 메서드라는 이유만으로 허용하지 않는다.
 
@@ -61,7 +67,7 @@ TLS 1.3의 `KeyUpdate`는 기존 애플리케이션 트래픽 비밀에서 다�
 따라서 인증서 파일을 교체했다는 사실과 이미 열린 연결의 인증 상태를 구분한다. 인증서·신원 정책을 즉시 다시 평가해야 하는 운영 요구가 있다면 연결 최대 수명과 안전한 드레이닝(draining), 재연결을 함께 설계한다. 세션 티켓 키 로테이션, 인증서 교체, `KeyUpdate`는 서로 다른 키의 수명주기다.
 
 - Spring Boot 애플리케이션 서버(내장 Tomcat 등)에서 TLS를 직접 종단(termination)하는 구성도 가능하지만, 실무에서는 Nginx나 클라우드 로드밸런서(ALB 등)에서 TLS를 종단하고 내부망은 평문 HTTP로 통신하는 구조가 흔하다. 이 경우 TLS 핸드셰이크 비용은 엣지에서만 발생하고, 서버 자원은 애플리케이션 로직에 집중할 수 있다.
-- 인증서 체인 검증 실패(중간 인증서 누락)는 브라우저에서는 종종 신뢰 저장소 보완으로 가려지지만, 서버 간 통신(curl, Java `HttpClient` 등)에서는 그대로 핸드셰이크 실패로 이어진다. 서버 설정 시 리프 인증서뿐 아니라 중간 인증서 체인 전체를 함께 배포해야 한다.
+- 중간 인증서가 빠지면 캐시나 인증기관 정보 접근(Authority Information Access, AIA)으로 체인을 완성하는 클라이언트만 성공할 수 있다. OpenJDK 25.0.2와 27.0.1.1의 기본 PKIX에서는 AIA `caIssuers` 조회가 꺼져 있으며, 켜더라도 `com.sun.security.allowedAIALocations`가 허용한 위치만 조회한다. 배포 서버가 리프와 신뢰 루트에 도달하는 데 필요한 중간 인증서를 함께 보내는지 빈 중간 인증서 캐시의 클라이언트로 확인한다.
 - ECH를 사용하지 않는 TLS ClientHello의 SNI는 평문이다. ECH(Encrypted Client Hello)는 RFC 9849(2026-03)로 표준화되었으며 민감한 ClientHelloInner를 암호화한다. ClientHelloOuter와 목적지 IP는 여전히 관찰할 수 있고 실제 사용에는 클라이언트·서버 지원과 ECH 설정 배포가 필요하다.
 - TLS 1.3의 (EC)DHE 기반 순방향 비밀성(forward secrecy)은 장기 개인키가 유출되더라도 과거에 캡처된 트래픽을 복호화할 수 없게 해주므로, RSA 정적 키교환에 의존하던 구형 로드밸런서/방화벽의 트래픽 복호화(패킷 검사) 장비가 TLS 1.3 전환 시 동작하지 못하는 사례가 실무에서 종종 보고된다. 이런 환경에서는 별도의 미들박스 대응(예: 엔드포인트에서 로그 수집)이 필요하다.
 - JVM 기반 애플리케이션에서 외부 API를 호출할 때 오래된 JDK 버전은 TLS 1.3을 지원하지 않아 핸드셰이크 자체가 실패할 수 있다. 지원 중인 JDK의 실제 TLS 구현을 확인하고, `javax.net.ssl.SSLContext`나 HttpClient 설정에서 프로토콜 버전을 명시적으로 확인하는 것이 트러블슈팅의 첫 단계다.
@@ -85,7 +91,7 @@ ECH(Encrypted Client Hello)는 ClientHello의 민감한 부분(SNI 포함)을 �
 로드밸런서 종단은 인증서 관리와 암호 스위트 정책을 한 곳에서 통제할 수 있고 애플리케이션 서버의 CPU 부담(비대칭키 연산)을 줄여주지만, 로드밸런서-서버 구간이 평문이라면 내부망 침해 시 트래픽이 노출된다는 위험이 있다. 이를 보완하려면 내부 구간도 서버 인증 TLS로 암호화하고, 클라이언트 서비스 신원까지 인증해야 하면 mTLS(mutual TLS)를 적용한다. 네트워크 분리(VPC, 서브넷 격리)는 접근 제한을 보완하지만 전송 암호화를 대신하지 않는다.
 
 ### Q. 클라이언트 인증서를 요구하는 mTLS는 TLS 1.3 핸드셰이크에서 어떻게 처리되는가?
-서버가 CertificateRequest 메시지를 Certificate 앞에 추가로 보내 클라이언트 인증서를 요구하고, 클라이언트는 자신의 Certificate와 CertificateVerify를 Finished 이전에 함께 전송해 서버가 클라이언트 신원을 검증할 수 있게 한다. 이는 서비스 간 통신(service-to-service)에서 API 키나 토큰 대신 인증서 기반으로 상호 인증할 때 쓰이며, 인증서 발급/로테이션을 자동화하는 내부 PKI(사설 인증기관) 운영 부담이 뒤따른다.
+인증서 기반 전체 핸드셰이크에서는 서버가 `CertificateRequest`를 보내고, 적합한 인증서가 있는 클라이언트는 자신의 `Certificate`와 `CertificateVerify`를 `Finished` 전에 보낸다. 이 검증으로 인증서의 개인키 소유를 확인한다. 인증서를 필수로 요구하는 정책과 TLS 세션 재개 때의 인증 범위는 [[mTLS와 상호 인증]]을 참고한다.
 
 ## 관련 개념
 - [[HTTP 1.1과 HTTP 2 HTTP 3 비교]]
@@ -93,8 +99,7 @@ ECH(Encrypted Client Hello)는 ClientHello의 민감한 부분(SNI 포함)을 �
 
 ## 참고 자료
 
-- [RFC 8446: TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446.html) — §2·4·7·8 인증서 handshake·(EC)DHE/PSK·0-RTT.
+- [RFC 8446: TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446.html) — §4.1–4.2의 암호 스위트·서명·그룹 협상과 HelloRetryRequest, §4.4의 인증서 검증, §4.6.3·§7–8·부록 E.2의 KeyUpdate·키 파생·0-RTT.
+- [Java PKI Programmer's Guide](https://docs.oracle.com/en/java/javase/25/security/java-pki-programmers-guide.html#GUID-EB250086-0AC1-4D60-AE2A-FC7461374746__GUID-60E7054D-3704-4401-ABBF-852929BBFE59) — Java 25의 AIA `caIssuers` 기본값과 URI 허용 필터.
 - [RFC 9849: TLS Encrypted Client Hello](https://www.rfc-editor.org/rfc/rfc9849.html) — ECH의 ClientHelloInner/Outer 구조.
 - [RFC 8470: Using Early Data in HTTP](https://www.rfc-editor.org/rfc/rfc8470.html) — 재생 안전성·425.
-- [RFC 8446 §4.6.3·§7.2·Appendix E.2](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.6.3) — TLS 1.3 KeyUpdate·트래픽 비밀 유출 후 보호 한계; 새 인증서 검증과 구분.
-- [RFC 8446 §4.1.1·§4.2.8](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.2.8) — 공통 지원 그룹과 HelloRetryRequest의 selected_group 조건.

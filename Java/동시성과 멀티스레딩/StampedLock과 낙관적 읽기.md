@@ -1,7 +1,7 @@
 ---
 category: "Java/동시성과 멀티스레딩"
 tags: ["java", "stampedlock", "optimistic-read", "concurrency", "lock"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # StampedLock과 낙관적 읽기
@@ -94,7 +94,7 @@ sequenceDiagram
 재진입을 지원하려면 락 내부에 현재 소유 스레드와 보유 횟수(hold count)를 추적하는 상태가 필요한데, 이 상태 추적을 생략하면 구현과 빠른 경로를 단순화할 수 있다. 낙관적 읽기와 재진입이 논리적으로 양립 불가능한 것은 아니다. `StampedLock`은 소유권 개념을 없애고 순수하게 스탬프(카운터) 기반으로 상태를 표현함으로써 오버헤드를 최소화하고 낙관적 읽기라는 락-프리(lock-free)에 가까운 경로를 가능하게 했다. 재진입 안전성을 포기하는 대신 더 가볍고 빠른 락을 얻은 것이다.
 
 ### Q. 쓰기 락 대기 중인 스레드가 있을 때 비관적 읽기 락 요청은 어떻게 처리되는가?
-`StampedLock`은 일관된 읽기 우선·쓰기 우선 정책을 보장하지 않는다. 다만 `ReentrantReadWriteLock`의 공정 모드처럼 엄격한 FIFO를 보장하는 것은 아니며, 세부 스케줄링은 구현 최적화의 영역이라 애플리케이션이 정확한 순서를 가정해서는 안 된다. 엄격한 공정성이 요구사항이라면 `StampedLock`보다 공정 모드 `ReentrantReadWriteLock`이 더 적합하다.
+A. `StampedLock`의 획득 순서는 구현과 경합 상황에 따라 달라진다. Java SE 25의 공정 모드 `ReentrantReadWriteLock`은 대략적인 도착 순서에 따라 가장 오래 기다린 쓰기 스레드나 먼저 도착한 읽기 스레드 그룹에 락을 줄 수 있다. 무인자 `tryLock()`은 이 공정 모드에서도 대기자보다 먼저 획득할 수 있다. 업무의 엄격한 순서가 필요하면 별도의 대기열로 순서를 관리한다.
 
 ### Q. `StampedLock`을 `synchronized` 블록과 함께 같은 자원에 사용하면 왜 위험한가?
 `StampedLock`은 자바 객체의 내장 모니터(intrinsic monitor)와 완전히 별개의 동기화 메커니즘이다. 한 경로는 `StampedLock`으로, 다른 경로는 `synchronized`로 같은 필드를 보호하면 두 메커니즘이 서로의 락 상태를 전혀 인지하지 못해 상호 배제가 깨진다. 이는 [[synchronized와 Lock]]에서 다룬 "하나의 자원에는 하나의 락 전략만" 원칙이 `StampedLock`에도 동일하게 적용되는 사례다.
@@ -114,4 +114,5 @@ A. `tryConvertToWriteLock(readStamp)`가 0이면 기존 읽기 락은 그대로 
 ## 참고 자료
 
 - [Java SE 25 StampedLock](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/locks/StampedLock.html) — 낙관적 검증·인터럽트 가능한 획득·변환·비재진입·소유권과 stamp 유효성.
+- [Java SE 25 ReentrantReadWriteLock](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/locks/ReentrantReadWriteLock.html) — 공정 모드에서 읽기 그룹의 획득 순서와 무인자 `tryLock` 예외.
 - [OpenJDK jdk-25+36 StampedLock](https://raw.githubusercontent.com/openjdk/jdk/jdk-25%2B36/src/java.base/share/classes/java/util/concurrent/locks/StampedLock.java) — 초기 상태와 unlockRead 검사; stamp를 고유 소유자 식별자로 볼 수 없는 경계.

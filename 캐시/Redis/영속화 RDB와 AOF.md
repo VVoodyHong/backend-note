@@ -1,7 +1,7 @@
 ---
 category: "캐시/Redis"
 tags: ["cache", "redis", "영속화", "rdb", "aof"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # 영속화 RDB와 AOF
@@ -17,6 +17,10 @@ Redis는 인메모리 저장소지만 프로세스 재시작이나 장애 후 �
 - 마지막 저장 이후 경과 시간과 변경 수를 함께 보는 `save <초> <변경수>` 조건(Redis 8.4 기본: `3600 1`, `300 100`, `60 10000` 중 하나 충족)을 만족하면 자동으로 스냅샷을 만들거나, `BGSAVE`로 수동 트리거한다.
 - 스냅샷 생성 시 메인 프로세스가 `fork()`로 자식 프로세스를 만들고, 자식이 Copy-on-Write(CoW) 메모리 위에서 전체 데이터를 파일로 직렬화하는 동안 부모는 정상적으로 요청을 처리한다.
 - 장점은 파일이 작고 로딩(재시작 시 복구)이 AOF보다 빠르다는 것. 단점은 마지막 저장 시점 이후의 데이터는 장애 시 모두 유실된다는 것.
+
+RDB는 키의 TTL을 절대 만료 시각으로 저장한다. Redis 8.12.0에서 독립 노드가 RDB를 읽어 재시작할 때 이미 만료 시각을 지난 키는 건너뛰고, 아직 유효한 키는 기존 만료 시각까지 남은 만큼 유지한다. 정지 중 경과 시간과 서버 시계가 복구 후 남은 TTL에 영향을 준다.
+
+복제된 키는 원본에서 만료 삭제를 처리해 복제 스트림으로 보낸다. 복제본의 `GET`은 자체 시계로 이미 만료된 값을 숨길 수 있다. 원본의 삭제가 도착하기 전에는 복제본의 `DBSIZE`에 그 키가 포함될 수 있다. 복제본이 승격하면 이어받은 만료 시각으로 직접 만료를 처리한다.
 
 **AOF: 명령 로그 재실행**
 
@@ -58,6 +62,8 @@ Redis Open Source 8.10은 `BACKUP START` → 상태 확인 → `BACKUP SEAL` →
 
 이 기능은 AOF 비활성 상태에서도 임시 AOF 처리를 사용하지만 configured `appendonly` 값 자체를 켜지는 않는다. 한 번에 하나의 백업만 진행하며 시작 시 백업 디렉터리는 비어 있어야 한다. 노드 단위 절차이므로 여러 샤드를 각각 백업하는 것만으로 애플리케이션의 전역 일관 시점이 자동 확보된다고 판단하지 않는다. 앞의 Redis 8.4 설정 설명과 달리 이 명령은 8.10 이상에 해당한다.
 
+복원 시 Redis 8.10+의 시작 설정 `preload-file aof:<manifest 경로>`는 그 매니페스트가 가리키는 백업 파일을 읽는다. 지정한 백업을 읽을 수 없으면 시작에 실패한다. 이 설정이 적용된 시작에서는 기존 `appenddirname`·`dump.rdb`보다 백업 파일을 우선한다. 복원된 데이터의 검증을 마친 뒤 일반 영속화 파일로 재시작하는 경로까지 확인해, 이후 재시작 때 같은 백업으로 돌아가는 일을 막는다.
+
 ### 저장 실패와 쓰기 거부를 구분해서 진단한다
 
 Redis 8.4는 `stop-writes-on-bgsave-error=yes`(기본값), 하나 이상의 `save` 조건, 마지막 백그라운드 RDB 저장 실패가 함께 있으면 일반 클라이언트의 쓰기를 `MISCONF`로 거부한다. AOF를 함께 켰어도 이 RDB 조건이 먼저 적용된다. 일반 읽기는 가능하지만 해당 오류 상태에서는 `PING`도 거부될 수 있어, 단순 생존 검사 실패를 프로세스 정지와 동일하게 취급하지 않는다.
@@ -80,10 +86,10 @@ Redis 8.4는 `stop-writes-on-bgsave-error=yes`(기본값), 하나 이상의 `sav
 ### Q. WAIT와 WAITAOF는 영속화 보장을 어떻게 다르게 확인하는가?
 `WAIT`는 같은 연결의 앞선 쓰기가 지정 수 복제본에 반영되었는지를 확인하며 AOF의 디스크 동기화 완료까지 뜻하지 않는다. Redis 7.2+의 `WAITAOF numlocal numreplicas timeout`은 같은 연결의 앞선 쓰기에 대해 로컬·복제본의 AOF fsync를 기다린다. 예를 들어 `WAITAOF 1 1 1000`의 반환 배열이 `[1, 0]`이면 로컬만 충족했다. 시간 초과에도 실제 확인 수를 반환하므로 두 값을 검사해야 하고, 앞선 쓰기가 롤백되는 것은 아니다.
 
-`numlocal=1`은 로컬 AOF 활성화가 필요하며 replica에 이 명령을 보낼 수 없다. `MULTI`·스크립트 안에서는 기다리지 않고 현재 확인 수만 반환한다. fsync 확인을 추가해도 장애 후 승격될 노드와 데이터 보존 범위가 자동으로 일치하거나 Redis가 선형화 가능한 저장소가 되는 것은 아니다.
+`numlocal=1`은 로컬 AOF 활성화가 필요하며 replica에 `WAITAOF`를 보낼 수 없다. Redis 7.0+의 `WAIT`와 7.2+의 `WAITAOF`는 `MULTI`·스크립트처럼 블로킹이 허용되지 않는 문맥에서 현재 확인 수를 즉시 반환한다. 실제 대기가 필요하면 `EXEC` 또는 스크립트가 끝난 뒤 같은 연결에서 호출한다. `WAIT`나 `WAITAOF`에서 목표 수를 채워도 장애 시 해당 확인을 보낸 복제본이 승격된다는 보장은 없다.
 
 ### Q. RDB와 AOF를 동시에 켰을 때 재시작 시 Redis는 어떤 파일로 복구하는가?
-AOF가 활성화되어 있으면 AOF(정확히는 Multi-Part AOF의 base+incremental)를 우선 사용해 복구한다. AOF가 RDB보다 최신 데이터를 더 적게 유실하기 때문이다. AOF가 꺼져 있을 때만 RDB 파일로 복구한다. 따라서 두 방식을 함께 켜는 것은 "RDB로 빠른 백업/마이그레이션, AOF로 정확한 복구"라는 서로 다른 목적을 분리해서 챙기는 전략이다.
+AOF가 활성화되어 있으면 Multi-Part AOF의 base와 incremental 파일을 읽어 복구한다. Redis 8.10.2와 8.12.0에서는 활성 AOF 읽기에 실패하면 유효한 `dump.rdb`가 있어도 시작이 중단될 수 있다. RDB로 복구할 경우 스냅샷의 시점과 이후 유실될 변경을 확인하고 복구 설정에서 RDB를 선택한다.
 
 ### Q. everysec 정책에서 정확히 "최대 1초 유실"이라는 말의 전제 조건은 무엇인가?
 fsync를 수행하는 백그라운드 스레드가 정상적으로 1초마다 디스크에 flush를 완료할 수 있다는 전제다. 만약 디스크 I/O 자체가 느려서(예: 네트워크 스토리지 지연) fsync가 1초 이상 걸리면, Redis 8.4는 진행 중 fsync 때문에 AOF 버퍼의 write를 약 2초까지 미룰 수 있다. 이후에는 기존 fsync 완료를 기다리지 않고 write를 시도해 그 I/O에서 메인 스레드가 지연될 수 있다(`no-appendfsync-on-rewrite`와 별개로 내부 지연 로직 존재). 즉 디스크 성능이 나쁜 환경에서는 "최대 1초 유실"이 보장되지 않을 수 있다.
@@ -100,6 +106,8 @@ Redis가 진실의 원천(source of truth)이 아니라 순수 캐시로만 쓰�
 ### Q. AOF 파일이 손상되었을 때(예: 디스크 장애로 마지막 줄이 잘림) Redis는 어떻게 대응하는가?
 Redis는 시작 시 AOF 파일의 무결성을 검사하며, 마지막 명령이 불완전하게 잘린 경우(정상적인 truncation 패턴) 기본적으로 해당 부분을 무시하고 그 이전까지의 데이터로 복구를 진행한다(`aof-load-truncated` 기본값 yes). 그러나 파일 중간이 손상된 경우는 자동 복구 대상이 아니며, 원본 파일을 보관한 뒤 `redis-check-aof`로 검사하고 필요한 경우 `--fix`로 손상 이후 데이터를 잘라내는 복구를 검토한다. Multi-Part AOF의 manifest와 관련 파일 전체를 다뤄야 한다. 프로덕션에서는 이런 상황을 대비해 RDB 백업을 별도로 병행하는 것이 안전하다.
 
+Redis 8.10.2와 8.12.0에서는 `MULTI` 도중 명령을 읽다가 파일이 끝나면 첫 복구 뒤 파일에 미완료 트랜잭션의 일부가 남을 수 있다. 이 상태에서 쓰기를 재개하면 다음 재시작 시 미완료 트랜잭션을 정리하면서 이후 승인한 쓰기까지 유실될 수 있다. 원본 파일을 보존하고 쓰기를 재개하기 전에 복구본의 AOF 검사와 재시작 후 데이터 검증을 마친다.
+
 ## 관련 개념
 - [[Redis 자료구조]]
 - [[싱글 스레드 모델과 이벤트 루프]]
@@ -111,14 +119,18 @@ Redis는 시작 시 AOF 파일의 무결성을 검사하며, 마지막 명령이
 
 - [WAITAOF](https://redis.io/docs/latest/commands/waitaof/) — Redis 7.2+: 로컬·복제본 fsync 확인, 반환 수 검사, 트랜잭션·스크립트·페일오버 제약.
 - [WAIT](https://redis.io/docs/latest/commands/wait/) — 복제 확인과 영속화·강한 일관성의 차이.
-- [Redis Persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/) — RDB/AOF 선택·복구 우선순위·전환과 rewrite 완료, Redis 7.0+ Multi-Part AOF 백업.
-- [Redis 8.4 redis.conf](https://raw.githubusercontent.com/redis/redis/8.4/redis.conf) — save 기본값·appendonly/appendfsync·preamble·truncated 설정.
+- [Redis Persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/) — RDB/AOF 전환, 7.0+ Multi-Part AOF 백업, Restoring a Backup 절의 복구 순서와 8.10+ preload-file 시작 설정.
+- [Redis EXPIRE](https://redis.io/docs/latest/commands/expire/) — RDB의 절대 만료 시각, 복제 스트림과 승격 이후 만료 처리.
+- [Redis 8.12.0 복제본 만료 처리](https://github.com/redis/redis/blob/8.12.0/src/db.c#L3103-L3130) — 복제본 조회의 논리 만료와 원본에서 전파하는 삭제.
+- [Redis 8.4 redis.conf](https://github.com/redis/redis/blob/8.4/redis.conf) — save·appendonly·appendfsync·preamble·truncated·stop-writes-on-bgsave-error 설정과 기본값.
 - [Redis 8.4 AOF Source](https://raw.githubusercontent.com/redis/redis/8.4/src/aof.c) — flushAppendOnlyFile의 fsync 진행 중 write 지연 동작.
+- [Redis 8.10.2 AOF 로더](https://github.com/redis/redis/blob/8.10.2/src/aof.c#L2018-L2050) — 불완전한 MULTI 처리와 명령 도중 EOF의 잘라내기 위치.
+- [Redis 8.12.0 AOF 로더](https://github.com/redis/redis/blob/8.12.0/src/aof.c#L2061-L2102) — 트랜잭션 도중 정상 EOF와 짧은 읽기에서의 잘라내기 위치.
+- [Redis 8.12.0 시작 시 데이터 로딩](https://github.com/redis/redis/blob/8.12.0/src/server.c#L8160-L8186) — 활성 AOF의 로드 실패와 RDB 로드 분기.
 - [Redis Replication](https://redis.io/docs/latest/operate/oss_and_stack/management/replication/) — 주기 RDB를 꺼도 full resync 생성 가능·diskless 옵션.
 - [Diagnosing Latency](https://redis.io/docs/latest/operate/oss_and_stack/management/optimization/latency/) — fork·CoW·THP·AOF I/O 경합.
 - [BACKUP START](https://redis.io/docs/latest/commands/backup-start/) — Redis Open Source 8.10.0+, 임시 AOF·BASE 생성·단일 백업·빈 디렉터리.
 - [BACKUP SEAL](https://redis.io/docs/latest/commands/backup-seal/) — Redis Open Source 8.10.0+, immutable 파일 집합과 seal 시점 복원.
 - [Redis 8.10.2 release](https://github.com/redis/redis/releases/tag/8.10.2)
 - [Redis 8.4 server.c](https://github.com/redis/redis/blob/8.4/src/server.c) — `writeCommandsDeniedByDiskError()`와 쓰기/PING 거부 조건.
-- [Redis 8.4 redis.conf](https://github.com/redis/redis/blob/8.4/redis.conf) — `stop-writes-on-bgsave-error` 기본값과 저장 재개 정책.
 - [Redis BGREWRITEAOF](https://redis.io/docs/latest/commands/bgrewriteaof/) — rewrite 실패가 기존 AOF를 훼손하지 않는 경계.

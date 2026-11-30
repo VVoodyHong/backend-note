@@ -1,7 +1,7 @@
 ---
 category: "Spring/Spring Boot 내부 동작"
 tags: ["spring", "spring-boot", "tomcat", "내장서버", "was"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # 내장 WAS
@@ -51,6 +51,7 @@ myapp.jar
 - Boot 3.4부터 graceful shutdown이 기본 활성화된다. server.shutdown=immediate로 끌 수 있으며 종료 대기는 spring.lifecycle.timeout-per-shutdown-phase로 조정한다. 종료 유예 시간, 로드밸런서 대상 해제, 진행 중 요청의 최대 시간을 맞춰 검증한다. preStop 하나로 무중단이 보장되지는 않는다.
 - 서블릿 애플리케이션을 외부 WAS에 배포하려면 WAR 패키징과 `SpringBootServletInitializer`를 구성하고, Maven에서는 `spring-boot-starter-tomcat`을 `provided`로 지정해 컨테이너 의존성 충돌을 피한다. Boot 4.1.1의 실행 가능한 WAR 재패키징은 이 의존성을 `WEB-INF/lib-provided`에 남겨 `java -jar` 실행도 지원하므로, `provided`가 서버 라이브러리를 산출물에서 완전히 제거한다는 뜻은 아니다. WebFlux는 이 WAR 배포 방식을 지원하지 않는다.
 - HTTP/2, 압축(`server.compression.enabled`), TLS 설정 등도 내장 서버 설정 프로퍼티(`server.*`)로 관리되며 별도 WAS 설정 파일이 필요 없다는 점이 큰 이점이다.
+- **리버스 프록시 뒤의 외부 주소 복원**: Boot 4.2는 `server.forward-headers-strategy`를 `server.request.header.forwarded.strategy`로 바꿨다. 기존 `native`에 대응하는 값은 `web-server`이고, 이전 키와 새 키를 함께 쓰면 기동에 실패한다. 기본 헤더 이름은 `X-Forwarded-*`이며 표준 `Forwarded`를 쓰려면 `server.request.header.forwarded.naming=rfc-7239`로 지정한다. `X-Forwarded-Prefix`가 필요한 배포는 `server.request.header.forwarded.use-prefix=true`를 설정한다. Tomcat의 `web-server` 전략은 표준 헤더와 prefix를 지원하지 않아, 해당 설정에서는 `framework` 전략을 사용한다. 신뢰하는 경계 프록시가 외부의 전달 헤더를 제거하고 재작성하도록 구성하고 실제 프록시를 거친 리다이렉트의 스킴·호스트·경로를 확인한다.
 
 ## 심화 Q&A
 
@@ -79,7 +80,7 @@ A. Boot 4.1.1에서 Java 21 이상으로 `spring.threads.virtual.enabled=true`�
 
 ## 참고 자료
 
-적용 범위: Boot 4.1.1의 Servlet 6.1·Tomcat 11·Jetty 12.1 및 Boot 3.4 이후 graceful shutdown 기본값.
+적용 범위: Boot 4.1.1의 Servlet 6.1·Tomcat 11·Jetty 12.1, Boot 3.4 이후 graceful shutdown 기본값, Boot 4.2의 전달 헤더 설정.
 
 - [Boot 시스템 요구사항](https://docs.spring.io/spring-boot/system-requirements.html) — 지원 서블릿 컨테이너.
 - [Boot 4.0 릴리스 노트](https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.0-Release-Notes) — starter 재구성과 Undertow 지원 제거.
@@ -88,3 +89,5 @@ A. Boot 4.1.1에서 Java 21 이상으로 `spring.threads.virtual.enabled=true`�
 - [Boot Virtual Threads](https://docs.spring.io/spring-boot/reference/features/spring-application.html#features.spring-application.virtual-threads) — 가상 스레드 활성화 조건과 풀 설정 제약.
 - [TomcatVirtualThreadsWebServerFactoryCustomizer 4.1.1](https://raw.githubusercontent.com/spring-projects/spring-boot/v4.1.1/module/spring-boot-tomcat/src/main/java/org/springframework/boot/tomcat/autoconfigure/TomcatVirtualThreadsWebServerFactoryCustomizer.java) — Tomcat protocol handler에 가상 스레드 실행기 설치.
 - [Boot 4.1.1 Traditional Deployment](https://raw.githubusercontent.com/spring-projects/spring-boot/v4.1.1/documentation/spring-boot-docs/src/docs/antora/modules/how-to/pages/deployment/traditional-deployment.adoc) — 서블릿 WAR 패키징·외부 컨테이너·provided 의존성 보존과 WebFlux WAR 미지원.
+- [Boot 4.2 릴리스 노트](https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.2-Release-Notes#forwarded-headers) — 전달 헤더 키 교체·기본 헤더·컨테이너 지원 범위.
+- [ForwardedHeaderFilter API](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/web/filter/ForwardedHeaderFilter.html) — 신뢰 경계에서의 전달 헤더 제거.

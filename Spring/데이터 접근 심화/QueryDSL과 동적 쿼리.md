@@ -1,7 +1,7 @@
 ---
 category: "Spring/데이터 접근 심화"
 tags: ["spring", "jpa", "querydsl", "동적쿼리"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # QueryDSL과 동적 쿼리
@@ -61,6 +61,7 @@ QuerydslPredicateExecutor로 기본 Predicate 조회를 사용하거나 사용�
 - **선택 조건과 필수 범위 분리**: 검색어가 없을 때 조건을 생략하는 패턴을 테넌트·소유자 조건에 그대로 쓰지 않는다. 원본 Querydsl JPA 5.1.0에서 `where((Predicate) null, new BooleanBuilder())`만 남은 삭제 쿼리는 조건 없는 전체 삭제가 된다. 인증 정보에서 얻은 필수 범위가 없으면 쿼리 실행 전에 거부하고, 선택 조건이 모두 비어도 필수 조건은 유지한다. 수정·삭제 테스트에는 다른 테넌트의 행이 그대로 남는지 포함한다.
 - **언제 쓰는가**: 가변 검색 조건과 재사용할 조건 표현식이 많을 때 검토한다. 조건 개수만으로 도입을 결정하지 않는다. 단순 CRUD나 고정 쿼리는 파생 메서드와 @Query로 충분할 수 있다.
 - **Specification과의 비교**: JPA Criteria의 정적 메타모델을 사용하면 Specification도 타입 안전하게 작성할 수 있다. 문자열 get("name") 사용 여부와 DSL 가독성, 생성 코드·의존성 관리 비용을 비교한다.
+- **Query by Example** — Spring Data JPA 4.1.1·4.2.0은 probe의 null 값을 기본적으로 생략한다. `int`의 `0`이나 `boolean`의 `false`는 검색 조건이 되므로 생략하려면 `withIgnorePaths`로 제외하거나 nullable 래퍼 타입을 사용한다. `matchingAny()`에서는 남은 조건을 OR로 연결해 기본값 하나가 검색 범위를 넓힐 수 있다. `withIncludeNullValues()`는 값이 없는 단일 속성에 `IS NULL`을 만들므로, 생성 전 ID처럼 검색 조건에서 제외할 속성은 명시한다. 채워 둔 `List`·`Map`도 매칭 조건에는 포함되지 않는다. 컬렉션 멤버십이나 임의의 중첩 조건 조합은 별도 쿼리로 표현한다.
 - **DTO 프로젝션**: `Projections.constructor()`, `Projections.fields()`, `@QueryProjection`(생성자에 애노테이션을 붙여 Q타입을 생성) 세 가지 방식이 있다. `@QueryProjection`은 컴파일 타임에 생성자 시그니처를 검증하지만 DTO가 QueryDSL에 의존하게 되는 트레이드오프가 있어, 계층 분리를 중시하는 프로젝트는 `Projections.constructor()`를 더 선호하기도 한다.
 - **count와 페이징**: 원본 Querydsl의 fetchCount()/fetchResults()는 deprecated이며 여러 GROUP BY 요소나 HAVING이 있으면 전체 결과를 메모리에서 세는 경로가 있다. 이 상태를 모든 포크 버전에 동일하게 일반화하지 않는다. 조회 대상의 중복·그룹 의미를 반영한 count를 별도로 작성한다. 컬렉션 fetch join의 페이징은 ORM 버전·DB에 따라 달라진다. Hibernate 7.4부터 지원 DB에서는 SQL로 부모를 제한하므로 과거의 메모리 페이징 설명을 모든 버전에 적용하지 않는다. [[N+1 문제#Q. fetch join과 페이징(`Pageable`)은 Hibernate 버전에 따라 어떻게 다른가?|버전별 조회 계획]]을 확인한다.
 - **빌드 설정**: 생성 소스 디렉터리는 버전 관리에서 제외하고 annotationProcessor를 빌드에 선언한다. IDE가 Gradle에 빌드를 위임하는지 자체 컴파일하는지에 따라 설정이 다르다. 생성된 Q클래스가 필요한 모듈의 컴파일·실행 클래스패스에 포함되도록 한다.
@@ -94,9 +95,11 @@ Q타입은 생성된 Java 소스이며 컴파일된 클래스는 쿼리 조립�
 
 ## 참고 자료
 
-적용 범위: Spring Data JPA 4.1.1의 Querydsl 연동 및 원본 Querydsl 5·5.1.0 API. Hibernate 컬렉션 페이징은 7.1과 7.4를 구분.
+적용 범위: Spring Data JPA 4.1.1의 Querydsl 연동, Data JPA 4.1.1·4.2.0 Query by Example, 원본 Querydsl 5·5.1.0 API. Hibernate 컬렉션 페이징은 7.1과 7.4를 구분.
 
 - [Spring Data Querydsl 연동](https://docs.spring.io/spring-data/jpa/reference/repositories/core-extensions.html) — 원본/OpenFeign 의존성 설정과 best-effort 지원.
+- [Query by Example — Spring Data JPA 4.2.0](https://raw.githubusercontent.com/spring-projects/spring-data-jpa/4.2.0/src/main/antora/modules/ROOT/pages/repositories/query-by-example.adoc) — probe 타입·매칭 모드와 관계형 쿼리 한계.
+- [QueryByExamplePredicateBuilder 4.2.0](https://raw.githubusercontent.com/spring-projects/spring-data-jpa/4.2.0/spring-data-jpa/src/main/java/org/springframework/data/jpa/convert/QueryByExamplePredicateBuilder.java) — 단일 속성 순회, null 판정과 AND·OR 결합.
 - [BooleanExpression 소스](https://raw.githubusercontent.com/querydsl/querydsl/master/querydsl-core/src/main/java/com/querydsl/core/types/dsl/BooleanExpression.java) — and/or의 null 인자 처리.
 - [DefaultQueryMetadata 5.1.0 소스](https://raw.githubusercontent.com/querydsl/querydsl/QUERYDSL_5_1_0/querydsl-core/src/main/java/com/querydsl/core/DefaultQueryMetadata.java) — null·빈 조건의 제거.
 - [JPADeleteClause 5.1.0 소스](https://raw.githubusercontent.com/querydsl/querydsl/QUERYDSL_5_1_0/querydsl-jpa/src/main/java/com/querydsl/jpa/impl/JPADeleteClause.java) — 조건으로 구성한 JPQL 삭제 실행.

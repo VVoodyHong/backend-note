@@ -1,7 +1,7 @@
 ---
 category: "네트워크/TCP와 UDP"
 tags: ["network", "tcp", "재전송", "ack", "sack", "신뢰성"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # TCP 신뢰성 보장 메커니즘
@@ -41,8 +41,7 @@ sequenceDiagram
 
 ### SACK (Selective Acknowledgment)
 - 누적 ACK만으로는 "어디까지 받았는지"만 알 수 있고 "어떤 세그먼트가 비어 있는지"는 알 수 없어, 유실 구간 앞뒤로 이미 잘 받은 데이터까지 불필요하게 재전송될 수 있다.
-- SACK 옵션(RFC 2018 계열, RFC 9293에서 필수는 아니지만 고성능을 위해 권장하는 확장으로 언급)을 사용하면 수신 측이 "받은 블록의 범위"를 명시적으로 알려줘, 송신 측이 이미 수신한 블록을 피해 손실로 추정되는 범위를 선택 재전송할 수 있다. SACK 자체가 유실과 재정렬을 완벽히 구분하거나 수신 버퍼의 영구 보존을 보장하지는 않는다.
-- 대부분의 상용 OS 스택(Linux, Windows)은 기본으로 SACK를 활성화한다.
+- 선택적 확인 응답(Selective Acknowledgment, SACK)은 수신한 비연속 바이트 구간을 누적 ACK에 덧붙인다. RFC 2018에서 수신자는 데이터 송신 방향의 상대가 SYN에 `SACK-Permitted`를 보낸 경우에만 그 상대에게 SACK을 보낼 수 있다. 송신자는 이미 도착한 구간을 피해 유실로 추정되는 범위를 재전송한다. SACK은 유실과 재정렬의 확정 판정이나 수신 버퍼의 영구 보관을 보장하지 않는다.
 
 ### 체크섬과 순서 재정렬
 - 세그먼트 헤더의 체크섬으로 데이터 손상을 탐지하고, 손상된 세그먼트는 폐기되어 결과적으로 미수신 처리되어 재전송 대상이 된다.
@@ -87,10 +86,9 @@ RTO 만료까지 기다리면 복구가 늦어질 수 있다. 빠른 재전송�
 
 ## 참고 자료
 
-- [RFC 9293: TCP](https://www.rfc-editor.org/rfc/rfc9293.html) — 바이트 순서·ACK·checksum·TCP 상태.
-- [RFC 8985: RACK-TLP](https://www.rfc-editor.org/rfc/rfc8985.html) — tail loss·시간 기반 손실 탐지.
+- [RFC 9293: TCP](https://www.rfc-editor.org/rfc/rfc9293.html) — 바이트 순서·ACK·checksum·TCP 상태, §3.7의 세그먼트와 애플리케이션 읽기·쓰기 경계.
+- [RFC 2018 §2–4](https://www.rfc-editor.org/rfc/rfc2018.html#section-2) — SYN의 SACK-Permitted와 수신 구간의 방향별 광고.
+- [RFC 8985: RACK-TLP](https://www.rfc-editor.org/rfc/rfc8985.html) — tail loss, 시간 기반 손실 탐지, RTO와 불필요한 fast recovery.
 - [Linux IP sysctl](https://docs.kernel.org/networking/ip-sysctl.html) — tcp_sack·tcp_retries2 운영 의미.
-- [RFC 9293 §3.7](https://www.rfc-editor.org/rfc/rfc9293.html#section-3.7) — TCP 세그먼트와 애플리케이션 읽기·쓰기 경계의 비일치.
 - [RFC 5681 §3.2](https://www.rfc-editor.org/rfc/rfc5681.html#section-3.2) — 중복 ACK·재정렬·유실 추정.
-- [RFC 8985 §1.1–1.2](https://www.rfc-editor.org/rfc/rfc8985.html#section-1.1) — tail loss·RTO·불필요한 fast recovery.
 - [RFC 5682 §1–2](https://www.rfc-editor.org/rfc/rfc5682.html#section-1) — F-RTO의 불필요한 timeout 탐지; 혼잡 원인 판별과 구분.

@@ -1,7 +1,7 @@
 ---
 category: "Java/성능 최적화"
 tags: ["java", "string", "stringbuilder", "메모리최적화", "jep280"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # String 연산과 StringBuilder 최적화
@@ -14,16 +14,16 @@ updated: 2026-11-09
 ## 동작 원리 / 구조
 
 ### JEP 280: Indify String Concatenation (Java 9+)
-JDK 8 javac의 일반적인 비상수 문자열 연결은 `StringBuilder` 체인으로 번역되었고, JDK 9 javac부터 `invokedynamic`과 `StringConcatFactory`를 사용하는 방식이 도입됐다. 이는 언어 명세가 요구하는 유일한 번역 방식은 아니다. 컴파일 타임 상수 연결은 미리 접힐 수 있고, JDK 8 대상으로 이미 컴파일한 클래스가 새 JVM에서 실행된다고 바이트코드가 자동으로 이 방식으로 바뀌지는 않는다.
+JDK 8 javac의 일반적인 비상수 문자열 연결은 `StringBuilder` 체인으로 번역되었고, JDK 9 javac부터 `invokedynamic`과 `StringConcatFactory`를 사용하는 방식이 도입됐다. 이는 언어 명세가 요구하는 유일한 번역 방식은 아니다. 컴파일 타임 상수 연결은 미리 접힐 수 있다. OpenJDK 25·27의 `javac --release 8`로 컴파일하면 비상수 연결 예제에는 `StringBuilder.append()` 호출이 들어간다. 이 클래스의 바이트코드는 새 JVM에서 실행해도 그대로다.
 
 ```mermaid
 flowchart LR
-    A["a + b + c (소스 코드)"] --> B{JDK 버전}
+    A["a + b + c (소스 코드)"] --> B{컴파일 대상 릴리스}
     B -- "~8" --> C["new StringBuilder().append(a).append(b).append(c).toString()\n(바이트코드에 고정)"]
     B -- "9+" --> D["invokedynamic → StringConcatFactory.makeConcatWithConstants\n(런타임에 최적 전략 선택/캐싱)"]
 ```
 
-이 방식의 이점은 연결 전략(문자열 결합 알고리즘)을 JDK가 바이트코드 재생성 없이 내부적으로 교체/개선할 수 있다는 것이다. 실제로 초기에는 `StringBuilder` 체인과 동일한 방식으로 링크됐다가, 이후 버전에서 `MethodHandle` 기반의 더 효율적인 결합 전략으로 교체된 이력이 있다.
+`invokedynamic`은 런타임 JDK가 기존 바이트코드를 다시 만들지 않고 문자열 연결 전략을 바꿀 수 있게 한다. OpenJDK 25·27의 `StringConcatFactory`는 인자의 수와 타입, 사이에 들어가는 상수에 따라 단순 연결 경로를 쓰거나 연결 코드를 담은 숨은 클래스(hidden class)를 생성한다.
 
 ### 반복문에서의 문제
 ```java
@@ -44,7 +44,7 @@ String result = sb.toString();
 ```
 
 ### 컴팩트 스트링(Compact Strings, JEP 254, Java 9+)
-`String`, `StringBuilder`, `StringBuffer`는 내부 저장소가 `char[]`(2바이트/문자 고정)에서 `byte[]` + 인코딩 플래그(`LATIN1` 또는 `UTF16`)로 바뀌었다. 문자열 내용이 Latin-1 범위(ISO-8859-1)에 속하면 문자당 1바이트만 사용해 내용을 저장하는 배열의 바이트 수를 UTF-16 대비 절반으로 줄인다(객체 헤더 등 전체 메모리가 정확히 절반이 되는 것은 아님). `StringBuilder.append()` 도중 UTF-16 범위 문자가 섞이면 내부적으로 `UTF16`으로 승격(inflate)된다.
+`String`, `StringBuilder`, `StringBuffer`는 내부 저장소가 `char[]`(2바이트/문자 고정)에서 `byte[]` + 인코딩 플래그(`LATIN1` 또는 `UTF16`)로 바뀌었다. 문자열 내용이 Latin-1 범위(ISO-8859-1)에 속하면 문자당 1바이트만 사용해 내용을 저장하는 배열의 바이트 수를 UTF-16 대비 절반으로 줄인다(객체 헤더 등 전체 메모리가 정확히 절반이 되는 것은 아님). `StringBuilder.append()` 도중 Latin-1에 담을 수 없는 코드 유닛이 들어오면 내부적으로 `UTF16`으로 승격(inflate)된다.
 
 ## 실무 관점
 - **단순 로그/메시지 조합은 `+`로 충분**: `"user=" + userId + ", status=" + status`처럼 반복문 밖에서 한 번 실행되는 연결은 컴파일러가 `invokedynamic`으로 처리하므로 가독성을 우선해 `+`를 쓰는 것이 낫다.
@@ -57,7 +57,7 @@ String result = sb.toString();
 ## 심화 Q&A
 
 ### Q. Java 9 이후에도 반복문 안의 `String += ` 이 여전히 느린 이유는 `invokedynamic`이 느려서인가?
-아니다. `invokedynamic` 자체의 호출 오버헤드는 최초 링크 이후 `MethodHandle`이 캐싱되어 매우 저렴하다. 문제는 호출 비용이 아니라 반복 횟수만큼 새로운 `String` 인스턴스(그리고 그 이전 결과였던 문자열)가 계속 생성되고 버려진다는 할당(allocation) 자체의 구조적 비용이다. `StringBuilder`를 루프 밖에서 재사용하면 이 반복 할당이 근본적으로 사라진다.
+결합 호출이 한 번 링크되어도 루프의 `+=`는 매번 앞서 만든 문자열을 포함한 전체 결과를 만든다. `StringBuilder` 하나에 이어 붙이면 접두 결과를 매번 별도의 `String`으로 만드는 비용을 줄인다. 내부 버퍼를 확장하거나 마지막에 `toString()`으로 결과를 만들 때는 여전히 할당이 일어날 수 있다.
 
 ### Q. 컴팩트 스트링이 적용된 이후에도 여전히 한글/이모지가 섞인 문자열은 최적화 혜택이 없는가?
 그렇다. 문자열에 Latin-1 범위를 벗어나는 문자(한글, 이모지, 일부 특수문자 등)가 하나라도 포함되면 해당 문자열 전체가 `UTF16` 인코딩(코드 유닛당 2바이트, 보충 문자는 2개 코드 유닛)으로 저장된다. 한글 위주의 로그/데이터를 다루는 백엔드에서는 컴팩트 스트링의 메모리 절감 효과를 거의 기대하기 어렵고, 오히려 `StringBuilder`가 append 도중 인코딩을 승격(inflate)하는 비용이 추가로 든다는 점도 고려 대상이다.
@@ -87,7 +87,9 @@ A. 각 호출의 동기화와 호출 묶음은 다르다. `append(prefix).append
 
 ## 참고 자료
 
-- [JEP 280](https://openjdk.org/jeps/280) — Java 9 javac의 invokedynamic 기반 연결.
+- [JEP 280](https://openjdk.org/jeps/280) — Java 9 javac의 `invokedynamic` 기반 연결.
+- [OpenJDK 25 StringConcatFactory](https://raw.githubusercontent.com/openjdk/jdk/jdk-25-ga/src/java.base/share/classes/java/lang/invoke/StringConcatFactory.java) — 인자 구조에 따른 연결 전략과 숨은 클래스 생성.
+- [OpenJDK 27 StringConcatFactory](https://raw.githubusercontent.com/openjdk/jdk/jdk-27-ga/src/java.base/share/classes/java/lang/invoke/StringConcatFactory.java) — 단순 연결 경로와 숨은 클래스 생성.
 - [JEP 254](https://openjdk.org/jeps/254) — Java 9 Compact Strings와 관련 클래스 표현.
 - [Java SE 25 StringBuilder](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/StringBuilder.html) — 용량·성장·스레드 안전성과 append 계약.
 - [SLF4J Manual](https://www.slf4j.org/manual.html) — 2.x fluent API Supplier 지연 인자.

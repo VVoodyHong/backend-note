@@ -1,7 +1,7 @@
 ---
 category: "Java/테스트와 진단"
 tags: ["java", "mockito", "목킹", "단위테스트", "스텁"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Mockito 활용법
@@ -57,7 +57,7 @@ class OrderServiceTest {
 
         ArgumentCaptor<PaymentRequest> captor = ArgumentCaptor.forClass(PaymentRequest.class);
         verify(gateway).charge(captor.capture());
-        assertThat(captor.getValue().amount()).isEqualTo(10_000);
+        assertEquals(10_000, captor.getValue().amount());
     }
 }
 ```
@@ -88,7 +88,7 @@ try (MockedStatic<LegacyClock> mocked = mockStatic(LegacyClock.class)) {
 - `spy`는 레거시 코드에서 일부만 대체하고 싶을 때 유용하지만, 실제 로직이 실행되므로 DB 접근이나 외부 호출이 섞인 객체를 spy로 감싸면 단위 테스트가 통합 테스트로 변질된다.
 - 정적 메서드 목킹(`mockStatic`)은 설계상 정적 의존을 주입 가능한 구조로 바꾸기 어려운 레거시 코드에 대한 임시방편으로 쓰고, 신규 코드는 애초에 정적 유틸에 대한 의존을 인터페이스 뒤로 감춰 일반 목으로 대체 가능하게 설계하는 것이 낫다.
 - 흔한 실수: `@InjectMocks`가 생성자 주입, 세터 주입, 필드 주입 중 어떤 방식을 쓸지 추론에 실패해 일부 필드가 `null`로 남는 경우. 명시적 생성자 호출로 직접 조립하는 편이 실패 원인 추적에 유리할 때가 많다.
-- Java 21+의 동적 agent 부착 경고·제한을 피하려면 테스트 JVM 시작 시 `mockito-core`를 `-javaagent`로 지정하는 공식 설정을 적용한다. Mockito 5의 inline 기본화와 JVM 계측 준비는 별개다.
+- Java 21+의 동적 agent 부착 경고·제한을 피하려면 테스트 JVM 시작 시 `mockito-core`를 `-javaagent`로 지정하는 공식 설정을 적용한다. 테스트 JVM이 `-XX:-EnableDynamicAgentLoading`으로 런타임 에이전트 로딩을 막고 있다면, 시작 시 `-javaagent`로 로드하지 않은 inline mock maker는 초기화 단계에서 실패할 수 있다. `-javaagent`는 IDE나 빌드 도구가 실제 테스트를 실행하는 JVM에 전달한다. 개별 목에 `MockMakers.SUBCLASS`를 선택할 수 있으며, 이 방식은 상속이 필요해 final 클래스와 final 메서드를 목킹할 수 없다.
 - `any(String.class)`·`anyString()`은 null을 매칭하지 않는다. nullable 입력 경로를 검증하려면 `isNull()` 또는 `nullable(String.class)`를 의도에 맞게 사용한다. 타입 인자 없는 `any()`는 null도 매칭하므로 서로 같은 계약으로 취급하지 않는다. null 경로에서 스텁이 적용되지 않는 문제를 lenient 설정으로 덮지 않는다.
 - 튜닝 포인트: `lenient()`로 특정 스텁만 strict 검증에서 제외할 수 있어, 공통 `@BeforeEach`에서 여러 테스트가 공유하는 스텁 중 일부 테스트에서만 쓰이는 경우 예외 처리에 활용한다.
 
@@ -124,9 +124,12 @@ A. `MockitoExtension`이 관리하는 목 상태는 스레드 로컬이 아니�
 - [MockitoCore 5.20.0 소스](https://raw.githubusercontent.com/mockito/mockito/v5.20.0/mockito-core/src/main/java/org/mockito/internal/MockitoCore.java) — when이 직전 ongoing stubbing을 가져오는 흐름.
 - [MockHandlerImpl 5.20.0 소스](https://raw.githubusercontent.com/mockito/mockito/v5.20.0/mockito-core/src/main/java/org/mockito/internal/handler/MockHandlerImpl.java) — 호출 기록과 잠재적 stubbing 등록.
 - [InjectMocks 5.20.0 소스](https://raw.githubusercontent.com/mockito/mockito/v5.20.0/mockito-core/src/main/java/org/mockito/InjectMocks.java) — 생성자·세터·필드 주입 선택과 실패.
+- [JUnit Jupiter 5.13.4 Assertions.assertEquals](https://docs.junit.org/5.13.4/api/org.junit.jupiter.api/org/junit/jupiter/api/Assertions.html#assertEquals(int,int)) — 정수의 기대값·실제값 비교.
 - [MockitoExtension 5.20.0 소스](https://raw.githubusercontent.com/mockito/mockito/v5.20.0/mockito-extensions/mockito-junit-jupiter/src/main/java/org/mockito/junit/jupiter/MockitoExtension.java) — STRICT_STUBS 기본값과 인스턴스 초기화.
 - [ReturnsEmptyValues 5.20.0 소스](https://raw.githubusercontent.com/mockito/mockito/v5.20.0/mockito-core/src/main/java/org/mockito/internal/stubbing/defaultanswers/ReturnsEmptyValues.java) — 기본 Answer의 primitive·collection·Optional 반환값.
 - [Mockito 5.23.0 API 소스](https://raw.githubusercontent.com/mockito/mockito/v5.23.0/mockito-core/src/main/java/org/mockito/Mockito.java) — inline 기본값과 Java 21+ 시작 agent 설정.
+- [Mockito 5.23.0 MockMakers](https://raw.githubusercontent.com/mockito/mockito/v5.23.0/mockito-core/src/main/java/org/mockito/MockMakers.java) — 개별 목의 구현 선택과 subclass의 final 제약.
+- [JEP 451](https://openjdk.org/jeps/451) — JVM 시작 시 로드하는 에이전트와 동적 로딩 제한의 적용 범위.
 - [MockedStatic 5.23.0 소스](https://raw.githubusercontent.com/mockito/mockito/v5.23.0/mockito-core/src/main/java/org/mockito/MockedStatic.java) — 생성 스레드 범위와 close 수명.
 - [Mockito 5.23.0 POM](https://repo.maven.apache.org/maven2/org/mockito/mockito-core/5.23.0/mockito-core-5.23.0.pom) — Mockito 5.23.0의 의존성 버전.
 - [Mockito 5.23.0 CapturingMatcher](https://raw.githubusercontent.com/mockito/mockito/v5.23.0/mockito-core/src/main/java/org/mockito/internal/matchers/CapturingMatcher.java) — 인자 캡처 시 객체 참조 저장.

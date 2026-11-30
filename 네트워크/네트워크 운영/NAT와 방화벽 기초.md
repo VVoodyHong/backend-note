@@ -1,7 +1,7 @@
 ---
 category: "네트워크/네트워크 운영"
 tags: ["network", "nat", "방화벽", "security"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # NAT와 방화벽 기초
@@ -55,7 +55,7 @@ flowchart LR
 RFC 4787은 UDP NAT 요구사항이며 TCP는 별도 상태·timeout을 고려한다. AWS NAT Gateway 문서는 IPv4 주소 하나당 고유 목적지(IP·port·protocol)별 동시 연결 55,000개를 설명한다. NAT 장비의 외부 IP를 알아도 인바운드 전달이 자동으로 열리는 것은 아니므로 웹훅은 LB/명시적 전달 엔드포인트에 등록한다. 방화벽은 NAT와 별도의 접근 제어다.
 
 ## 실무 관점
-- **아웃바운드 전용 NAT 게이트웨이**: 클라우드의 프라이빗 서브넷에 있는 서버가 외부 API를 호출해야 하지만 외부에서의 인바운드 접근은 막고 싶을 때, NAT Gateway를 통해 아웃바운드만 허용하는 구성이 표준 패턴이다.
+- **아웃바운드 전용 NAT 게이트웨이** — AWS의 사설 서브넷에서 인터넷으로 나가는 경우 public NAT gateway와 같은 VPC의 인터넷 게이트웨이(Internet Gateway, IGW)를 사용한다. 목적지는 NAT에 연결된 Elastic IP를 본다. public NAT gateway에서 Transit Gateway나 Virtual Private Gateway로 라우팅하면 NAT의 **사설 IP**가 출발지로 보인다. private NAT gateway도 연결된 사설 네트워크에 사설 IP를 사용한다. 상대 시스템의 IP 허용 목록은 실제 경로에서 관측한 출발지로 맞춘다.
 - **컨테이너/오케스트레이션 환경의 NAT**: Kubernetes의 외부 통신에서 CNI·ip-masq-agent·서비스 프록시 등 구현과 설정에 따라 SNAT(Source NAT)로 파드의 내부 IP를 노드 IP로 변환하는 경우가 많다. 이 계층을 이해하지 못하면 외부 서비스 로그에 실제 파드 IP 대신 노드 IP만 찍혀 트래픽 출처 추적이 어려워지는 문제를 겪는다.
 - **NAT Gateway 유휴 타임아웃**: 클라우드 NAT Gateway는 일정 시간(수 분) 이상 트래픽이 없는 커넥션을 자체적으로 정리한다. DB 커넥션 풀이나 장시간 유지되는 gRPC 스트리밍 연결이 이 타임아웃에 걸려 갑자기 끊기는 사고가 흔하며, TCP Keep-Alive 패킷을 주기적으로 보내 유휴 상태로 오인되지 않게 하거나 애플리케이션 레벨에서 재연결 로직을 갖추는 것이 대응책이다.
 - **SNAT 포트 고갈(Port Exhaustion)**: 하나의 공인 IP를 공유하는 PAT 구조에서는 특정 목적지에 사용할 외부 IP·포트 조합이 유한하다. 같은 외부 포트를 서로 다른 목적지에 재사용할 수 있어 게이트웨이 전체 연결 수를 약 6만으로 단정할 수 없다. 대규모 아웃바운드 트래픽(대량의 외부 API 병렬 호출)이 몰리면 신규 커넥션을 위한 포트가 고갈되어 새 연결이 실패하는 장애로 이어질 수 있다. 완화책은 NAT Gateway를 여러 개로 분산하거나 공인 IP를 추가해 포트 예산을 늘리는 것이다.
@@ -108,7 +108,8 @@ A. 로컬 소켓 주소만으로 NAT 매핑된 외부 IP:Port를 알 수는 없�
 
 ## 참고 자료
 
-- [RFC 4787: NAT UDP Requirements](https://www.rfc-editor.org/rfc/rfc4787.html) — 매핑/필터링 독립성.
+- [RFC 4787: NAT UDP Requirements](https://www.rfc-editor.org/rfc/rfc4787.html) — UDP NAT 매핑·필터링 독립성과 §4.1의 매핑 재사용 조건.
+- [AWS NAT gateways](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html) — public·private NAT 유형과 IGW·TGW·VGW 경로별 출발지 주소.
 - [AWS NAT gateway basics](https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-basics.html) — 고유 목적지별 포트 예산·프로토콜·MTU.
 - [Linux IP sysctl](https://docs.kernel.org/networking/ip-sysctl.html) — 연결 추적·네트워크 설정.
 - [AWS Security Group 규칙](https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html) — AWS Security Group 규칙의 합집합 평가.
@@ -118,4 +119,3 @@ A. 로컬 소켓 주소만으로 NAT 매핑된 외부 IP:Port를 알 수는 없�
 - [NAT gateway metrics](https://docs.aws.amazon.com/vpc/latest/userguide/metrics-dimensions-nat-gateway.html) — AWS NAT Gateway의 IdleTimeoutCount·ErrorPortAllocation 정의.
 - [RFC 5128 §3.2](https://www.rfc-editor.org/rfc/rfc5128.html#section-3.2) — 정보 RFC의 공개 피어 직접 연결 사례; 모든 NAT 조합의 보장은 아님.
 - [RFC 8445 §2·§7.2.5.3.1](https://www.rfc-editor.org/rfc/rfc8445.html#section-7.2.5.3.1) — UDP ICE 후보 수집·연결 검사·피어 반사 후보 학습.
-- [RFC 4787 §4.1](https://www.rfc-editor.org/rfc/rfc4787.html#section-4.1) — UDP NAT 매핑 재사용 조건; TCP·장비별 포트 할당과 구분.

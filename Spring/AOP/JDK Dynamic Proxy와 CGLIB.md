@@ -1,7 +1,7 @@
 ---
 category: "Spring/AOP"
 tags: ["spring", "aop", "proxy", "jdk-dynamic-proxy", "cglib"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # JDK Dynamic Proxy와 CGLIB
@@ -44,10 +44,12 @@ flowchart TD
 - 서비스 클래스를 인터페이스 없이 구체 클래스로만 설계하는 경우가 흔해졌는데(과잉 추상화 지양 트렌드), 이 경우 자동으로 CGLIB가 선택된다. Spring Boot 기본 설정과도 일치하므로 대부분 신경 쓸 필요는 없다.
 - **CGLIB 사용 시 주의점**:
   - 클래스나 메서드에 `final`이 붙어 있으면 프록시 생성 자체가 실패하거나(클래스 final) 해당 메서드에 어드바이스가 적용되지 않는다(메서드 final). Lombok의 `@Value`(불변 클래스)나 유틸성 final 클래스에 AOP를 걸려다 실패하는 사례가 흔하다.
-  - Spring 7.0.9의 일반 CGLIB AOP 프록시에서 `final` 인스턴스 메서드는 target으로 위임되지 않고 프록시 객체에서 실행된다. Objenesis로 만든 프록시의 초기화되지 않은 필드를 읽어 `null`·기본값을 받거나 NPE가 날 수 있다. 단순히 “트랜잭션만 빠지고 업무 코드는 동일하게 실행된다”고 가정하지 않는다. 프록시를 통해 호출할 메서드의 final을 제거하거나 적합한 인터페이스 프록시를 사용한다.
+  - Spring 7.0.9·7.1.0의 일반 CGLIB AOP 프록시에서 `final` 인스턴스 메서드는 프록시 객체에서 직접 실행된다. Objenesis로 만든 프록시의 초기화되지 않은 필드를 읽으면 `null`·기본값을 받거나 NPE가 날 수 있다. 프록시를 통해 호출할 메서드의 `final`을 제거하거나 적합한 인터페이스 프록시를 사용한다.
   - 기본 생성자가 없거나 생성자에서 무거운 초기화 로직이 있는 클래스는 Objenesis로 생성자를 우회하기 때문에 큰 문제는 없지만, 생성자 의존적인 초기화 로직이 있다면 프록시 인스턴스화 방식을 이해하고 있어야 디버깅이 쉽다.
   - 패키지 프라이빗(package-private) 메서드는 다른 패키지에서는 오버라이드가 불가능해 어드바이스가 적용되지 않는다.
-- **JDK Dynamic Proxy 사용 시 주의점**: `UserService` 인터페이스를 구현하는 `UserServiceImpl`을 JDK 프록시로 감싸면 `UserService`로 사용할 수 있지만 `UserServiceImpl`로 캐스팅할 수는 없다. 구현 클래스 타입으로 주입하려 해도 타입 불일치가 발생할 수 있다.
+- **JDK Dynamic Proxy 사용 시 주의점**
+  - `UserService` 인터페이스를 구현한 `UserServiceImpl`의 JDK 프록시는 `UserService` 타입으로 사용한다. 구현 클래스 타입으로 캐스팅하거나 주입받으면 타입 불일치가 발생할 수 있다. 호출을 가로채는 지점은 프록시의 인터페이스 메서드이므로 구현 메서드에 `final`이 붙어도 이 경로에는 어드바이스를 적용할 수 있다.
+  - 일반적인 대상 객체를 감싼 Spring JDK AOP 프록시에서 인터페이스 `default` 메서드는 대상 객체를 `this`로 실행한다. 그 본문이 같은 인터페이스의 다른 메서드를 호출하면 프록시를 지나지 않는다. Spring Data 리포지토리의 기본 메서드는 전용 인터셉터가 `this`를 리포지토리 프록시에 바인딩해 실행한다. 그 안에서 같은 리포지토리의 다른 인터페이스 메서드를 호출하면 프록시를 다시 거치므로 `@Query`에 연결된 메서드도 호출할 수 있다.
 - 테스트에서 `@MockitoBean`/`@MockitoSpyBean`과 AOP를 함께 사용하면 테스트가 프록시와 대상 중 어느 객체를 검증하는지 확인한다. 예전 Boot의 `@MockBean`/`@SpyBean`은 3.4에서 deprecated됐고 4.0에서 제거됐으므로 Boot 4 예제에 사용하지 않는다.
 - 강제로 CGLIB를 쓰고 싶다면 `@EnableAspectJAutoProxy(proxyTargetClass = true)`, 트랜잭션의 경우 `@EnableTransactionManagement(proxyTargetClass = true)`처럼 각 기능별 애노테이션에 `proxyTargetClass` 옵션이 있다.
 
@@ -77,11 +79,13 @@ AOP 프록시 방식 선택과는 별개로, 인터페이스는 테스트 시 mo
 
 ## 참고 자료
 
-적용 범위: Spring Framework 7.0·7.0.9의 프록시 AOP. Framework 기본값과 Boot 자동 구성은 구분.
+적용 범위: Spring Framework 7.0.9·7.1.0 프록시 AOP 및 Spring Data Commons 4.1.1·4.2.0 기본 메서드 호출.
 
-- [Proxying Mechanisms](https://docs.spring.io/spring-framework/reference/core/aop/proxying.html) — 상속·가시성·Objenesis·모듈 제약과 프록시 선택.
-- [Declaring a Pointcut](https://docs.spring.io/spring-framework/reference/core/aop/ataspectj/pointcuts.html) — CGLIB의 non-public 메서드 인터셉트 범위.
+- [Proxying Mechanisms — Framework 7.0.9](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.0.9/framework-docs/modules/ROOT/pages/core/aop/proxying.adoc) — 상속·가시성·Objenesis·모듈 제약과 프록시 선택.
+- [Declaring a Pointcut — Framework 7.0.9](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.0.9/framework-docs/modules/ROOT/pages/core/aop/ataspectj/pointcuts.adoc) — CGLIB의 non-public 메서드 인터셉트 범위.
 - [CglibAopProxy 7.0.9 소스](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.0.9/spring-aop/src/main/java/org/springframework/aop/framework/CglibAopProxy.java) — final 메서드의 target 미위임과 프록시 필드 접근 경계.
+- [JdkDynamicAopProxy 7.1.0](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-aop/src/main/java/org/springframework/aop/framework/JdkDynamicAopProxy.java) — 일반 JDK AOP 프록시의 대상 조회와 인터셉터 체인.
+- [DefaultMethodInvokingMethodInterceptor — Spring Data Commons 4.2.0](https://raw.githubusercontent.com/spring-projects/spring-data-commons/4.2.0/src/main/java/org/springframework/data/projection/DefaultMethodInvokingMethodInterceptor.java) — 리포지토리 프록시를 `default` 메서드의 실행 대상으로 바인딩.
 - [Proxyable 7.0.9 API](https://docs.spring.io/spring-framework/docs/7.0.9/javadoc-api/org/springframework/context/annotation/Proxyable.html) — 빈별 프록시 방식·인터페이스 지정과 어드바이스 적용 전제.
 - [Boot 4 마이그레이션](https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.0-Migration-Guide) — Boot 4의 MockBean/SpyBean 제거와 MockitoBean/MockitoSpyBean 전환.
 - [Java 27 JLS 인터페이스 메서드](https://docs.oracle.com/javase/specs/jls/se27/html/jls-9.html#jls-9.4) — private/static 인터페이스 메서드의 선언과 상속 경계.

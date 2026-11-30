@@ -1,7 +1,7 @@
 ---
 category: "시스템 설계/API 설계 원칙"
 tags: ["system-design", "api-design", "rest", "http", "spring"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # RESTful API 설계 원칙
@@ -87,6 +87,8 @@ graph LR
 
 HTTP 헤더 비교만으로 저장소의 경쟁 조건이 없어지지는 않는다. 비교 후 저장 사이에 다른 쓰기가 끼어들지 않도록 DB 버전 조건부 갱신이나 트랜잭션 잠금에 연결한다. ETag는 선택된 표현의 검증자이므로 표현·인코딩·권한별 출력이 다르다면 DB 행 버전만으로 모든 표현의 강한 ETag를 만들 수 있는지도 검토한다. `If-Match` 실패는 412로 구별하고, 다른 업무 상태 충돌은 별도의 409 계약으로 정의한다.
 
+`If-Match: *`는 현재 표현이 있는지만 확인한다. 특정 버전과의 일치가 필요하면 조회 때 받은 강한 ETag를 보낸다. 반대로 최초 생성만 허용하는 `PUT`에는 `If-None-Match: *`를 사용하며, 이미 표현이 있으면 412로 처리한다. 서버는 조건 확인과 삽입을 유일 제약이 있는 원자적 생성으로 연결해 동시에 들어온 두 생성이 모두 성공하지 않게 한다.
+
 ### PATCH의 누락·null·배열 의미
 
 `application/merge-patch+json`의 JSON Merge Patch(RFC 7396)에서 객체 멤버의 누락은 유지, `null`은 삭제다. `null`이라는 값을 저장하려는 업무 요구와 삭제 요구를 같은 표현으로 혼동하지 않는다. 배열은 일부 원소를 병합하는 대신 전체 값을 교체하며, 패치 자체가 객체가 아니면 대상 전체를 대체한다. 따라서 단순한 "보낸 필드만 업데이트"라는 설명만으로는 계약이 충분하지 않다. 클라이언트가 쓰는 패치 형식과 필드별 변경 권한을 명시하고, 동시 수정에는 조건부 쓰기를 함께 적용한다.
@@ -121,10 +123,9 @@ HTTP 스펙상 PUT은 멱등성이 요구되지만 PATCH는 필수는 아니다.
 
 ## 참고 자료
 
-- [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html) — §9.2 안전성·멱등성, §9.3 메서드, §15 상태 코드와 Location/인증 challenge.
+- [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html) — §9 메서드의 안전성·멱등성, §13 조건부 요청의 태그 비교·존재 조건, §15 상태 코드와 인증 응답.
 - [RFC 5789](https://www.rfc-editor.org/rfc/rfc5789.html) — PATCH의 비필수 멱등성과 조건부 적용.
 - [Fielding Dissertation Chapter 5](https://roy.gbiv.com/pubs/dissertation/rest_arch_style.htm) — REST 제약과 uniform interface.
 - [Richardson Maturity Model](https://martinfowler.com/articles/richardsonMaturityModel.html) — HTTP API 성숙도 모델의 설명 및 REST와의 관계.
-- [RFC 9110 §13.1.1·§13.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.1) — If-Match 강한 비교·조건 평가.
 - [RFC 6585 §3](https://www.rfc-editor.org/rfc/rfc6585.html#section-3) — 428 Precondition Required.
 - [RFC 7396 §2](https://www.rfc-editor.org/rfc/rfc7396.html#section-2) — JSON Merge Patch의 null·배열·전체 대체 의미.

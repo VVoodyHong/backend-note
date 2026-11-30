@@ -1,7 +1,7 @@
 ---
 category: "Java/컬렉션과 스트림"
 tags: ["java", "concurrenthashmap", "concurrency", "멀티스레드", "jcf"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # ConcurrentHashMap
@@ -33,7 +33,7 @@ flowchart TD
 ```
 
 ### 읽기 연산
-읽기(`get`)는 원칙적으로 락을 걸지 않는다. `volatile`로 선언된 `Node.val`, `Node.next` 필드를 통해 업데이트와 그 값을 관찰하는 non-null get 사이에 happens-before를 제공하며, 약한 일관성(weak consistency)을 갖는 반복자를 제공한다.
+Java SE 25의 `get()`은 일반적으로 갱신과 동시에 진행할 수 있다. 한 키의 삽입·갱신은 해당 매핑 값을 `null`이 아닌 결과로 반환한 조회에 happens-before한다. `null`을 반환한 조회에 이 키별 공개 보장을 적용할 수는 없다. OpenJDK 25는 테이블 슬롯의 원자적 접근과 `volatile` 노드 필드 등을 사용해 이를 구현한다. 반복자는 약한 일관성(weak consistency)을 가지며, `putAll()`이나 `clear()`와 조회가 겹치면 일부 항목에만 갱신이 반영된 상태를 볼 수 있다.
 
 ## 실무 관점
 - 여러 스레드가 동시에 접근하는 캐시(cache), 카운터 맵, 세션 저장소 등에 기본 선택지로 쓴다. `Collections.synchronizedMap(new HashMap<>())`보다 대부분의 시나리오에서 처리량이 높다.
@@ -44,7 +44,7 @@ flowchart TD
 - Java 8 전환기에 세그먼트 개수를 지정하던 `concurrencyLevel` 생성자 인자는 이제 참고값 정도로만 쓰이며 실제 동시성 수준을 좌우하지 않는다. 튜닝 포인트로 오해하지 않아야 한다.
 
 ### 항목의 교체·제거와 값 객체의 수명
-진행 중 작업을 Future 값으로 저장할 때, 오래된 작업의 완료 콜백에서 무조건 `remove(key)`하면 그사이 같은 키에 들어온 새 작업까지 지울 수 있다. `remove(key, myFuture)`처럼 기대하는 값과의 일치를 원자적으로 확인하며 제거한다. 이 비교는 `equals` 기준이므로 값 타입을 사용자 정의했다면 작업 세대를 구별하는 동등성인지도 확인한다. 조건부 제거는 새 매핑을 보호할 뿐, 완료·취소된 Future 뒤에서 실행 중인 외부 작업까지 종료하지는 않는다([[CompletableFuture]]).
+진행 중 작업을 Future 값으로 저장할 때, 오래된 작업의 완료 콜백에서 무조건 `remove(key)`하면 그사이 같은 키에 들어온 새 작업까지 지울 수 있다. `remove(key, myFuture)`처럼 기대하는 값과의 일치를 원자적으로 확인하며 제거한다. 비교 기준은 `equals`다. 새 작업의 값과 예전 작업의 값이 서로 다른 객체라도 동등하면 예전 작업의 콜백이 새 매핑을 제거할 수 있다. 작업 세대를 구별하려면 세대별 Future 또는 `equals`가 세대를 구별하는 값을 저장한다. 외부 작업의 실행 종료는 [[CompletableFuture]]에서 다루는 별도 취소 경로로 처리한다.
 
 `computeIfAbsent(key, k -> new LongAdder()).increment()`도 매핑 획득과 increment 사이의 제거를 막지는 않는다. 다른 작업이 키를 제거하면 이미 받은 LongAdder에 증가분이 쌓여 맵을 통한 집계에서 빠질 수 있다. 키를 제거하지 않는 빈도 집계와, 주기적으로 삭제·교체하는 정확한 회계 카운터를 같은 설계로 취급하지 않는다. 제거까지 포함하는 키별 작업 순서를 직렬화하거나 세대 교체 정책을 정한다.
 
@@ -76,11 +76,11 @@ A. 아니다. 매핑 교체가 일어나지 않아도 콜백이 기존 값 객�
 
 ## 관련 개념
 - [[HashMap 내부 구조]]
+- [[Java Memory Model과 happens-before]]
 - [[컬렉션 동기화]]
 - [[Stream API]]
 
 ## 참고 자료
 
-- [ConcurrentHashMap API](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/ConcurrentHashMap.html) — Java SE 25 null·happens-before·원자적 콜백·크기 집계와 콜백 실패 경계.
-- [OpenJDK 25 ConcurrentHashMap 소스](https://raw.githubusercontent.com/openjdk/jdk/jdk-25-ga/src/java.base/share/classes/java/util/concurrent/ConcurrentHashMap.java) — CAS·helpTransfer·TreeBin 읽기 경로·count 집계.
-- [Java SE 25 ConcurrentHashMap](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/ConcurrentHashMap.html#remove(java.lang.Object,java.lang.Object)) — 조건부 remove의 equals 기반 원자성 및 LongAdder 빈도 맵 패턴.
+- [Java SE 25 ConcurrentHashMap](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/ConcurrentHashMap.html) — 키별 조회의 happens-before, 집계 조회 범위, 원자적 콜백·조건부 제거, LongAdder 빈도 맵.
+- [OpenJDK 25 ConcurrentHashMap 소스](https://raw.githubusercontent.com/openjdk/jdk/jdk-25-ga/src/java.base/share/classes/java/util/concurrent/ConcurrentHashMap.java) — 테이블 슬롯의 원자적 접근, 노드의 volatile 필드, CAS·helpTransfer·TreeBin 읽기 경로·count 집계.

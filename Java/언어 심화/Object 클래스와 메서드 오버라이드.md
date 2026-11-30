@@ -1,7 +1,7 @@
 ---
 category: "Java/언어 심화"
 tags: ["java", "object", "tostring", "clone", "concurrency"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Object 클래스와 메서드 오버라이드
@@ -18,7 +18,7 @@ public String toString() {
 }
 ```
 
-**clone()** — `Object.clone()` 구현은 수신 객체가 `Cloneable`을 구현하지 않으면 `CloneNotSupportedException`을 던진다. 재정의한 메서드가 `super.clone()` 대신 생성자 등으로 직접 복사하는 경우까지 이 조건이 강제되지는 않는다. `Object.clone()`은 필드를 그대로 복사하는 얕은 복사(shallow copy)라서, 참조 타입 필드는 원본과 복사본이 같은 객체를 공유한다.
+**clone()** — `Object.clone()` 구현은 수신 객체가 `Cloneable`을 구현하지 않으면 `CloneNotSupportedException`을 던진다. 재정의한 메서드가 `super.clone()` 대신 생성자 등으로 직접 복사하는 경우까지 이 조건이 강제되지는 않는다. `Object.clone()`은 필드 값을 대입하듯 복사하는 얕은 복사(shallow copy)라서 참조 타입 필드는 원본과 복사본이 같은 객체를 공유한다. 배열의 `clone()`도 배열 자체를 새로 만들고 요소 값만 복사하므로 이차원 배열의 안쪽 배열은 공유된다.
 ```java
 public class Box implements Cloneable {
     private List<String> items = new ArrayList<>();
@@ -85,10 +85,10 @@ flowchart TD
 `super.clone()`은 객체의 필드를 메모리 수준에서 그대로 복제하는 방식으로 동작해, 생성자에서 수행하던 유효성 검증이나 불변식(invariant) 설정 로직을 건너뛴다. 이미 원본 필드에 저장된 값은 복사되므로 모든 필드 초기화가 사라진다는 뜻은 아니다. 그러나 새 인스턴스마다 필요한 외부 등록·고유 식별자 생성 같은 생성자의 부수 효과는 다시 실행되지 않고, 가변 참조를 공유하면 독립성에 관한 불변식도 깨질 수 있다. 이 때문에 Effective Java는 `clone()` 대신 복사 생성자나 정적 팩터리 메서드를 권장한다.
 
 ### Q. finalize()가 제거 예정(forRemoval)인 근본적인 이유와 Cleaner가 이를 어떻게 개선했는가?
-`finalize()`는 GC 사이클에 종속되어 호출 시점을 예측할 수 없고, 객체가 `finalize()`에서 자기 자신을 다시 참조 가능하게 만들어 GC를 지연시키는(finalizer 부활, resurrection) 문제, 그리고 `finalize()` 내부 예외가 조용히 무시되는 문제가 있었다. `Cleaner`는 정리 대상 객체와 정리 로직을 분리해, 정리 액션이 대상 객체를 강하게 참조하지 않도록 개발자가 설계해야 하며, 그렇지 않으면 대상이 phantom reachable이 되지 않아 자동 정리가 실행되지 않는다. 올바른 설계에서는 대상의 부활 없이 정리할 수 있고, 별도 스레드에서 안전하게 실행된다. 다만 `Cleaner`도 명시적 `close()`(`try-with-resources`)의 보조 안전망일 뿐, 1차 리소스 해제 수단으로 권장되지는 않는다.
+`finalize()`는 GC 사이클에 종속되어 호출 시점을 예측할 수 없고, 객체가 `finalize()`에서 자기 자신을 다시 참조 가능하게 만들어 GC를 지연시키는(finalizer 부활, resurrection) 문제, 그리고 `finalize()` 내부 예외가 조용히 무시되는 문제가 있었다. `Cleaner`는 정리 대상 객체와 정리 로직을 분리해, 정리 액션이 대상 객체를 강하게 참조하지 않도록 개발자가 설계해야 하며, 그렇지 않으면 대상이 phantom reachable이 되지 않아 자동 정리가 실행되지 않는다. 올바른 설계에서는 대상의 부활 없이 정리할 수 있고, 별도 스레드에서 안전하게 실행된다. `Cleaner`의 자동 실행은 명시적인 `close()`를 보완하는 수단으로 둔다. OpenJDK 25와 27에서 자동 정리 스레드는 액션의 예외를 무시하고 처리를 이어가지만, `Cleanable.clean()`을 직접 호출해 액션을 실행한 스레드는 액션이 던진 예외를 받는다. 액션 실행을 시작한 뒤에는 다른 `clean()` 호출이 먼저 반환할 수 있으므로, 여러 동시 호출이 정리 완료까지 기다려야 하는 `close()`라면 별도로 완료를 동기화한다.
 
 ### Q. getClass()가 final인데도 equals() 구현에서 instanceof 대신 이를 쓰는 경우가 있는 이유는?
-`instanceof`는 상속 관계에 있는 하위 클래스와의 비교도 `true`가 될 수 있어 대칭성(symmetry) 계약이 깨지기 쉽다. `getClass() != o.getClass()`로 비교하면 정확히 같은 런타임 클래스일 때만 동등하다고 판단해 이 문제를 피할 수 있지만, 대신 리스코프 치환 원칙과 충돌해 하위 클래스를 상위 타입으로 다루는 다형적(polymorphic) 코드에서 예상과 다른 결과를 줄 수 있다. 값 객체는 보통 `final` 클래스로 만들어 상속 자체를 막는 방식으로 이 딜레마를 회피한다.
+`getClass()` 비교는 동등성 범위를 같은 런타임 클래스로 제한한다. 상위 클래스가 `instanceof`로 하위 클래스까지 받아들이는 설계라면, 하위 클래스가 새 필드까지 요구할 때 양쪽 `equals()`의 결과가 달라질 수 있다. 값 객체를 `final` 클래스로 선언하면 이 상속 경계가 사라진다. 프록시를 포함시키는 경우에는 [[equals와 hashCode]]의 동등성 기준을 적용한다.
 
 ### Q. toString()을 재정의할 때 성능 관점에서 주의할 점은?
 로그 레벨이 비활성화된 상황에서도 `log.debug("data: " + heavyObject.toString())`처럼 문자열 연결이 인자로 먼저 평가되면, `toString()` 내부에서 컬렉션 순회나 지연 로딩(lazy loading) 프록시 초기화 같은 무거운 연산이 로그 레벨과 무관하게 항상 실행된다. SLF4J 스타일의 플레이스홀더(`log.debug("data: {}", heavyObject)`)를 쓰면 실제로 로그가 출력될 때만 `toString()`이 호출되도록 지연시킬 수 있다.
@@ -103,5 +103,9 @@ flowchart TD
 
 - [Java SE 25 Object](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Object.html) — toString·clone·Cloneable, wait/notify의 모니터 소유권과 finalize.
 - [Java SE 25 Cleaner](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/ref/Cleaner.html) — 액션의 강한 대상 참조 금지 책임·자동 실행 제약.
+- [Java SE 25 Cleaner.Cleanable](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/ref/Cleaner.Cleanable.html) — 여러 `clean()` 호출에서도 액션을 최대 한 번 실행하는 계약.
+- [OpenJDK 25 PhantomCleanable](https://raw.githubusercontent.com/openjdk/jdk/jdk-25-ga/src/java.base/share/classes/jdk/internal/ref/PhantomCleanable.java) — `clean()`의 액션 선택과 직접 실행.
+- [OpenJDK 25 CleanerImpl](https://raw.githubusercontent.com/openjdk/jdk/jdk-25-ga/src/java.base/share/classes/jdk/internal/ref/CleanerImpl.java) — 자동 정리 스레드의 액션 예외 처리.
+- [OpenJDK 27 PhantomCleanable](https://raw.githubusercontent.com/openjdk/jdk/jdk-27-ga/src/java.base/share/classes/jdk/internal/ref/PhantomCleanable.java) — Java 27에서도 같은 직접 실행과 중복 방지 구현.
 - [JEP 421](https://openjdk.org/jeps/421) — Java 18 finalization for removal.
 - [SLF4J Manual](https://www.slf4j.org/manual.html) — 파라미터화 로그.

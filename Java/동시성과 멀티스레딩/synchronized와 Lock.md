@@ -1,7 +1,7 @@
 ---
 category: "Java/동시성과 멀티스레딩"
 tags: ["java", "synchronized", "lock", "concurrency", "jmm"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # synchronized와 Lock
@@ -41,7 +41,7 @@ public void increment() {
 }
 ```
 
-`synchronized`는 JVM 내부적으로 락 상태를 무경합(no contention) 상황에서 경량 락(lightweight lock), 경합이 심해지면 중량 락(heavyweight lock, OS 뮤텍스)으로 승격시키는 락 팽창(lock inflation) 전략을 쓴다. HotSpot에서는 여기에 바이어스드 락킹(biased locking) 최적화도 있었으나 JDK 15부터 기본 비활성화되었고 JDK 25 HotSpot에는 이 최적화가 없다. `ReentrantLock`은 `AbstractQueuedSynchronizer`(AQS)의 상태값(state)과 CAS(Compare-And-Swap) 연산, 대기 스레드의 FIFO 큐로 구현되어 있어 대기자를 관리한다. 기본 비공정 모드는 FIFO 획득을 보장하지 않는다.
+HotSpot JDK 25는 경량 락(lightweight lock)을 사용하며, 경합이나 모니터 대기를 처리하는 경로에서 `ObjectMonitor`로 팽창(lock inflation)할 수 있다. 팽창한 모니터도 JVM이 소유자와 대기자를 관리하며, 경합이 있는 스레드는 필요에 따라 park한다. HotSpot에서는 여기에 바이어스드 락킹(biased locking) 최적화도 있었으나 JDK 15부터 기본 비활성화되었고 JDK 25 HotSpot에는 이 최적화가 없다. `ReentrantLock`은 `AbstractQueuedSynchronizer`(AQS)의 상태값(state)과 CAS(Compare-And-Swap) 연산, 대기 스레드의 FIFO 큐로 구현되어 있어 대기자를 관리한다. 기본 비공정 모드는 FIFO 획득을 보장하지 않는다.
 
 ## 실무 관점
 - 단순한 임계 구역 보호는 `synchronized`로 충분하며, 코드가 간결하고 락 해제를 잊을 위험이 없다. 복잡한 락 제어(타임아웃, 여러 조건 변수, 공정성)가 필요할 때만 `ReentrantLock`으로 전환한다.
@@ -53,7 +53,7 @@ public void increment() {
 
 ### 조건 대기의 확인 순서
 
-Java SE 25의 `Condition.await()`는 연결된 락을 놓고 기다린 뒤, 반환 전에 다시 획득한다. 깨어남은 조건 충족의 증명이 아니므로 조건 검사는 `if` 대신 `while`로 반복한다. 허위 깨어남(spurious wakeup)뿐 아니라 다른 소비자가 먼저 조건을 바꿀 수도 있다. `signal()` 호출자는 신호만 보낸다고 즉시 락을 양도하지 않는다.
+Java SE 25의 `Condition.await()`는 연결된 락을 놓고 기다린 뒤, 반환 전에 다시 획득한다. 깨어남은 조건 충족의 증명이 아니므로 조건 검사는 `if` 대신 `while`로 반복한다. 허위 깨어남(spurious wakeup)뿐 아니라 다른 소비자가 먼저 조건을 바꿀 수도 있다. `signal()` 호출자는 신호만 보낸다고 즉시 락을 양도하지 않는다. `ReentrantLock`의 `Condition`은 대기에서 깨어날 때 대기 전 재진입 횟수까지 복구한다. `await()` 중 인터럽트되어 예외가 발생하는 경우에도 락을 다시 획득한 뒤 `InterruptedException`을 던지며 인터럽트 상태를 지운다. `awaitUninterruptibly()`는 인터럽트로 대기를 끝내지 않으며, 락을 다시 획득하고 반환할 때 인터럽트 상태를 유지한다.
 
 시간 제한 `await`도 반환 전에 연결된 락을 다시 얻어야 한다. 50ms의 조건 대기가 끝났어도 다른 스레드가 그 락을 오래 보유하면 호출 전체는 50ms보다 늦게 반환할 수 있다. `Object.wait(timeout)`도 모니터를 재획득한 뒤 반환하므로, 조건 대기 시간을 요청 전체 종료 시각으로 해석하지 않는다. 조건이 여전히 거짓이라 재대기할 때는 원래 시간을 매번 다시 주지 않고 `awaitNanos`의 남은 시간 등으로 예산을 유지한다.
 
@@ -94,5 +94,5 @@ Java SE 25의 `Condition.await()`는 연결된 락을 놓고 기다린 뒤, 반�
 - [JVMS 25 §2.11.10](https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-2.html#jvms-2.11.10) — synchronized 메서드와 블록 바이트코드 차이.
 - [JEP 491](https://openjdk.org/jeps/491) — JDK 24+ 모니터 구현과 가상 스레드.
 - [Java SE 25 Condition](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/locks/Condition.html) — await의 락 해제·재획득·허위 깨어남과 awaitNanos의 남은 시간.
-- [Java SE 25 Object.wait](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Object.html#wait(long,int)) — 대상 모니터만 해제, 타임아웃 후 재획득.
-- [Java SE 25 Object.wait](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Object.html#wait(long)) — 시간 제한·인터럽트 가능한 wait 조건 대기와 모니터 진입 대기의 구분.
+- [Java SE 25 Object.wait](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Object.html#wait(long,int)) — 대상 모니터 해제, 인터럽트·시간 제한 대기와 반환 전 재획득.
+- [OpenJDK jdk-25-ga ObjectMonitor](https://raw.githubusercontent.com/openjdk/jdk/jdk-25-ga/src/hotspot/share/runtime/objectMonitor.cpp) — 모니터 소유 상태·경합과 대기 구현.

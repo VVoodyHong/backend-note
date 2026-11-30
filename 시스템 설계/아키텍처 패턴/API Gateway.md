@@ -1,7 +1,7 @@
 ---
 category: "시스템 설계/아키텍처 패턴"
 tags: ["system-design", "api-gateway", "msa", "라우팅", "spring-cloud-gateway"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # API Gateway
@@ -36,7 +36,7 @@ sequenceDiagram
 4. **서킷 브레이커/재시도**: 백엔드 장애 시 빠르게 실패 처리하거나 폴백(fallback) 응답을 반환한다.
 5. **BFF(Backend For Frontend)**: 클라이언트 유형(웹, 모바일)별로 별도 게이트웨이를 두어 응답 형태를 최적화하는 변형 패턴.
 
-### Spring Cloud Gateway 5.0.3 Server WebFlux 설정 예시 (YAML)
+### Spring Cloud Gateway 5.1.0 Server WebFlux 설정 예시 (YAML)
 ```yaml
 spring:
   cloud:
@@ -53,11 +53,11 @@ spring:
                   args:
                     name: orderCB
                     fallbackUri: forward:/fallback/orders
-          trusted-proxies: 10\.0\.0\.\d+
+          trusted-proxies: '192\.0\.2\.(10|11)'
 ```
 위 예제는 /orders/123 경로를 그대로 백엔드에 전달한다. StripPrefix=1을 추가하면 /123으로 바뀌므로 백엔드 경로 계약에 맞춰 선택한다. `lb://`에는 Spring Cloud LoadBalancer와 인스턴스 목록이, CircuitBreaker에는 `spring-cloud-starter-circuitbreaker-reactor-resilience4j`와 fallback 핸들러가 필요하다.
 
-Spring Cloud Gateway Server WebFlux는 WebFlux 기반 리액티브(reactive) 스택으로 동작하는 것이 기본이며, `spring-cloud-starter-gateway-server-webflux` 의존성을 사용한다(전통적인 Spring MVC 기반 환경을 위한 Gateway Server MVC 방식도 별도로 제공된다). 대조한 5.0.3 문서에서는 downstream으로 Forwarded/X-Forwarded 헤더를 생성하는 HttpHeadersFilter를 활성화하려면 `trusted-proxies` 설정을 명시적으로 지정해야 한다.
+Spring Cloud Gateway Server WebFlux는 WebFlux 기반 리액티브(reactive) 스택으로 동작하는 것이 기본이며, `spring-cloud-starter-gateway-server-webflux` 의존성을 사용한다(전통적인 Spring MVC 기반 환경을 위한 Gateway Server MVC 방식도 별도로 제공된다). 5.1.0에서 다운스트림의 `Forwarded`와 `X-Forwarded-*`를 만드는 `HttpHeadersFilter`는 `trusted-proxies` 설정으로 활성화한다.
 
 ## 실무 관점
 - **언제/왜 쓰는지**: 여러 서비스의 진입 정책을 일관되게 적용하거나 클라이언트가 여러 서비스를 조합해 호출해야 하는 시점부터 도입 효과가 커진다. 서비스가 1~2개뿐인 초기 단계에서는 오히려 불필요한 인프라 계층과 지연(latency)만 추가할 수 있다.
@@ -65,9 +65,17 @@ Spring Cloud Gateway Server WebFlux는 WebFlux 기반 리액티브(reactive) 스
 - **흔한 실수/장애 패턴**: 전체 deadline 없이 계층마다 긴 timeout과 재시도를 설정하면 호출자가 포기한 뒤에도 하위 작업이 남아 자원을 소모한다. 보통 하위 의존성의 timeout을 상위의 남은 예산보다 짧게 잡아 응답 전달·폴백 여유를 둔다. timeout 발생이 하위 작업 취소를 보장하지 않으므로 클라이언트의 취소 지원도 확인한다. 반대로 타임아웃을 지나치게 짧게 잡으면 정상 처리 중인 요청이 강제 실패한다. 필터 체인에서 동기 블로킹 호출(예: 리액티브 스택에서 블로킹 JDBC 호출)을 실수로 넣으면 이벤트 루프 스레드가 막혀 전체 게이트웨이 처리량이 급락한다.
 - **설정/튜닝 포인트**: 커넥션 풀 크기와 타임아웃(connect-timeout, response-timeout)을 백엔드 서비스별 SLA에 맞춰 개별 라우트 단위로 설정한다. 속도 제한은 Redis 기반 토큰 버킷(예: `RequestRateLimiter` + Redis)으로 분산 환경에서도 일관되게 적용해야 한다. 인증은 게이트웨이에서 JWT 검증까지만 하고 세부 인가(권한 체크)는 서비스에 위임하는 방식이 널리 쓰인다.
 
+### 전달 헤더의 신뢰 경계를 배치에 맞춘다
+
+Spring Cloud Gateway Server WebFlux 5.1.0의 `trusted-proxies`는 전달 헤더 처리에서 신뢰할 프록시를 정하는 Java 정규식이다. 예제의 문서용 주소를 실제로 관리하는 프록시 주소로 바꾸고, 외부 요청이 최초로 진입하는 프록시에서 전달 헤더를 제거하거나 정해진 값으로 다시 쓴다. 신뢰하지 않는 프록시의 전달 헤더 처리에는 5.0.4와 5.1.0 릴리스에서 수정이 반영되었다. 같은 5.0 계열에서도 사용하는 패치 버전을 확인한다. 백엔드는 지정한 프록시 경로에서만 전달 헤더를 신뢰하도록 설정한다. 직접 진입 경로가 남는 배치에서는 네트워크 접근 정책도 함께 확인한다.
+
+### 라우트별 타임아웃의 단위를 확인한다
+
+Spring Cloud Gateway Server WebFlux 5.1.0에서 전역 HTTP 클라이언트의 `connect-timeout`은 밀리초 정수이고 `response-timeout`은 `5s` 같은 `Duration`이다. 라우트 `metadata`에서는 두 값 모두 밀리초 정수다. 라우트의 `response-timeout`을 음수로 설정하면 해당 라우트에서 전역 응답 제한이 꺼지므로, 설정 생략과 `-1`을 구분한다.
+
 ### 게이트웨이 재시도와 필터·본문의 비용
 
-Spring Cloud Gateway Server WebFlux 5.0.3의 `Retry` 필터는 활성화한 경우 기본적으로 GET의 5xx 응답과 설정된 예외(`IOException`, `TimeoutException`)에 최대 3회 재시도한다. 최초 시도까지 합하면 최대 4회이며, 기본값에서 backoff·jitter는 비활성이고 전체 재시도 timeout도 무제한이다. 이는 모든 라우트에 재시도가 자동 활성화된다는 뜻이 아니다. 필터를 추가할 때 대상 메서드·상태·예외와 요청의 남은 시간 예산을 함께 정한다.
+Spring Cloud Gateway Server WebFlux 5.1.0에서 `Retry`를 추가한 라우트는 기본으로 GET의 5xx 응답이나 `IOException`·`TimeoutException`에 최대 3회 재시도한다. 최초 시도를 포함하면 최대 4회이며, 기본값은 백오프·지터·재시도 시간 상한을 설정하지 않는다. `Retry.timeout`을 지정하면 경과 시간과 다음 대기 시간을 반영해 추가 시도를 제한한다. 이미 진행 중인 호출의 응답 제한은 HTTP 클라이언트의 `response-timeout`과 상위 데드라인에서 별도로 정한다.
 
 이 필터는 뒤에 놓인 필터도 재실행한다. 후속 커스텀 필터가 과금·감사 이벤트·외부 상태 변경을 수행한다면 한 사용자 요청에서 여러 번 실행될 수 있으므로, 필터 순서와 멱등성을 검토한다. POST 등 쓰기를 재시도 대상으로 넓히는 경우 백엔드의 멱등성 계약이 먼저 필요하다.
 
@@ -88,7 +96,7 @@ A. 매 요청마다 인증 서버를 동기 호출하면 인증 서버가 병목
 A. 웹과 모바일처럼 클라이언트별로 필요한 응답 형태(필드 개수, 페이지네이션 방식, 배터리/대역폭 제약)가 크게 다를 때 BFF를 도입한다. 클라이언트별 최적화가 쉬워지는 대신 게이트웨이 코드가 중복되고 유지보수 대상이 늘어난다. 클라이언트 종류가 하나뿐이거나 응답 형태 차이가 크지 않다면 공통 게이트웨이 하나로 충분하며, BFF는 오버엔지니어링이 될 수 있다.
 
 ### Q. 리액티브 스택(WebFlux) 기반 게이트웨이에서 블로킹 코드가 섞이면 왜 심각한 문제가 되는가?
-A. WebFlux는 적은 수의 이벤트 루프 스레드로 대량의 커넥션을 논-블로킹으로 처리하는 구조라, 필터나 커스텀 로직에서 블로킹 I/O(JDBC 동기 호출, Thread.sleep 등)를 실행하면 해당 이벤트 루프에 배정된 다른 요청 처리를 지연시켜 전체 처리량이 급격히 떨어진다. 블로킹이 불가피한 작업은 별도의 전용 스레드 풀(`Schedulers.boundedElastic()` 등)로 오프로딩해야 한다.
+A. WebFlux는 적은 수의 이벤트 루프 스레드로 대량의 커넥션을 논-블로킹으로 처리하는 구조라, 필터나 커스텀 로직에서 블로킹 I/O(JDBC 동기 호출, Thread.sleep 등)를 실행하면 해당 이벤트 루프에 배정된 다른 요청 처리를 지연시켜 전체 처리량이 급격히 떨어진다. 블로킹 호출은 이벤트 루프 밖에서 실행하도록 `Mono.fromCallable`을 구성하고 적절한 스케줄러에 구독을 배정한다. Reactor의 `Schedulers.boundedElastic()`은 공유 스케줄러다. 특정 의존성의 부하를 격리해야 하면 상한을 정한 별도 `Schedulers.newBoundedElastic(...)`을 재사용하고 애플리케이션 종료 시 정리한다.
 
 ### Q. 카나리 배포(canary deployment)나 A/B 테스트를 게이트웨이 레벨에서 지원하려면 어떤 요소가 필요한가?
 A. 요청 헤더, 쿠키, 사용자 속성 등을 기준으로 트래픽을 비율대로 분배하는 가중치 라우팅(weighted routing) 기능과 버전별 목적지를 식별할 수 있는 라우팅 정보가 필요하다. 별도 서비스 이름/URI로도 나눌 수 있으므로 디스커버리 메타데이터만이 필수 방식은 아니다. 게이트웨이는 이 메타데이터를 읽어 트래픽 비율을 점진적으로 조정하고, 지표(에러율, 지연 시간)를 모니터링하며 자동/수동으로 롤백할 수 있는 체계가 함께 필요하다.
@@ -97,13 +105,19 @@ A. 요청 헤더, 쿠키, 사용자 속성 등을 기준으로 트래픽을 비�
 - [[MSA와 모놀리식 비교]]
 - [[서킷 브레이커와 장애 격리]]
 - [[L4와 L7 로드밸런싱]]
+- [[리버스 프록시]]
 
 ## 참고 자료
 
-- [Gateway HttpHeadersFilters](https://docs.spring.io/spring-cloud-gateway/reference/spring-cloud-gateway-server-webflux/httpheadersfilters.html) — Spring Cloud Gateway 5.0.3 trusted-proxies 활성화 범위.
-- [Gateway StripPrefix](https://docs.spring.io/spring-cloud-gateway/reference/spring-cloud-gateway-server-webflux/gatewayfilter-factories/stripprefix-factory.html) — 5.0.3 경로 prefix 제거 의미.
-- [Gateway CircuitBreaker](https://docs.spring.io/spring-cloud-gateway/reference/spring-cloud-gateway-server-webflux/gatewayfilter-factories/circuitbreaker-filter-factory.html) — 5.0.3 의존성·forward fallback·lb 라우트.
-- [Gateway HTTP Timeouts](https://docs.spring.io/spring-cloud-gateway/reference/spring-cloud-gateway-server-webflux/http-timeouts-configuration.html) — 5.0.3 global/route timeout.
+- [RFC 7239 §8](https://www.rfc-editor.org/rfc/rfc7239.html#section-8) — `Forwarded` 무결성과 프록시 신뢰 경계.
+- [Gateway HttpHeadersFilters](https://docs.spring.io/spring-cloud-gateway/reference/spring-cloud-gateway-server-webflux/httpheadersfilters.html) — Gateway 5.1.0의 `trusted-proxies`와 전달 헤더 필터.
+- [Spring Cloud Gateway 5.1.0 릴리스](https://github.com/spring-cloud/spring-cloud-gateway/releases/tag/v5.1.0) — 신뢰하지 않는 프록시의 전달 헤더 처리 수정.
+- [Spring Cloud Gateway 5.0.4 릴리스](https://github.com/spring-cloud/spring-cloud-gateway/releases/tag/v5.0.4) — 5.0 계열의 동일 전달 헤더 처리 수정.
+- [Gateway StripPrefix](https://docs.spring.io/spring-cloud-gateway/reference/spring-cloud-gateway-server-webflux/gatewayfilter-factories/stripprefix-factory.html) — Gateway 5.1.0의 경로 접두사 제거.
+- [Gateway CircuitBreaker](https://docs.spring.io/spring-cloud-gateway/reference/spring-cloud-gateway-server-webflux/gatewayfilter-factories/circuitbreaker-filter-factory.html) — Gateway 5.1.0의 의존성, `forward:` 폴백 및 `lb://` 라우트.
+- [Gateway HTTP Timeouts](https://docs.spring.io/spring-cloud-gateway/reference/spring-cloud-gateway-server-webflux/http-timeouts-configuration.html) — Gateway 5.1.0 전역·라우트 제한의 단위와 음수 처리.
 - [Spring Security JWT](https://docs.spring.io/spring-security/reference/servlet/oauth2/resource-server/jwt.html) — 서명과 claims 검증.
+- [Reactor Schedulers](https://projectreactor.io/docs/core/release/api/reactor/core/scheduler/Schedulers.html) — Reactor 3.9의 공유 `boundedElastic()`과 별도 스케줄러를 만드는 `newBoundedElastic()`.
 - [Istio Data Plane Modes](https://istio.io/latest/docs/overview/dataplane-modes/) — sidecar/ambient 구분.
-- [Spring Cloud Gateway Retry GatewayFilter](https://docs.spring.io/spring-cloud-gateway/reference/spring-cloud-gateway-server-webflux/gatewayfilter-factories/retry-factory.html) — Spring Cloud Gateway Server WebFlux 5.0.3의 재시도 기본 조건·횟수·timeout·후속 필터 재실행·요청 본문 캐시·forward 응답 커밋 제약.
+- [Spring Cloud Gateway Retry GatewayFilter](https://docs.spring.io/spring-cloud-gateway/reference/spring-cloud-gateway-server-webflux/gatewayfilter-factories/retry-factory.html) — Gateway 5.1.0의 기본 조건·횟수, 후속 필터 재실행, 요청 본문 캐시와 응답 커밋 제약.
+- [Gateway 5.1.0 Retry 소스](https://raw.githubusercontent.com/spring-cloud/spring-cloud-gateway/v5.1.0/spring-cloud-gateway-server-webflux/src/main/java/org/springframework/cloud/gateway/filter/factory/RetryGatewayFilterFactory.java) — 추가 시도에 적용되는 경과 시간과 백오프 검사.

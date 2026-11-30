@@ -2,7 +2,7 @@
 category: Spring/Spring Boot 내부 동작
 tags: [spring, spring-boot, aot, graalvm]
 aliases: [Spring AOT, GraalVM Native Image]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # Spring AOT와 네이티브 이미지
@@ -92,7 +92,7 @@ A. 아니다. Spring AOT는 프레임워크 빈 구성과 초기화 코드를 �
 
 ## 참고 자료
 
-- [Introducing GraalVM Native Images](https://docs.spring.io/spring-boot/reference/packaging/native-image/introducing-graalvm-native-images.html) — Boot 4.1.1의 폐쇄 세계 가정과 Spring 생성 산출물.
-- [Ahead of Time Optimizations](https://docs.spring.io/spring-framework/reference/core/aot.html) — Framework 7.0.9의 빈 구성 고정·RuntimeHints API·AOT JVM 실행.
-- [Maven AOT plugin](https://docs.spring.io/spring-boot/maven-plugin/aot.html) — Boot 4.1.1의 process-aot와 빌드 시 환경 인수.
-- [Advanced Native Images Topics](https://docs.spring.io/spring-boot/reference/packaging/native-image/advanced-topics.html) — Boot 4.1.1 실행 JAR의 플랫폼별 변환과 추적 기반 힌트 수집.
+- [Introducing GraalVM Native Images — Boot 4.1.1](https://raw.githubusercontent.com/spring-projects/spring-boot/v4.1.1/documentation/spring-boot-docs/src/docs/antora/modules/reference/pages/packaging/native-image/introducing-graalvm-native-images.adoc) — 폐쇄 세계 가정과 Spring 생성 산출물.
+- [Ahead of Time Optimizations — Framework 7.0.9](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.0.9/framework-docs/modules/ROOT/pages/core/aot.adoc) — 빈 구성 고정·RuntimeHints API·AOT JVM 실행.
+- [Maven AOT plugin — Boot 4.1.1](https://raw.githubusercontent.com/spring-projects/spring-boot/v4.1.1/build-plugin/spring-boot-maven-plugin/src/docs/antora/modules/maven-plugin/pages/aot.adoc) — process-aot와 빌드 시 환경 설정.
+- [Advanced Native Images Topics — Boot 4.1.1](https://raw.githubusercontent.com/spring-projects/spring-boot/v4.1.1/documentation/spring-boot-docs/src/docs/antora/modules/reference/pages/packaging/native-image/advanced-topics.adoc) — 실행 JAR의 플랫폼별 변환과 추적 기반 힌트 수집.

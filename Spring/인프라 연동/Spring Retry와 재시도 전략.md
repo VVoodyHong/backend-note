@@ -1,7 +1,7 @@
 ---
 category: "Spring/인프라 연동"
 tags: ["spring", "spring-retry", "재시도", "회복탄력성", "aop", "resilience4j"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Spring Retry와 재시도 전략
@@ -9,7 +9,7 @@ updated: 2026-11-09
 ## 핵심 정의
 재시도(retry)는 네트워크 순단, DB 커넥션 일시 부족, 외부 API의 일시적 5xx 응답처럼 원인이 오래 지속되지 않는 일시적 장애(transient failure)에 대해 같은 요청을 다시 시도해 성공률을 높이는 회복탄력성(resilience) 패턴이다. Spring 진영에서는 오랫동안 별도 라이브러리인 `spring-retry`(`org.springframework.retry`)가 `@Retryable`/`@Recover` 어노테이션과 `RetryTemplate`을 통해 이 기능을 제공해왔고, Spring Framework 7(Spring Boot 4)부터는 이 기능 일부가 핵심 프레임워크에 `@Retryable`/`@ConcurrencyLimit`으로 네이티브 편입되었다.
 
-2026-09-08 확인한 Spring Retry 공식 저장소는 spring-attic으로 이동했고 오픈소스 유지보수 종료를 알리고 있다. 신규 기능은 Framework 7의 별도 API를 검토하되 두 Retryable을 동일 API로 취급하지 않는다.
+Spring Retry 공식 저장소는 spring-attic으로 이동해 오픈소스 유지보수 종료와 저장소 아카이브를 알리고 있다. Framework 7의 재시도 애노테이션과 프로그래밍 API는 각각 별도의 패키지와 동작 계약을 갖는다.
 
 ## 동작 원리 / 구조
 
@@ -48,14 +48,15 @@ public Response fallback(RemoteCallException e) {
 }
 ```
 
-**spring-retry와 Framework 7 네이티브 차이 (2026-09-08 확인)**
+**spring-retry와 Framework 7 네이티브 차이**
 
 | 항목 | spring-retry (`org.springframework.retry`) | Spring Framework 7 네이티브 |
 |---|---|---|
 | 의존성 | `spring-retry`와 AOP 인프라; Boot 3의 예는 `spring-boot-starter-aop` | spring-context/spring-core와 필요한 Spring AOP 인프라 사용 |
 | 활성화 | `@EnableRetry` | `@EnableResilientMethods` |
 | 횟수 속성 | `maxAttempts` = **최초 시도 포함 총 실행 횟수**(기본값 3) | `maxRetries` = **최초 시도를 제외한 재시도 횟수만**(기본값도 동일하게 3이라 숫자만 보면 같아 보이지만 의미가 다르다) |
-| 관측 | `RetryListener` 인터페이스 | `MethodRetryEvent` 기반 이벤트 |
+| 관측 | `RetryListener` 인터페이스 | 애노테이션은 `MethodRetryEvent`, 템플릿은 `org.springframework.core.retry.RetryListener` |
+| 소진 후 복구 | `@Recover` 또는 `RetryTemplate.execute`의 `RecoveryCallback` | 동기 `@Retryable`은 마지막 원본 예외 전달. 호출자가 복구 정책을 구성 |
 | 추가 기능 | 재시도 중심 | `@ConcurrencyLimit`(동시 실행 수 제한)까지 같은 모듈에서 제공 |
 
 두 방식은 횟수 속성의 의미가 다르므로(위 표), 마이그레이션 시 `maxAttempts=3`을 그대로 `maxRetries=3`으로 옮기면 실제 총 실행 횟수가 달라질 수 있다는 점을 반드시 확인해야 한다.
@@ -75,8 +76,8 @@ Framework 7.0.9 네이티브 `@Retryable`은 반환 타입에 따라 처리 경�
 예를 들어 이미 실행한 Future를 `Mono.fromFuture(future)`로 감싸면 재구독해도 같은 실패 결과를 다시 받는다. 새 호출이 필요하면 `Mono.defer(...)` 또는 supplier 기반 생성처럼 구독마다 작업을 만드는 구조를 사용한다. `Mono`를 반환하기 전에 메서드 본문에서 동기 예외가 발생하면 이 버전의 리액티브 재시도 경로에 들어가지 않는다. 재시도 소진 예외도 일반 동기 경로의 원본 예외와 Reactor 경로의 래핑 예외를 구분해 처리한다.
 
 ## 실무 관점
-- 재시도는 **멱등(idempotent)한 연산에만** 적용해야 한다. 결제 승인처럼 부작용이 있는 호출을 멱등키 없이 재시도하면 중복 처리로 이어진다. 외부 API 호출 시 멱등키(idempotency key)를 함께 설계하는 것이 원칙이다.
-- 상태 코드만으로 결정하지 않는다. 429·일부 408은 Retry-After와 예산을 고려해 재시도할 수 있고, 5xx·타임아웃도 이미 부수 효과가 처리됐을 수 있다. 결과를 알 수 없는 요청에는 멱등키·상태 조회 정책이 필요하다.
+- HTTP 클라이언트의 자동 재시도는 중복 실행이 안전하거나 앞선 시도가 적용되지 않았음을 확인할 수 있는 요청에 한정한다. 처리 여부가 불명확한 결제·주문에는 멱등키와 처리 결과 조회를 함께 설계한다.
+- `429`·`503` 응답에 `Retry-After`가 있으면 대기 시간이 남은 예산에 들어오는지 확인한다. 상태 코드·타임아웃별 재시도 조건은 [[HTTP 호출 타임아웃과 재시도 예산]]을 참고한다.
 - 재시도 로직과 서킷 브레이커(circuit breaker, 예: Resilience4j)는 함께 쓰이는 경우가 많다. 재시도만 있으면 장애가 지속되는 하위 시스템에 계속 트래픽을 보내 회복을 방해할 수 있으므로, 일정 실패율을 넘으면 회로를 차단(open)해 즉시 실패시키는 서킷 브레이커와 조합해 "재시도 → 실패 누적 → 회로 차단 → 반개방 상태로 점진적 복구 확인" 흐름을 만든다.
 - 백오프 없이 즉시 재시도(no backoff)를 여러 인스턴스가 동시에 수행하면, 장애 발생 직후 오히려 부하가 폭증하는 재시도 폭풍(retry storm)이 발생해 장애를 악화시키는 사례가 흔하다.
 - **트랜잭션 재시도 경계**: rollback-only가 된 같은 트랜잭션 안에서 메서드 일부만 다시 실행하지 않는다. 재시도 루프가 매 시도의 트랜잭션 시작·커밋까지 감싸게 하고, 새 트랜잭션에서 필요한 데이터를 다시 읽는다. 외부 트랜잭션이 없는 별도 서비스의 `REQUIRED`도 매번 새 경계를 만들 수 있으며, 이미 외부 트랜잭션이 있다면 `REQUIRES_NEW`의 독립 커밋·추가 연결 비용을 검토한다. 커밋 시 발생한 예외까지 어느 Advisor가 관찰하는지 확인한다.
@@ -93,7 +94,10 @@ A. 전체 시간은 최초 시도를 포함한 모든 호출 시간과 백오프
 A. Retry가 바깥이면 개별 시도가 서킷 통계에 반영되며, open 거부 예외를 retry 대상에서 제외해야 한다. CircuitBreaker가 바깥이면 재시도 전체가 하나의 논리 호출로 관측된다. 어떤 실패를 집계할지와 예산에 따라 정하며 하나의 순서를 보편적 표준으로 고정하지 않는다.
 
 ### Q. `@Recover` 메서드가 여러 개일 때 어떤 기준으로 매칭되는가?
-A. 반환 타입·원본 인자·선택적 Throwable 인자를 고려하고 해당 예외 계층에 더 가까운 복구 메서드를 찾는다. Throwable이 없는 기본 복구 메서드도 가능하다. 복구가 설정됐지만 적합한 메서드를 못 찾는 경로는 ExhaustedRetryException이 될 수 있어 항상 마지막 원본 예외가 그대로 나온다고 단정하지 않는다.
+A. Spring Retry 2.0.13은 반환 타입·원본 인자·선택적 Throwable 인자를 고려하고 해당 예외 계층에 더 가까운 복구 메서드를 찾는다. Throwable 인자가 없는 기본 복구 메서드도 지원한다. 복구를 구성했는데 적합한 메서드를 찾지 못하면 `ExhaustedRetryException`이 발생할 수 있다. Framework 7.0.9·7.1.0의 동기 `@Retryable`은 소진 시 마지막 원본 예외를 전달한다.
+
+### Q. Framework의 `RetryTemplate`에서 재시도 소진을 어떻게 처리하는가?
+A. `org.springframework.core.retry.RetryTemplate.execute()`는 마지막 실패와 실패 목록, 재시도 횟수를 제공하는 체크 예외 `RetryException`을 던진다. `invoke()`로 호출할 때 마지막 원인이 런타임 예외나 `Error`이면 해당 원본을 다시 던진다. Spring Retry의 `RecoveryCallback`을 사용하던 코드는 해당 호출 경계에서 그 결과 또는 예외를 받아 복구 분기를 명시한다. Framework 7.1은 템플릿의 성공·실패 재시도 콜백에 `RetryState`를 받는 오버로드를 추가했다. 추가된 기본 메서드는 이전 시그니처에 위임하므로 기존 리스너도 호출된다. 최초 시도까지 관측하려면 `onRetryableExecution`을 사용한다.
 
 ### Q. Resilience4j의 재시도 기능과 Spring Retry/네이티브 재시도의 근본적인 차이는 무엇인가?
 A. Resilience4j는 재시도·서킷 브레이커·벌크헤드·레이트 리미터를 하나의 일관된 데코레이터 체인으로 조합하도록 설계된 반면, Spring Retry(또는 Framework 7 네이티브)는 재시도(및 동시성 제한) 자체에 집중한 경량 기능이다. 여러 회복탄력성 패턴을 함께 조합해야 하는 복잡한 마이크로서비스 환경에서는 Resilience4j 쪽이 정책 조합의 일관성을 관리하기 유리하고, 단순히 특정 메서드에 재시도만 걸고 싶은 경우에는 어노테이션 하나로 끝나는 Spring 쪽이 더 가볍다.
@@ -114,14 +118,17 @@ A. Framework 7.0.9 구현은 메서드 진입부터 반환까지 제한하고, �
 
 ## 참고 자료
 
-적용 범위: spring-retry 2.x와 Spring Framework 7.0의 별도 resilience API. 네이티브 재시도·동시성 제한 구현은 Framework 7.0.9 기준.
+적용 범위: Spring Retry 2.0.13과 Spring Framework 7.0.9·7.1.0 resilience API. 동시성 제한 구현은 Framework 7.0.9 기준.
 
 - [Spring Retry 저장소](https://github.com/spring-attic/spring-retry) — Spring Retry의 유지보수 상태와 Retry/Recover 계약.
-- [Recover 소스](https://raw.githubusercontent.com/spring-attic/spring-retry/main/src/main/java/org/springframework/retry/annotation/Recover.java) — Recover의 선택적 Throwable 인자.
-- [Recovery handler 소스](https://raw.githubusercontent.com/spring-attic/spring-retry/main/src/main/java/org/springframework/retry/annotation/RecoverAnnotationRecoveryHandler.java) — 복구 메서드 미발견 시 예외.
+- [Recover — Spring Retry 2.0.13](https://raw.githubusercontent.com/spring-attic/spring-retry/v2.0.13/src/main/java/org/springframework/retry/annotation/Recover.java) — 복구 메서드의 선택적 Throwable 인자.
+- [Recovery handler — Spring Retry 2.0.13](https://raw.githubusercontent.com/spring-attic/spring-retry/v2.0.13/src/main/java/org/springframework/retry/annotation/RecoverAnnotationRecoveryHandler.java) — 복구 메서드 미발견 시 예외.
 - [TimeoutRetryPolicy 소스](https://raw.githubusercontent.com/spring-attic/spring-retry/main/src/main/java/org/springframework/retry/policy/TimeoutRetryPolicy.java) — 후속 시도 허용 시간과 현재 호출 제한의 구분.
-- [Framework Resilience](https://docs.spring.io/spring-framework/reference/core/resilience.html) — 네이티브 애노테이션·maxRetries·리액티브 반환 타입의 Reactor 재시도 적응.
+- [Resilience Features — Framework 7.1.0](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/framework-docs/modules/ROOT/pages/core/resilience.adoc) — 동기 재시도 소진, `maxRetries`, 리액티브 반환 적응과 `RetryTemplate`의 예외 계약.
+- [RetryListener 7.1.0](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-core/src/main/java/org/springframework/core/retry/RetryListener.java) — RetryState를 받는 재시도 성공·실패 콜백과 기본 위임.
 - [AbstractRetryInterceptor 7.0.9 소스](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.0.9/spring-context/src/main/java/org/springframework/resilience/retry/AbstractRetryInterceptor.java) — Future 제외, Publisher 생성·재구독 위치와 동기 예외 경계.
 - [ConcurrencyLimit API 7.0.9](https://docs.spring.io/spring-framework/docs/7.0.9/javadoc-api/org/springframework/resilience/annotation/ConcurrencyLimit.html) — 타입·메서드 제한 범위와 7.0.3 이후 REJECT.
 - [ConcurrencyLimitBeanPostProcessor 7.0.9](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.0.9/spring-context/src/main/java/org/springframework/resilience/annotation/ConcurrencyLimitBeanPostProcessor.java) — 프록시별 카운터와 인터셉터 선택.
 - [ConcurrencyThrottleInterceptor 7.0.9](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.0.9/spring-aop/src/main/java/org/springframework/aop/interceptor/ConcurrencyThrottleInterceptor.java) — 메서드 반환 시 카운터 해제.
+- [RFC 9110 §9.2.2·§10.2.3](https://www.rfc-editor.org/rfc/rfc9110.html) — 멱등성과 자동 재시도 조건, Retry-After.
+- [RFC 6585 §4](https://www.rfc-editor.org/rfc/rfc6585.html#section-4) — 429와 Retry-After.

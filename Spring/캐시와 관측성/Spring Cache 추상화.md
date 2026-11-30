@@ -2,7 +2,7 @@
 category: "Spring/캐시와 관측성"
 tags: ["spring", "cache", "aop", "spel", "redis"]
 aliases: ["Spring Cache", "스프링 캐시"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Spring Cache 추상화
@@ -69,6 +69,8 @@ public List<Order> findByCustomerId(Long customerId) { ... }
 public void updateOrder(Order order) { ... }
 ```
 
+이 예제의 `#customerId`와 `#order`에는 Java 컴파일 옵션 `-parameters`로 보존한 인자 이름이 필요하다. 위치 별칭 `#p0` 또는 `#a0`로 첫 번째 인자를 참조할 수도 있다.
+
 ### 키 생성 전략
 
 `SimpleKeyGenerator`는 인자가 없으면 `SimpleKey.EMPTY`, 단일 비배열·비null 인자는 그 객체, 그 외에는 인자를 담은 `SimpleKey`를 사용한다. 다중 인자 자체가 불안정한 것은 아니다. 키의 equals/hashCode, 가변 객체 여부와 같은 캐시를 쓰는 다른 메서드의 충돌을 확인하고, 의미 있는 일부 인자나 버전·테넌트 경계를 표현해야 할 때 명시적 key를 사용한다.
@@ -91,13 +93,14 @@ flowchart LR
 - **null 캐싱**: null 저장 가능 여부는 제공자 설정에 달려 있다. negative caching은 존재하지 않는 키의 반복 DB 조회, 즉 캐시 관통을 줄일 수 있지만 새 데이터 생성 후에는 짧은 TTL이나 명시적 무효화가 필요하다. null 저장을 끈 제공자는 예외를 낼 수 있으므로 `unless = "#result == null"`로 저장을 제외하는 방식과 구분한다.
 - **self-invocation 함정**: 같은 클래스 안에서 `this.cachedMethod()`로 호출하면 프록시를 거치지 않아 캐싱이 무시된다. 캐싱 경계를 별도 빈으로 분리하는 방식을 우선 검토한다. `AopContext.currentProxy()`는 `exposeProxy=true`와 같은 스레드의 활성 프록시 호출 문맥이 모두 필요하며, 기본 설정에서는 사용할 수 없다.
 - **캐시 장애의 전파**: 기본 `SimpleCacheErrorHandler`는 캐시 접근 예외를 호출자에게 던진다. 캐시 장애가 자동으로 DB 조회로 전환된다고 가정하지 않는다. 사용자 `CacheErrorHandler`로 조회 오류를 허용하더라도 DB 유입 급증, 값 저장 실패, 무효화 실패를 각각 관측하고 복구 정책을 정한다. 무효화 실패를 삼키면 stale 값이 남을 수 있다.
-- **동시성(cache stampede)**: `sync=true`는 `Cache.get(key, Callable)` 등 제공자의 로딩 경로에 동기화를 위임한다. 단일 캐시만 지정할 수 있고 `unless`나 다른 캐시 연산과의 조합에 제약이 있다. 제공자의 원자적 로드 지원과 락 범위를 확인해야 하며 이 옵션만으로 분산 단일 실행을 보장하지 않는다.
-- **TTL/만료 정책은 애너테이션이 아니라 CacheManager 설정에서 관리**한다. `RedisCacheManager`는 `RedisCacheConfiguration`으로 캐시 이름별 TTL을 다르게 줄 수 있다(`RedisCacheManager.builder(...).withCacheConfiguration("orders", config)`).
+- **동시성(cache stampede)** — `sync=true`는 일반 반환형의 `Cache.get(key, Callable)`, `CompletableFuture`의 `Cache.retrieve(key, Supplier)`처럼 제공자의 로딩 경로에 같은 키의 동시 요청 조정을 위임한다. 단일 캐시를 사용하며 `unless`나 다른 캐시 연산을 함께 지정할 수 없다. Caffeine의 동시 로딩 범위는 캐시 인스턴스다.
+- **TTL과 읽기 시 만료 연장** — `RedisCacheManager`의 `RedisCacheConfiguration`으로 캐시별 TTL을 정한다. `enableTimeToIdle()`을 켜면 `RedisCache.get(key)`가 읽으면서 만료 시간을 갱신하는 `GETEX`를 사용하므로 Redis 6.2 이상이 필요하다. 같은 키를 별도 `RedisTemplate` 코드에서 일반 `GET`으로 읽으면 만료 시간이 연장되지 않는다. 동일 키에 대한 모든 읽기 경로가 만료를 어떻게 처리하는지 확인한다.
 - **직렬화 방식**: RedisCache의 기본 값 직렬화는 JDK 직렬화다. JSON으로 바꿀 때 타입 정보·호환성·역직렬화 허용 범위를 설계한다. Spring Data Redis 4.0부터 Jackson 2용 `GenericJackson2JsonRedisSerializer`는 deprecated이며 Jackson 3용 `GenericJacksonJsonRedisSerializer`가 대체 타입이다.
 - **트랜잭션과의 상호작용**: RedisCacheManager의 `transactionAware()` 또는 트랜잭션 인지 데코레이터는 활성 Spring 트랜잭션의 일반 put/evict/clear를 성공 커밋 뒤로 미룬다. `CacheManager` 인터페이스 자체에 공통 setter가 있는 것은 아니다. `putIfAbsent`, `evictIfPresent` 같은 즉시 연산은 지연할 수 없고, DB와 Redis의 원자적 분산 커밋이나 캐시 반영 실패 복구까지 제공하지 않는다.
-- **동기 로딩과 롤백**: Framework 7.0.9의 `TransactionAwareCacheDecorator`는 `get(key, Callable)` 로딩을 실제 캐시에 직접 위임한다. 따라서 `@Cacheable(sync=true)`로 미커밋 DB 값을 읽어 적재하면 트랜잭션 인지 설정이 있어도 롤백 뒤 그 값이 캐시에 남을 수 있다. `sync=true`는 로더 동시성 제어이며 커밋 시점 제어가 아니다. 쓰기 트랜잭션 안의 캐시 적재를 피하거나, 실제 제공자의 로딩·저장 경로와 커밋 이후 갱신 정책을 함께 검증한다.
+- **동기 로딩과 롤백** — Framework 7.0.9의 `TransactionAwareCacheDecorator`는 `get(key, Callable)`을 실제 캐시에 바로 위임한다. 로더가 미커밋 DB 값을 읽어 적재할 수 있는 구성에서는 롤백 뒤 그 값이 캐시에 남을 수 있다. Caffeine의 비동기 모드에서는 일반 반환형의 `sync=true` 로더도 캐시 실행기에서 실행될 수 있으며, 호출자는 값을 기다린다. 다른 스레드에서 실행되면 호출자 스레드의 명령형 트랜잭션 문맥은 전파되지 않는다.
 - **커밋 후 캐시 실패**: 트랜잭션 인지 데코레이터가 미룬 캐시 작업이 `afterCommit()`에서 실패하면 DB는 이미 커밋됐는데 호출자에게 예외가 돌아갈 수 있다. 따라서 예외 응답만 보고 주문·결제를 새로 실행하면 중복될 수 있다. 원래 업무의 멱등성·처리 상태 조회와 실패한 캐시 갱신/무효화의 재처리를 별도로 설계한다. 콜백 오류를 삼키는 것만으로 캐시 정합성이 복구되는 것도 아니다. 이 콜백은 [[Spring Event와 비동기 처리]]의 AFTER_COMMIT 리스너가 사용하는 `afterCompletion` 경로와 구분한다.
-- **리액티브 반환 타입**: 6.1부터 Mono의 값, Flux의 완료된 원소 목록을 캐싱한다. 무한·대용량 Flux나 세밀한 스트리밍 제어에는 적합하지 않다. 제공자의 비동기 retrieve 지원을 확인하고 Caffeine은 async cache mode를 사용한다. 6.1.3부터 제공되는 JVM 시스템 프로퍼티 `spring.cache.reactivestreams.ignore=true`는 리액티브 적응을 무시하는 구버전 호환 옵션으로, 캐싱 자체를 끄는 일반 Boot 설정이 아니다.
+- **`CompletableFuture` 결과** — 일반 `@Cacheable`은 Future가 성공 완료한 뒤 완료값을 저장하고 그 값으로 `unless`를 평가한다. 완료 전에 같은 키의 요청이 들어오면 로더가 여러 번 실행될 수 있다. 비동기 Caffeine에서 `sync=true`를 사용하면 같은 키의 호출들이 진행 중인 로드를 공유한다. 기본 null 허용 설정에서는 정상 완료한 null도 저장하며, null 허용을 끄면 이 동기화 경로의 null은 재조회할 때 다시 로드한다.
+- **리액티브 반환 타입** — Framework 6.1부터 Mono의 값, Flux의 완료된 원소 목록을 캐싱한다. 무한·대용량 Flux나 세밀한 스트리밍 제어에는 적합하지 않다. Future·리액티브 캐싱에는 `Cache.retrieve`를 지원하는 제공자가 필요하다. Boot 4.2.0에 추가된 `spring.cache.caffeine.cache-mode=async`는 자동 구성된 Caffeine 관리자가 이름으로 초기화하거나 요청 시 생성하는 캐시에 비동기 모드를 적용한다. Boot 4.1.1에서는 `CacheManagerCustomizer<CaffeineCacheManager>`에서 `setAsyncCacheMode(true)`를 호출해 같은 모드를 설정할 수 있다. 직접 등록하는 네이티브 캐시는 `AsyncCache`로 등록해야 그 캐시에서도 비동기 조회를 사용할 수 있다. Framework 6.1.3의 JVM 시스템 프로퍼티 `spring.cache.reactivestreams.ignore=true`는 이전 버전처럼 리액티브 반환 객체를 캐시하는 호환 옵션이다.
 
 ## 심화 Q&A
 
@@ -117,7 +120,7 @@ flowchart LR
 추상화는 커스텀 다중 계층 구현을 수용할 수 있지만 자동 L1/L2 일관성을 제공하지 않는다. `CompositeCacheManager`는 요청한 이름의 Cache를 처음 제공하는 관리자를 선택할 뿐, 선택된 캐시의 key miss를 다음 관리자에서 다시 조회하는 계층 캐시가 아니다. 별도 Cache/CacheResolver 또는 컴포넌트로 승격·TTL·무효화·장애 정책을 구현해야 한다.
 
 ### Q. `@Cacheable`이 걸린 메서드가 체크 예외를 던지면 어떻게 되는가?
-캐시 미스로 실제 메서드가 실행되다 예외가 발생하면 그 예외는 그대로 호출자에게 전파되고, `CacheInterceptor`는 캐시에 아무것도 저장하지 않는다(정상 반환값이 없으므로). 다음 호출은 다시 캐시 미스로 시작해 원본 저장소를 재호출한다. 즉 예외는 캐싱되지 않으므로, 같은 실패가 반복되는 장애 상황에서는 매 요청이 원본 저장소에 재시도로 몰릴 수 있다는 점을 감안해 서킷 브레이커 등 별도 방어가 필요하다.
+캐시 미스에서 실제 메서드가 던진 예외는 호출자에게 전파된다. 일반 캐싱은 정상 결과를 저장하고, `CompletableFuture`가 예외로 완료되면 저장을 건너뛴다. Caffeine의 비동기 `sync=true` 경로에서는 같은 진행 중인 로드를 기다리는 호출들이 실패도 공유한다. 실패한 로드가 제거된 뒤 새 요청이 오면 다시 실행한다.
 
 ### Q. `@Cacheable`을 WebFlux의 `Flux<Book>` 반환 메서드에 붙이면 스트리밍 특성이 그대로 유지되는가?
 그대로 유지된다고 가정할 수 없다. Flux는 완료된 원소를 List로 저장하고 히트 때 그 목록을 Flux로 제공한다. 히트 Publisher도 downstream demand에 맞춰 전달할 수 있으므로 배압 프로토콜 자체가 사라진다는 뜻은 아니다. 다만 원본 조회를 점진적으로 수행하는 특성과 캐시 적재 비용은 달라진다. 무한 스트림은 목록이 완료되지 않으며 대용량 스트림은 메모리 부담이 커 별도 리액티브 캐시 설계가 필요하다.
@@ -130,17 +133,22 @@ flowchart LR
 
 ## 참고 자료
 
-적용 범위: Spring Framework 6.1–7.0과 Spring Data Redis 4.x. 캐시 프록시·트랜잭션 세부 구현은 Framework 7.0.9 기준.
+적용 범위: Spring Framework 6.1–7.1 캐시 추상화, Spring Data Redis 4.x, Boot 4.1.1·4.2.0 Caffeine 자동 구성. Caffeine 로딩 경로는 Framework 7.0.9·7.1.0과 Caffeine 3.2.4·3.3.1 기준.
 
-- [Cache annotations](https://docs.spring.io/spring-framework/reference/integration/cache/annotations.html) — 키 생성·sync·리액티브 처리·애노테이션 실행.
-- [Cacheable 7.0.9 API](https://docs.spring.io/spring-framework/docs/7.0.9/javadoc-api/org/springframework/cache/annotation/Cacheable.html) — sync의 제공자 위임 범위·Optional 언래핑·unless 계약.
-- [Redis Cache](https://docs.spring.io/spring-data/redis/reference/redis/redis-cache.html) — Redis cache writer 락 범위·직렬화·트랜잭션.
+- [Cache annotations — Framework 7.1.0](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/framework-docs/modules/ROOT/pages/integration/cache/annotations.adoc) — 키 생성·sync·Future와 리액티브 캐싱.
+- [Boot 4.2.0 Caching](https://raw.githubusercontent.com/spring-projects/spring-boot/v4.2.0/documentation/spring-boot-docs/src/docs/antora/modules/reference/pages/io/caching.adoc) — 캐시 제공자 자동 구성과 Caffeine의 비동기 모드·커스텀 `AsyncCache`.
+- [CaffeineCacheConfiguration 4.1.1](https://raw.githubusercontent.com/spring-projects/spring-boot/v4.1.1/module/spring-boot-cache/src/main/java/org/springframework/boot/cache/autoconfigure/CaffeineCacheConfiguration.java) — 자동 구성된 관리자에 `CacheManagerCustomizer` 적용.
+- [Spring Boot 4.2 릴리스 노트](https://github.com/spring-projects/spring-boot/wiki/Spring-Boot-4.2-Release-Notes#miscellaneous) — Caffeine `cache-mode` 속성 도입.
+- [Cacheable 7.0.9 API](https://docs.spring.io/spring-framework/docs/7.0.9/javadoc-api/org/springframework/cache/annotation/Cacheable.html) — SpEL 인자 이름·위치 별칭, sync 위임 범위·Optional 언래핑·unless 계약.
+- [StandardReflectionParameterNameDiscoverer 7.0.9 API](https://docs.spring.io/spring-framework/docs/7.0.9/javadoc-api/org/springframework/core/StandardReflectionParameterNameDiscoverer.html) — Java 컴파일 옵션 `-parameters` 기반 인자 이름 탐색.
+- [Redis Cache](https://docs.spring.io/spring-data/redis/reference/redis/redis-cache.html) — Spring Data Redis의 writer 락·직렬화·TTL·`enableTimeToIdle()`과 Redis 6.2 `GETEX` 요구.
 - [TransactionAwareCacheDecorator](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/cache/transaction/TransactionAwareCacheDecorator.html) — 커밋 후 반영과 즉시 연산 예외.
 - [TransactionAwareCacheDecorator 7.0.9 소스](https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-context-support/src/main/java/org/springframework/cache/transaction/TransactionAwareCacheDecorator.java) — 일반 put의 커밋 후 처리와 로더 호출의 직접 위임.
 - [TransactionSynchronization.afterCommit 7.0.9](https://docs.spring.io/spring-framework/docs/7.0.9/javadoc-api/org/springframework/transaction/support/TransactionSynchronization.html#afterCommit()) — 커밋 완료 후 콜백의 예외 전파.
 - [CompositeCacheManager](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/cache/support/CompositeCacheManager.html) — 캐시 이름으로 관리자 선택.
-- [CacheAspectSupport](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/cache/interceptor/CacheAspectSupport.html) — 리액티브 호환 모드 시스템 프로퍼티.
+- [CacheAspectSupport 7.1.0](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-context/src/main/java/org/springframework/cache/interceptor/CacheAspectSupport.java) — Future 성공 완료 시 저장·동시 로드 위임 및 리액티브 호환 옵션.
+- [CaffeineCache 7.1.0](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-context-support/src/main/java/org/springframework/cache/caffeine/CaffeineCache.java) — 비동기 조회·null 변환 및 일반 조회에서 사용하는 동기 뷰.
+- [LocalAsyncCache 3.3.1](https://raw.githubusercontent.com/ben-manes/caffeine/v3.3.1/caffeine/src/main/java/com/github/benmanes/caffeine/cache/LocalAsyncCache.java) — 동기 뷰 로더의 실행기 사용과 실패한 로드 제거.
 - [GenericJackson2JsonRedisSerializer](https://docs.spring.io/spring-data/redis/docs/current/api/org/springframework/data/redis/serializer/GenericJackson2JsonRedisSerializer.html) — 4.0 deprecation과 Jackson 3 대체 타입.
-- [Boot Caching](https://docs.spring.io/spring-boot/reference/io/caching.html) — 캐시 제공자 자동 구성 조건.
 - [SimpleCacheErrorHandler 7.0.9](https://docs.spring.io/spring-framework/docs/7.0.9/javadoc-api/org/springframework/cache/interceptor/SimpleCacheErrorHandler.html) — 기본 캐시 오류 전파.
 - [AopContext 7.0.9](https://docs.spring.io/spring-framework/docs/7.0.9/javadoc-api/org/springframework/aop/framework/AopContext.html) — 프록시 노출 설정과 호출 문맥.

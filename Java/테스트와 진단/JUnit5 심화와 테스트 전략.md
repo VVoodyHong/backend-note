@@ -1,7 +1,7 @@
 ---
 category: "Java/테스트와 진단"
 tags: ["java", "junit5", "jupiter", "테스트전략", "확장모델"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # JUnit5 심화와 테스트 전략
@@ -69,9 +69,13 @@ Stream<DynamicTest> dynamicPricingTests() {
 ## 실무 관점
 - `PER_CLASS`는 테스트 인스턴스를 공유하며, `@BeforeEach`의 초기화를 자동으로 1회로 바꾸지는 않는다. 공통 초기화는 `@BeforeAll` 등 실제 자원 생명주기에 맞는 경계로 옮긴다. Testcontainers 2.0.5의 Jupiter 확장은 static `@Container`를 클래스 단위로 공유하고 인스턴스 필드는 테스트 메서드마다 시작·종료하므로, PER_CLASS만 바꿔 기동 횟수가 줄어든다고 가정하지 않는다. 공유된 가변 필드는 테스트 오염을 만들 수 있으므로 자원 공유와 테스트 상태 격리를 구분한다.
 - `@Tag("unit")`, `@Tag("integration")`로 태깅해 Maven Surefire의 `groups` 설정(예: `-Dgroups=unit`)이나 Gradle `useJUnitPlatform { includeTags("unit") }`로 필터링하면, 빠른 단위 테스트와 느린 통합 테스트를 파이프라인 단계별로 분리할 수 있다.
-- 병렬 기능을 활성화(`junit.jupiter.execution.parallel.enabled=true`)한 뒤 실행 모드도 `concurrent` 또는 `@Execution(CONCURRENT)`로 선택해야 실제 동시 실행된다. 기본 mode는 same_thread다. 동시 실행은 속도를 높일 수 있지만, static 필드·싱글턴 목(mock)·공유 데이터베이스 스키마 같은 전역 상태를 공유하는 테스트는 경쟁 조건(race condition)으로 간헐적 실패가 난다. 리소스 잠금(`@ResourceLock`)으로 충돌 지점을 명시해야 한다.
+- 병렬 기능(`junit.jupiter.execution.parallel.enabled=true`)과 `CONCURRENT` 실행 모드를 둘 다 적용한다. 기본 모드는 `same_thread`다. `PER_CLASS`나 `MethodOrderer`를 사용한 클래스의 메서드를 병렬 실행하려면 전역 기본 모드 외에 `@Execution(CONCURRENT)`를 명시한다. static 필드·싱글턴 목(mock)·공유 스키마 같은 상태에는 `@ResourceLock`으로 충돌을 표현한다. 같은 이름의 `READ`는 동시에 실행될 수 있고 `READ_WRITE`는 다른 접근과 겹치지 않는다. 메서드에 선언한 잠금은 `@BeforeEach` 이전부터 `@AfterEach` 이후까지 적용된다.
 - 흔한 실수: Vintage 엔진에 의존해 JUnit 4 스타일(`@Before`, `@RunWith(SpringRunner.class)`)과 JUnit 5 스타일을 섞어 쓰다가 확장 동작이 기대와 다르게 나오는 경우. 신규 코드는 Jupiter 확장(`@ExtendWith(SpringExtension.class)` 또는 `@SpringBootTest`)으로 통일한다.
 - 튜닝 포인트: `junit-platform.properties`에 `junit.jupiter.testinstance.lifecycle.default=per_class`처럼 프로젝트 전역 기본값을 지정할 수 있지만, 팀 컨벤션 없이 전역 변경하면 기존 테스트의 격리 가정이 깨질 수 있어 신중해야 한다.
+
+### JDK 27에서 콘솔 실행기 사용
+
+JDK 27에서 `--illegal-final-field-mutation=deny`를 적용한 경우, JUnit 5.13.4에 해당하는 Platform Console Standalone 1.13.4의 `execute`가 명령행 옵션을 읽으면서 `IllegalAccessException`으로 실패할 수 있다. JUnit 6.1.3의 ConsoleLauncher는 이 `final` 필드 변경을 제거했다. 실행기 초기화 단계에서 실패하면 테스트 본문보다 JVM 옵션과 실제 콘솔 실행기 버전을 먼저 확인한다.
 
 ### 타임아웃의 실행 스레드와 자원 정리
 JUnit 5.13.4의 `assertTimeout`은 호출 스레드에서 본문을 끝까지 실행한 뒤 소요 시간을 판정한다. 시간 초과를 감지해도 본문 실행을 중간에 멈추지 않으므로 무한 대기를 끊는 수단으로 쓰지 않는다. `assertTimeoutPreemptively`는 별도 스레드에서 실행하고 시간 초과 시 취소·인터럽트를 요청한다. 일반 `ThreadLocal` 값과 호출 스레드에 등록한 Mockito static mock은 그 스레드에 자동 전달되지 않는다.
@@ -89,7 +93,7 @@ A. 기본적으로 `@ExtendWith`에 나열한 순서, 클래스 계층에서는 
 A. `MockedStatic`의 효과는 생성 스레드에만 적용되므로 다른 작업 스레드에서는 원래 구현이 호출될 수 있다. close 누락도 후속 테스트를 오염시킨다. Spring 컨텍스트는 같은 캐시 키인 테스트 사이에 재사용되며, 이때 같은 singleton mock을 병렬로 스텁·reset하면 서로 간섭한다. 서로 다른 키의 컨텍스트가 같은 항목을 공유하는 것은 아니다. 공유 목 테스트는 순차 실행하거나 공통 ResourceLock으로 접근을 조정하고, 비동기 코드에는 주입 가능한 의존성을 사용한다.
 
 ### Q. `@ParameterizedTest`와 `@TestFactory` 기반 동적 테스트는 언제 구분해서 써야 하는가?
-A. 각 입력이 동일한 검증 메서드를 따르고 호출마다 생명주기·인자 변환·확장 지원이 필요하면 `@ParameterizedTest`가 리포트 가독성과 IDE 지원 면에서 유리하다. 런타임 입력이라는 이유만으로 DynamicTest가 필요한 것은 아니다. 실행할 검증 코드나 동적 컨테이너 계층 자체를 생성하려면 `@TestFactory`/`DynamicTest`가 적합하다. 다만 동적 테스트는 실패 시 스택 트레이스 추적이 다소 불편하므로 남용은 피한다.
+A. 각 입력이 동일한 검증 메서드를 따르고 호출마다 생명주기·인자 변환·확장 지원이 필요하면 `@ParameterizedTest`가 리포트 가독성과 IDE 지원 면에서 유리하다. 런타임 입력이라는 이유만으로 DynamicTest가 필요한 것은 아니다. 실행할 검증 코드나 동적 컨테이너 계층 자체를 생성하려면 `@TestFactory`/`DynamicTest`가 적합하다. JUnit Jupiter 5.13.4에서 `@BeforeEach`·`@AfterEach`와 대응 확장 콜백은 팩토리 메서드를 기준으로 실행된다. 생성된 `DynamicTest`마다 상태가 초기화되지는 않으므로, 각 테스트의 가변 상태는 해당 테스트의 실행 코드 안에서 생성한다.
 
 ### Q. JUnit 4의 `@Rule`/`@ClassRule`과 JUnit 5의 `Extension`은 근본적으로 무엇이 다른가?
 A. JUnit 4 `TestRule`은 테스트 실행을 나타내는 Statement를 감싸는 방식이다. 바이트코드 위빙이 필수인 구조는 아니며 여러 Rule을 RuleChain 등으로 조합할 수 있다. `Extension`은 인터페이스 조합 방식이라 하나의 테스트 클래스에 목적이 다른 여러 확장(트랜잭션 롤백, 컨테이너 생명주기, 목 초기화 등)을 독립적으로 조립할 수 있고, `ParameterResolver`처럼 `@Rule`로는 불가능했던 메서드 파라미터 주입도 지원한다.
@@ -105,15 +109,15 @@ A. BDD 스타일로 상황(context)별 테스트를 그룹화하는 데는 유�
 
 ## 참고 자료
 
-- [JUnit 5.13.4 User Guide](https://docs.junit.org/5.13.4/user-guide/) — Platform/Jupiter/Vintage·확장 순서·생명주기·동적/파라미터화 테스트·병렬 설정·빌드 태그.
+- [JUnit 5.13.4 User Guide](https://docs.junit.org/5.13.4/user-guide/) — Platform/Jupiter/Vintage, 확장 순서·인스턴스 생명주기·동적 테스트 콜백, 병렬 설정·태그와 타임아웃 스레드 모드.
 - [JUnit 6.0.0 User Guide](https://docs.junit.org/6.0.0/user-guide/) — Java 17 실행 요구 사항.
 - [JUnit 4.13.2 TestRule](https://junit.org/junit4/javadoc/4.13.2/org/junit/rules/TestRule.html) — Statement 장식과 Rule 조합.
 - [Mockito 5.20.0 MockedStatic](https://raw.githubusercontent.com/mockito/mockito/v5.20.0/mockito-core/src/main/java/org/mockito/MockedStatic.java) — 스레드 범위와 종료.
 - [Spring TestContext Caching](https://docs.spring.io/spring-framework/reference/testing/testcontext-framework/ctx-management/caching.html) — Spring TestContext의 캐시 키와 bean override.
 - [Testcontainers Jupiter Integration](https://java.testcontainers.org/test_framework_integration/junit_5/) — static/인스턴스 컨테이너 생명주기와 확장.
 - [JUnit 6.1.3 Overview](https://docs.junit.org/6.1.3/overview.html) — Java 17 이상 실행 요구와 Vintage deprecation.
-- [JUnit 6.1.3 Release Notes](https://docs.junit.org/6.1.3/release-notes.html)
-- [JUnit 5.13.4 User Guide](https://docs.junit.org/5.13.4/user-guide/#writing-tests-assertions) — preemptive assertion의 ThreadLocal·Spring 트랜잭션 경계와 @Timeout thread mode.
+- [JUnit 6.1.3 Release Notes](https://docs.junit.org/6.1.3/release-notes.html) — ConsoleLauncher의 `final` 필드 변경 제거.
+- [JUnit 5.13.4 ResourceLock](https://docs.junit.org/5.13.4/api/org.junit.jupiter.api/org/junit/jupiter/api/parallel/ResourceLock.html) — 접근 모드와 테스트 수명주기를 덮는 잠금 범위.
+- [JEP 500](https://openjdk.org/jeps/500) — JDK 26부터 제공되는 `final` 필드 변경 검사와 `deny` 동작.
 - [JUnit 5.13.4 AssertTimeoutPreemptively 소스](https://raw.githubusercontent.com/junit-team/junit5/r5.13.4/junit-jupiter-api/src/main/java/org/junit/jupiter/api/AssertTimeoutPreemptively.java) — JUnit 5.13.4 preemptive timeout의 Future 취소와 실행기 종료 경로.
-- [JUnit 5.13.4 User Guide §2.12](https://docs.junit.org/5.13.4/user-guide/#writing-tests-test-instance-lifecycle) — PER_METHOD·PER_CLASS 인스턴스 생명주기와 BeforeEach.
 - [Testcontainers 2.0.5 TestcontainersExtension](https://raw.githubusercontent.com/testcontainers/testcontainers-java/2.0.5/modules/junit-jupiter/src/main/java/org/testcontainers/junit/jupiter/TestcontainersExtension.java) — Testcontainers 2.0.5 static 공유·인스턴스 컨테이너 재시작.

@@ -1,7 +1,7 @@
 ---
 category: "네트워크/네트워크 보안"
 tags: ["network", "vpn", "ipsec", "wireguard", "네트워크-보안"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # VPN 기초
@@ -73,7 +73,7 @@ VPN이라는 이름 자체가 암호화를 보장하지는 않는다(예: 일부
 ## 심화 Q&A
 
 ### Q. VPN과 mTLS는 둘 다 암호화 터널을 제공하는데, 어떤 기준으로 선택하는가?
-VPN은 네트워크 계층에서 두 지점(또는 두 네트워크) 사이의 모든 트래픽을 하나의 터널로 묶어 IP 단위로 신뢰를 부여하는 반면, mTLS는 애플리케이션/서비스 단위로 매 연결마다 개별 신원을 증명한다. 사내망-클라우드 인프라 연결처럼 네트워크 전체를 잇는 경우는 VPN이, 마이크로서비스 간 세밀한 신원 기반 통신 제어가 필요한 경우는 mTLS가 적합하다. 제로 트러스트 아키텍처에서는 VPN의 "터널 안은 신뢰" 가정을 줄이고 mTLS/ZTNA로 신뢰 단위를 잘게 쪼개는 방향으로 진화하고 있다.
+VPN은 두 지점이나 네트워크 사이의 패킷을 터널로 운반한다. 사이트 간 연결처럼 여러 서비스의 네트워크 경로를 한꺼번에 제공할 때 적합하다. mTLS는 통신 상대의 서비스 신원을 확인하고 그 신원으로 접근을 제한하는 데 쓰인다. TLS 1.3의 인증서 기반 전체 핸드셰이크에서 양쪽 인증서를 검증하며, PSK 세션 재개에서는 앞서 성립한 보안 문맥을 이어받을 수 있다. 기존 연결의 신원 회수와 재개 제한은 [[mTLS와 상호 인증]]에서 다룬다. VPN으로 네트워크를 연결하고 그 안의 서비스 간 통신에 mTLS를 적용할 수도 있다.
 
 ### Q. WireGuard가 암호 스위트를 협상하지 않고 고정하는 설계는 어떤 장단점이 있는가?
 TLS처럼 다양한 암호 스위트를 협상하면 구현 실수나 레거시 호환성 요구로 약한 알고리즘이 허용될 위험이 있다. WireGuard는 현재 안전하다고 검증된 알고리즘 하나만 지원해 이 위험을 원천 차단하고 코드도 단순해진다. 단점은 해당 알고리즘에 심각한 취약점이 발견되면 구현과 프로토콜의 변경·배포가 필요하다는 점이다. 알고리즘 협상을 통한 현장 선택의 유연성은 줄어든다.
@@ -101,4 +101,5 @@ NAT 뒤에 있는 두 게이트웨이 간 IPsec 협상 시 NAT-T 협상·UDP 450
 - [RFC 7296: IKEv2](https://www.rfc-editor.org/rfc/rfc7296.html) — IKE_SA_INIT·IKE_AUTH·NAT-T.
 - [WireGuard Protocol & Cryptography](https://www.wireguard.com/protocol/) — Noise·고정 알고리즘 구성.
 - [OpenVPN 2.6 Manual](https://openvpn.net/community-docs/community-articles/openvpn-2-6-manual.html) — control/data channel·UDP/TCP transport.
-- [WireGuard Cryptokey Routing](https://www.wireguard.com/#cryptokey-routing) — AllowedIPs의 송신 목적지 선택·수신 출발지 검사; 인터페이스 라우팅과 구분.
+- [WireGuard Cryptokey Routing](https://www.wireguard.com/#cryptokey-routing) — AllowedIPs의 송신 목적지 선택과 수신 출발지 검사.
+- [RFC 8446 §2.2·§4.3.2](https://www.rfc-editor.org/rfc/rfc8446.html#section-2.2) — TLS 1.3 세션 재개와 PSK 핸드셰이크의 클라이언트 인증서 요청 범위.

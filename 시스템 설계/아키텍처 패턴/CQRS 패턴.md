@@ -2,7 +2,7 @@
 category: "시스템 설계/아키텍처 패턴"
 tags: ["system-design", "cqrs", "event-sourcing", "ddd", "read-model", "spring"]
 aliases: ["CQRS", "Command Query Responsibility Segregation"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # CQRS 패턴
@@ -39,7 +39,7 @@ flowchart LR
 
 ### Spring 기반 예시(같은 DB에서 동기 프로젝션)
 
-각 public 클래스는 별도 파일에 두며 도메인 DTO·리포지토리는 프로젝트 타입이다. 기본 동기 이벤트 multicaster와 동일한 트랜잭션 매니저/DB를 전제로 쓰기 모델과 읽기 모델을 한 트랜잭션에서 갱신한다.
+각 public 클래스는 별도 파일에 두며 도메인 DTO·리포지토리는 프로젝트 타입이다. Spring Framework 7.1.0에서 기본 동기 이벤트 멀티캐스터(multicaster), `@EnableTransactionManagement`, 동일한 트랜잭션 매니저와 DB를 전제로 두 모델을 한 트랜잭션에서 갱신한다. `MANDATORY`인 프로젝터는 기존 트랜잭션이 없으면 실패한다. 기본 예외 전파에서 프로젝터의 저장 실패가 런타임 예외로 전달되면 쓰기 모델도 롤백된다.
 
 ```java
 // Command 측
@@ -101,8 +101,9 @@ public class OrderProjector {
 - 집계 루트(aggregate)별 버전을 사용하되 이벤트 의미를 구분한다. 완전한 최신 상태를 담은 이벤트는 더 오래된 버전을 무시하는 정책을 쓸 수 있지만, 수량 증감 같은 델타(delta) 이벤트에서 버전이 건너뛰면 재시도·누락 복구가 필요하다. 전역 순서는 대부분의 프로젝션에 불필요하다.
 - 삭제 이벤트와 백필이 경합하면 삭제한 데이터가 되살아날 수 있다. 삭제 버전이나 삭제 표식(tombstone), 일관된 스냅샷과 이후 변경의 경계를 정의하고 새 모델을 검증한 뒤 전환한다.
 
-이 계약을 구현하기 어려운 저장소에서는 조건부 쓰기·버전 비교 등 동등한 원자성 경계를 먼저 정한다. 소비 오프셋만 기록했다고 읽기 모델과 원자적으로 반영된 것은 아니다.
+PostgreSQL 19의 `READ COMMITTED`에서는 델타를 `UPDATE ... WHERE version = :event_version - 1 RETURNING version`으로 적용할 수 있다. 같은 행에서 동시 갱신을 기다린 쿼리는 앞선 커밋 뒤 조건을 다시 판정한다. 선행 버전이 빠져 `RETURNING`이 비면 이벤트 ID 선점도 롤백해 재전달을 받는다. 결과 0행은 이미 처리한 버전이나 대상 행 부재일 수도 있으므로, 현재 버전을 확인해 재시도 여부를 결정한다. 전체 상태 이벤트나 백필에는 더 큰 버전만 쓰는 조건부 업서트(upsert)를 쓸 수 있다. 삭제 버전을 남겨야 그보다 오래된 백필을 같은 조건에서 거부할 수 있다.
 
+소비 오프셋만으로 읽기 모델 갱신의 원자성을 보장할 수 없다. 저장소가 중복 기록과 상태 갱신을 한 트랜잭션으로 지원하지 않으면 두 효과를 함께 보장할 수 있는 원자적 쓰기 경계를 먼저 정한다.
 
 - **언제 쓰는가**: 읽기와 쓰기의 트래픽 패턴/스키마 요구가 크게 다른 도메인(읽기가 압도적으로 많고 다양한 검색/집계 뷰가 필요한 커머스 상품 목록, 대시보드), 여러 컨텍스트에서 서로 다른 형태로 같은 데이터를 조회해야 하는 경우(주문 상세는 정규화된 트랜잭션 DB, 주문 검색은 Elasticsearch)에 적합하다.
 - **트레이드오프**:
@@ -145,7 +146,9 @@ public class OrderProjector {
 ## 참고 자료
 
 - [Azure CQRS Pattern](https://learn.microsoft.com/en-us/azure/architecture/patterns/cqrs) — 공유 DB/분리 DB 모델·장단점·이벤트 소싱 독립성; 분리 저장소·outbox·멱등 소비자 설계.
-- [Spring ApplicationContext Events](https://docs.spring.io/spring-framework/reference/core/beans/context-introduction.html) — Framework 7.0.9 기본 동기 이벤트·비동기 리스너.
-- [Spring Transaction-bound Events](https://docs.spring.io/spring-framework/reference/data-access/transaction/event.html) — Framework 7.0.9 commit 단계·비동기 전달과의 구분.
+- [Spring ApplicationContext Events](https://docs.spring.io/spring-framework/reference/core/beans/context-introduction.html) — Framework 7.1.0의 기본 동기 이벤트 전달과 발행자 트랜잭션 문맥.
+- [Spring Transaction-bound Events](https://docs.spring.io/spring-framework/reference/data-access/transaction/event.html) — Framework 7.1.0의 트랜잭션 완료 단계별 이벤트 처리.
 - [Axon Framework 5.0](https://docs.axoniq.io/axon-framework-reference/5.0/) — CQRS·이벤트 소싱 지원 범위.
 - [AWS Transactional outbox](https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/transactional-outbox.html) — outbox 전달의 중복·순서 주의사항.
+- [PostgreSQL 19 Transaction Isolation](https://www.postgresql.org/docs/19/transaction-iso.html#XACT-READ-COMMITTED) — `READ COMMITTED`에서 동시 갱신 후 `WHERE` 조건 재판정.
+- [PostgreSQL 19 INSERT](https://www.postgresql.org/docs/19/sql-insert.html) — 충돌 시 조건부 갱신과 `RETURNING`에 포함되는 행.

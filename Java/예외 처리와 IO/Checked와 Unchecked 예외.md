@@ -1,7 +1,7 @@
 ---
 category: "Java/예외 처리와 IO"
 tags: ["java", "예외처리", "exception", "설계원칙"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Checked와 Unchecked 예외
@@ -28,7 +28,7 @@ graph TD
 ```
 
 - `Error`, `RuntimeException` 및 각각의 하위 클래스는 unchecked이고, `Throwable` 자체와 나머지 하위 클래스는 checked이다. 이 구분은 상속 계층으로 결정되며 별도 마커 인터페이스가 있는 게 아니다.
-- 컴파일러는 checked 예외를 던질 가능성이 있는 메서드 호출 지점에서 `throws` 선언 또는 `catch` 처리를 요구한다. 이는 JLS(Java Language Specification)의 "definite assignment" 검사와 유사하게 컴파일 타임에만 존재하는 규칙이며, JVM은 checked 예외의 선언·처리 의무를 검사하지 않는다(바이트코드 레벨에서는 동일하게 `athrow` 명령어로 처리됨).
+- 컴파일러는 메서드 호출과 `throw` 문 등에서 전파될 수 있는 checked 예외에 `throws` 선언 또는 `catch` 처리를 요구한다. 이는 JLS(Java Language Specification)의 "definite assignment" 검사와 유사하게 컴파일 타임에만 존재하는 규칙이며, JVM은 checked 예외의 선언·처리 의무를 검사하지 않는다(바이트코드 레벨에서는 동일하게 `athrow` 명령어로 처리됨).
 - 제네릭과 결합 시 checked 예외를 우회하는 "sneaky throw" 기법이 존재한다. 제네릭 타입 소거(type erasure)를 이용해 checked 예외를 unchecked처럼 던질 수 있지만, 컴파일러를 속이는 방식이라 팀 컨벤션상 지양하는 경우가 많다.
 
 ```java
@@ -68,7 +68,10 @@ A. 컴파일러가 처리를 강제하지 않을 뿐 호출자가 알아야 할 
 A. 호출자가 정상적인 대안을 선택해야 하며 그 처리를 API에서 강제할 가치가 있으면 checked를 검토한다. 계약 위반이나 계층 공통 오류 처리기로 전달할 실패에는 unchecked가 적합할 수 있다. 어느 쪽이든 발생 조건·원인·재시도 가능성을 문서화한다. 복구 가능성을 타입 선택의 판단 기준으로 삼을 수는 있지만, 이미 받은 예외가 checked라는 이유만으로 재시도하거나 unchecked라는 이유로 복구를 포기하지 않는다.
 
 ### Q. multi-catch(`catch (IOException | SQLException e)`)와 예외 계층 설계는 어떤 관계가 있는가?
-A. multi-catch는 공통 상위 타입으로 잡으면 의도하지 않은 다른 예외까지 잡게 되는 경우, 필요한 예외 타입만 하나의 catch 블록에서 처리할 때 쓴다. 단, multi-catch로 묶인 변수는 컴파일러 내부적으로 두 타입의 최소 상위 바운드로 취급되어 암묵적으로 `final`이며, 각 타입에 특화된 메서드를 호출할 수 없다. 예외 계층을 설계할 때 이런 카탈로그성 나열을 줄이려면 공통 의미를 갖는 상위 checked/unchecked 예외를 도메인 계층에 두는 것이 낫다.
+A. multi-catch는 공통 상위 타입으로 잡으면 의도하지 않은 다른 예외까지 잡게 되는 경우, 필요한 예외 타입만 하나의 catch 블록에서 처리할 때 쓴다. multi-catch의 매개변수 타입은 나열한 타입들의 최소 상위 경계(least upper bound)로 계산되며 매개변수는 암묵적으로 `final`이다. 두 예외 클래스가 같은 인터페이스를 구현했다면 이 매개변수로 인터페이스의 메서드도 호출할 수 있다. `IOException | FileNotFoundException`처럼 한 타입이 다른 타입의 하위 타입이면 컴파일 오류가 발생한다. 예외 계층을 설계할 때 이런 카탈로그성 나열을 줄이려면 공통 의미를 갖는 상위 checked/unchecked 예외를 도메인 계층에 두는 것이 낫다.
+
+### Q. `catch (Exception e)`에서 `throw e`를 하면 호출부가 항상 `Exception`을 처리해야 하는가?
+A. `e`가 `final`이거나 재대입되지 않는 사실상 final(effectively final) 매개변수이면, 컴파일러는 `try`에서 전파될 수 있고 이 `catch`에서 잡히는 예외 타입으로 범위를 좁힌다(정밀한 재던지기, precise rethrow). `try`에서 발생할 수 있는 checked 예외가 `IOException`과 `SQLException`뿐이라면 둘만 `throws`에 선언할 수 있다. `e`에 다시 대입하면 선언 타입인 `Exception`을 기준으로 검사한다.
 
 ### Q. finally에서 return하면 try에서 발생한 예외는 전파되는가?
 A. 전파되지 않는다. JLS 25의 finally가 return 또는 새 throw로 급작스럽게 완료하면 이전 try/catch의 완료 이유를 대체한다. 원래 예외가 자동으로 suppressed에 보존되는 것도 아니다. finally는 정리 작업에만 사용하고 결과 반환을 두지 않는다. 정리 과정의 실패도 보존해야 하면 try-with-resources의 예외 결합 계약을 사용한다.
@@ -82,9 +85,8 @@ A. 인터럽트 가능한 대기 API는 InterruptedException을 던지며 상태
 
 ## 참고 자료
 
-- [JLS 25 §11](https://docs.oracle.com/javase/specs/jls/se25/html/jls-11.html) — 예외 계층, 컴파일 시점 검사와 런타임 처리.
+- [JLS 25 §11](https://docs.oracle.com/javase/specs/jls/se25/html/jls-11.html) — checked·unchecked 분류, 컴파일 시점 검사와 정밀한 재던지기.
 - [JLS 25 §14.20](https://docs.oracle.com/javase/specs/jls/se25/html/jls-14.html#jls-14.20) — multi-catch·finally·suppressed 예외.
 - [Spring Framework: Rolling Back](https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/rolling-back.html) — 기본 롤백 규칙과 6.2+ ALL_EXCEPTIONS.
 - [Java SE 25 Thread](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Thread.html) — 인터럽트와 대기 API의 상태 처리.
-- [JLS 25 §11.1.1](https://docs.oracle.com/javase/specs/jls/se25/html/jls-11.html#jls-11.1.1) — checked·unchecked 분류와 복구 가능성의 구분.
 - [Java SE 25 UncheckedIOException](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/io/UncheckedIOException.html) — I/O 실패의 unchecked 예외 포장.

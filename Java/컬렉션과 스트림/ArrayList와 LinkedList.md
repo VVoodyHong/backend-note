@@ -1,7 +1,7 @@
 ---
 category: "Java/컬렉션과 스트림"
 tags: ["java", "arraylist", "linkedlist", "자료구조", "jcf"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # ArrayList와 LinkedList
@@ -12,7 +12,7 @@ updated: 2026-11-09
 ## 동작 원리 / 구조
 
 ### ArrayList
-내부적으로 `Object[] elementData` 배열을 가진다. 기본 생성자로 생성 시 실제로는 빈 배열을 참조하다가 최초 `add()` 호출 시 기본 용량 10으로 초기화된다(지연 초기화). OpenJDK 25는 용량이 부족하면 대체로 1.5배 성장을 선호하되 필요한 최소 용량과 배열 길이 한계를 반영한 새 배열을 만들고 기존 요소를 복사(`Arrays.copyOf`)한다.
+내부적으로 `Object[] elementData` 배열을 가진다. OpenJDK 25의 기본 생성자는 빈 배열을 참조한다. 미리 용량을 예약하지 않고 첫 원소 하나를 추가하면 용량 10을 할당하고, `ensureCapacity()`나 `addAll()`로 이보다 큰 용량이 먼저 필요하면 필요한 만큼 할당한다. OpenJDK 25는 용량이 부족하면 대체로 1.5배 성장을 선호하되 필요한 최소 용량과 배열 길이 한계를 반영한 새 배열을 만들고 기존 요소를 복사(`Arrays.copyOf`)한다.
 
 - `get(index)`: 배열 인덱스 접근이므로 O(1)
 - `add(element)` (끝에 추가): 개별 호출은 여유 용량이 있으면 O(1), 확장 시 O(n). 연속 삽입 전체의 분할 상환(amortized) 비용은 호출당 O(1)
@@ -67,10 +67,13 @@ Java 8+ `Collections.sort()`는 `List.sort()`에 위임한다. OpenJDK 25 `Array
 `List<Integer>`에서 `remove(1)`을 호출하면 오버로드 해소(overload resolution) 규칙에 따라 `int` 인자는 `remove(int index)`(인덱스 1의 요소 제거)로, `Integer.valueOf(1)`처럼 객체를 넘기면 `remove(Object o)`(값이 1인 요소 제거)로 해석된다. 값 1을 지우려다 인덱스 1의 엉뚱한 요소를 지우는 실수가 실무에서 흔히 발생한다.
 
 ### Q. ArrayList.subList로 작은 구간만 보관하면 원본의 큰 배열은 회수되는가?
-A. OpenJDK 25의 SubList는 원본 root를 참조하는 뷰이므로 작은 부분만 남겨도 큰 원본 배열을 유지할 수 있다. 장기간 보관할 독립 결과라면 `new ArrayList<>(list.subList(from, to))`처럼 복사한다. 이 복사는 요소 객체까지 복제하지는 않는다. 원본을 뷰 바깥에서 구조 변경하면 뷰 동작이 정의되지 않는다는 API 계약도 주의한다.
+A. OpenJDK 25의 SubList는 원본 root를 참조하는 뷰이므로 작은 부분만 남겨도 큰 원본 배열을 유지할 수 있다. 장기간 보관할 독립 결과라면 `new ArrayList<>(list.subList(from, to))`처럼 복사한다. 이 복사는 요소 객체까지 복제하지는 않는다. 원본을 `subList` 바깥에서 구조 변경하면 뷰 동작이 정의되지 않는다는 API 계약도 주의한다. Java 21+의 `List.reversed()` 역시 복사본이 아닌 역순 뷰를 반환한다. 수정 가능한 뷰의 변경은 원본에 전파된다. 반대 방향은 구현에 따라 다르며, OpenJDK 25·27의 `ArrayList`에서는 원본 변경도 역순 뷰에 보인다.
 
 ### Q. clear를 호출하면 ArrayList의 메모리가 최초 크기로 돌아가는가?
 A. OpenJDK 25 clear는 요소 참조를 null로 지우고 size를 0으로 만들지만 내부 배열 용량은 유지한다. 다음 배치에서 재사용할 때는 이점이 있고, 일시적 대용량 피크가 끝났다면 큰 배열 보존이 부담이 될 수 있다. trimToSize나 새 리스트 교체는 복사·재할당 비용이 있으므로 매 변경마다 적용하지 않고 수명 경계에서 판단한다.
+
+### Q. `removeIf`의 조건식에서 예외가 나면 앞서 검사한 원소는 지워지는가?
+A. OpenJDK 25 `ArrayList`는 제거할 위치를 먼저 기록하고 조건식 검사가 끝난 뒤 배열을 한꺼번에 압축한다. 조건식 자체가 목록을 수정하지 않았다면 검사 중 예외가 나도 앞서 선택된 원소는 그대로 남는다. `Collection.removeIf` 기본 구현은 일치한 원소를 순회 중에 제거하므로 앞선 일부가 이미 제거됐을 수 있다. 여러 목록에서 일관된 실패 동작이 필요하면 별도로 결과를 준비한 뒤 적용한다.
 
 ## 관련 개념
 - [[Stream API]]
@@ -82,6 +85,7 @@ A. OpenJDK 25 clear는 요소 참조를 null로 지우고 size를 0으로 만들
 - [ArrayList API](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/ArrayList.html) — Java SE 25 분할 상환 삽입·fail-fast·subList 뷰와 구조 변경.
 - [LinkedList API](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/LinkedList.html) — Java SE 25 양방향 탐색·Deque.
 - [Collections API](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/Collections.html) — Java SE 25 sort 위임·binarySearch 비용.
-- [List API](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/List.html) — Java SE 25 기본 sort 구현.
-- [OpenJDK 25 ArrayList 소스](https://raw.githubusercontent.com/openjdk/jdk/jdk-25-ga/src/java.base/share/classes/java/util/ArrayList.java) — 지연 할당·grow·직접 배열 정렬과 SubList.root·clear·trimToSize.
+- [List API](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/List.html) — Java SE 25 기본 sort 구현과 `reversed()` 뷰의 변경 전파 계약.
+- [OpenJDK 25 ArrayList 소스](https://raw.githubusercontent.com/openjdk/jdk/jdk-25-ga/src/java.base/share/classes/java/util/ArrayList.java) — 지연 할당·정렬·뷰·용량 변경과 `removeIf`의 평가 후 배열 압축.
+- [Java SE 25 Collection.removeIf](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/Collection.html#removeIf(java.util.function.Predicate)) — 반복자로 검사와 삭제를 수행하는 기본 구현.
 - [ArrayDeque API](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/ArrayDeque.html) — Java SE 25 배열 기반 Deque와 성능 비교의 조건.

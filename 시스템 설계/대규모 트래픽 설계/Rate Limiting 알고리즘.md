@@ -2,7 +2,7 @@
 category: "시스템 설계/대규모 트래픽 설계"
 tags: ["system-design", "rate-limiting", "redis", "api-gateway", "resilience"]
 aliases: ["요청 제한", "Rate Limiting"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Rate Limiting 알고리즘
@@ -63,7 +63,7 @@ redis.call('PEXPIRE', KEYS[1], ttl_ms)
 return allowed
 ```
 
-Lua 스크립트로 감싸는 이유는 "읽기-계산-쓰기"가 하나의 원자적 연산으로 실행되어야 여러 인스턴스가 동시에 같은 키를 갱신해도 카운트가 어긋나지 않기 때문이다(스크립트 실행 중 다른 명령이 끼어들지 않는다). 다만 스크립트 오류의 롤백, 장애 후 데이터 보존, 큰 시계 도약까지 보장하는 것은 아니다. 짧은 실행 시간, failover 시 허용 오차, 정책 변경 시 버킷 상태 전환을 별도로 다룬다. Bucket4j 8.14.0은 내부적으로 Token Bucket 알고리즘을 구현하며 Redis(Redisson/Lettuce), Hazelcast, Ignite 등 여러 분산 백엔드를 지원해 다중 인스턴스 간 카운터를 공유할 수 있다. 반면 Resilience4j의 `RateLimiter`는 Token Bucket이 아니라 "일정 주기(`limitRefreshPeriod`)마다 허용 개수(`limitForPeriod`)만큼의 허가(permit)를 리셋"하는 방식에 가깝고, 상태를 JVM 로컬 메모리에만 두므로 별도의 분산 백엔드(Redis 등)를 지원하지 않는다. 따라서 여러 인스턴스에 걸친 분산 레이트 리미팅이 필요하면 Resilience4j 단독으로는 부족하고 Bucket4j+Redis 조합이나 API Gateway 계층의 공유 카운터를 써야 한다.
+Lua 스크립트로 감싸는 이유는 "읽기-계산-쓰기"가 하나의 원자적 연산으로 실행되어야 여러 인스턴스가 동시에 같은 키를 갱신해도 카운트가 어긋나지 않기 때문이다(스크립트 실행 중 다른 명령이 끼어들지 않는다). 다만 스크립트 오류의 롤백, 장애 후 데이터 보존, 큰 시계 도약까지 보장하는 것은 아니다. 짧은 실행 시간과 failover 시 허용 오차를 별도로 다룬다. 위 스크립트에서 같은 키의 보충률을 바꾸면 마지막 기록 시각부터의 경과 시간에도 새 보충률이 적용된다. 정책 적용 시점을 보존해야 하면 기존 정책으로 먼저 그 시점까지 보충한 뒤 저장 상태와 새 정책을 함께 전환한다. Bucket4j 8.14.0은 내부적으로 Token Bucket 알고리즘을 구현하며 Redis(Redisson/Lettuce), Hazelcast, Ignite 등 여러 분산 백엔드를 지원해 다중 인스턴스 간 카운터를 공유할 수 있다. 반면 Resilience4j의 `RateLimiter`는 Token Bucket이 아니라 "일정 주기(`limitRefreshPeriod`)마다 허용 개수(`limitForPeriod`)만큼의 허가(permit)를 리셋"하는 방식에 가깝고, 상태를 JVM 로컬 메모리에만 두므로 별도의 분산 백엔드(Redis 등)를 지원하지 않는다. 따라서 여러 인스턴스에 걸친 분산 레이트 리미팅이 필요하면 Resilience4j 단독으로는 부족하고 Bucket4j+Redis 조합이나 API Gateway 계층의 공유 카운터를 써야 한다.
 
 ## 실무 관점
 
@@ -103,7 +103,9 @@ Redis 자체가 병목이자 단일 장애점(SPOF)이 될 수 있다. 트래픽
 NAT(공유 IP) 환경에서는 여러 사용자가 같은 IP로 접근해 IP 기준 제한이 정상 사용자까지 차단할 수 있고, 반대로 사용자 인증 전 단계(로그인 시도, 회원가입)는 인증된 사용자 식별자를 신뢰할 수 없어 IP·대상 계정·디바이스·전역 예산 등을 함께 고려해야 한다. 실무에서는 인증 전에는 IP/디바이스 지문 기준, 인증 후에는 사용자 ID 기준으로 계층을 나눠 적용한다.
 
 ### Q. 클라이언트에 한도 정보를 어떻게 노출해야 불필요한 재시도를 줄일 수 있는가?
-`X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`은 널리 쓰이는 사설 관례이며 RFC 6585가 정한 표준 필드는 아니다. 필드의 단위·범위·리셋 시각 의미를 API 계약에 명시한다. `429`에는 필요하면 `Retry-After`를 초 단위 지연 또는 HTTP 날짜로 제공한다. 클라이언트가 이 정보를 보고 재시도 시점을 스스로 조절하게 하면 서버 측 부하를 줄이고 불필요한 요청 폭주를 예방할 수 있다.
+`X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`은 널리 쓰이는 사설 관례이며 RFC 6585가 정한 표준 필드는 아니다. 필드의 단위·범위·리셋 시각 의미를 API 계약에 명시한다. `429`에는 필요하면 `Retry-After`를 초 단위 지연 또는 HTTP 날짜로 제공한다. RFC 6585는 `429` 응답을 캐시에 저장하지 않도록 요구하므로 공유 캐시에서 한 사용자의 한도 초과 응답을 재사용하지 않게 한다. 클라이언트는 이 정보를 남은 호출 시간과 함께 보고 재시도 여부를 결정한다.
+
+IETF 작업 초안 `draft-ietf-httpapi-ratelimit-headers-12`는 정책을 설명하는 `RateLimit-Policy`와 현재 사용할 수 있는 한도 정보를 전달하는 `RateLimit`을 정의한다. 예를 들어 `RateLimit-Policy: "orders";q=100;w=60`은 60초의 정책 구간에 100단위를 할당하고, `RateLimit: "orders";a=20;w=30`은 30초의 유효 구간에 현재 20단위를 쓸 수 있음을 알린다. 제공 값은 부하나 정책에 따라 바뀔 수 있으며, 다음 요청들의 성공이나 구간 종료 후 전체 한도 복원을 보장하지 않는다. 연동 시 구현이 따르는 초안 개정과 서비스 계약을 확인한다.
 
 ### Q. 레이트 리미팅과 서킷 브레이커는 목적이 비슷해 보이는데 어떻게 다른가?
 레이트 리미팅은 "요청 주체(클라이언트)"의 과도한 사용을 막는 것이고, 서킷 브레이커는 "의존성(다운스트림)"의 장애 전파를 막는 것이다. 레이트 리미팅은 유입 요청뿐 아니라 외부 API 호출 쿼터를 지키는 유출 트래픽에도 적용한다. 서킷 브레이커는 최근 의존성 실패·지연에 따라 호출 허용 여부를 바꾼다. 둘은 상호 보완적이며 함께 적용되는 경우가 많다.
@@ -116,7 +118,7 @@ NAT(공유 IP) 환경에서는 여러 사용자가 같은 IP로 접근해 IP 기
 
 ## 참고 자료
 
-- [Redis Lua scripting](https://redis.io/docs/latest/develop/programmability/eval-intro/) — Redis 7 이상 예시의 스크립트 원자성·실행 경계.
+- [Redis Lua scripting](https://redis.io/docs/latest/develop/programmability/eval-intro/) — Redis 8.10.2에서도 적용되는 스크립트 원자성·실행 경계.
 - [Redis TIME](https://redis.io/docs/latest/commands/time/) — 서버 시각의 초·마이크로초 반환.
 - [Redis HSET](https://redis.io/docs/latest/commands/hset/) — 해시 상태 갱신.
 - [Redis PEXPIRE](https://redis.io/docs/latest/commands/pexpire/) — 밀리초 TTL.
@@ -124,7 +126,8 @@ NAT(공유 IP) 환경에서는 여러 사용자가 같은 IP로 접근해 IP 기
 - [Resilience4j RateLimiter](https://resilience4j.readme.io/docs/ratelimiter) — AtomicRateLimiter의 로컬 상태·주기별 permit 모델.
 - [NGINX limit_req](https://nginx.org/en/docs/http/ngx_http_limit_req_module.html) — leaky bucket·burst·delay/nodelay; 기본 503·설정 상속·빈 키 제외·nodelay·1.17.1+ dry-run.
 - [AWS API Gateway throttling](https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-request-throttling.html) — Token Bucket과 best-effort 한도.
-- [RFC 6585 §4](https://www.rfc-editor.org/rfc/rfc6585.html) — 429와 선택적인 Retry-After.
+- [RFC 6585 §4](https://www.rfc-editor.org/rfc/rfc6585.html) — `429` 응답, 선택적인 `Retry-After`, 캐시 저장 금지.
+- [IETF RateLimit header fields 초안 -12](https://datatracker.ietf.org/doc/html/draft-ietf-httpapi-ratelimit-headers-12) — `RateLimit-Policy`의 정책 한도와 `RateLimit`의 가용 한도 및 유효 구간, 클라이언트의 해석 범위.
 - [RFC 9110 §10.2.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-10.2.3) — Retry-After 형식.
 - [Google SRE — Handling Overload](https://sre.google/sre-book/handling-overload/) — 요청별 비용 차이와 QPS를 용량으로 취급하는 한계.
 - [Resilience4j Bulkhead](https://resilience4j.readme.io/docs/bulkhead) — 동시 실행·대기 한도와 요청률 제한의 구분.

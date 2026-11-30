@@ -1,7 +1,7 @@
 ---
 category: "Java/언어 핵심"
 tags: ["java", "string", "stringpool", "메모리", "불변성"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # String과 String Pool
@@ -11,7 +11,7 @@ updated: 2026-11-09
 
 ## 동작 원리 / 구조
 - 리터럴로 생성한 문자열(`String s = "abc"`)은 String Pool을 먼저 조회해 동일한 값이 있으면 그 참조를 재사용하고, 없으면 새로 만들어 풀에 등록한다.
-- `new String("abc")`는 풀을 거치지 않고 힙(heap)에 항상 새로운 인스턴스를 생성한다. intern()은 같은 내용의 기존 대표가 있으면 그것을 반환하고 없을 때만 현재 인스턴스를 등록하므로 반환값을 사용해야 한다. 생성자 인자인 리터럴 자체는 별도로 인터닝된다.
+- `new String("abc")`는 리터럴과 구별되는 새 `String` 인스턴스를 만든다. intern()은 같은 내용의 기존 대표가 있으면 그것을 반환하고 없을 때만 현재 인스턴스를 등록하므로 반환값을 사용해야 한다. 생성자 인자인 리터럴 자체는 별도로 인터닝된다.
 - HotSpot의 인터닝된 String 객체는 Java 7부터 일반 힙에 저장된다. StringTable이라는 관리 테이블 자체와 문자열 객체의 저장 위치는 구분하며, 도달 불가능한 문자열의 정리 시점은 컬렉터에 달려 있어 Full GC로 한정하지 않는다.
 - Java 9부터는 **Compact Strings**가 기본 적용되어, 문자열 내용이 Latin-1 범위(대부분의 영숫자)면 `char[]`(2바이트/문자) 대신 `byte[]`(1바이트/문자)로 저장해 메모리 사용량을 줄인다.
 
@@ -56,14 +56,16 @@ Compact Strings가 내부 저장 공간을 줄여도 `length()`·`charAt`·`subs
 
 ### 키 정규화와 바이트 입력 검증
 
-인자 없는 `toLowerCase()`·`toUpperCase()`는 기본 로케일(locale)에 의존한다. 예를 들어 터키어 환경에서 `"TITLE"`을 소문자로 바꾸면 점 없는 `ı`가 들어가, 서버 로케일이 다른 경우 캐시·프로토콜 키가 달라질 수 있다. 언어와 무관한 키에 대소문자 변환이 필요하면 `Locale.ROOT`를 명시하고 입력·조회에 같은 정책을 쓴다. 사람 이름·자연어의 언어별 변환 정책까지 ROOT로 대체하라는 뜻은 아니다.
+인자 없는 `toLowerCase()`·`toUpperCase()`는 기본 로케일(locale)에 의존한다. 예를 들어 터키어 환경에서 `"TITLE"`을 소문자로 바꾸면 점 없는 `ı`가 들어가, 서버 로케일이 다른 경우 캐시·프로토콜 키가 달라질 수 있다. 언어와 무관한 키에 대소문자 변환이 필요하면 `Locale.ROOT`를 명시하고 입력·조회에 같은 정책을 쓴다. 사람 이름·자연어의 비교에는 해당 언어의 규칙을 적용한다.
 
-`new String(bytes, StandardCharsets.UTF_8)`은 잘못된 UTF-8을 예외로 거부하지 않고 대체 문자로 바꾼다. 깨진 입력을 거부해야 하면 `CharsetDecoder`의 `onMalformedInput(REPORT)`·`onUnmappableCharacter(REPORT)` 정책으로 디코딩한다. 반대 방향의 `getBytes(Charset)`도 표현할 수 없는 문자를 대체할 수 있으므로, 손실 없는 출력이 계약이면 `CharsetEncoder`의 REPORT 정책을 사용한다. 인코딩을 지정했다는 사실과 유효성·무손실을 검증했다는 사실을 구분한다.
+Java 26의 `equalsFoldCase()`와 `compareToFoldCase()`는 로케일과 독립적인 Unicode 전체 대소문자 접기(case folding)를 적용한다. 예를 들어 `"Fuß".equalsFoldCase("FUSS")`는 `true`, `equalsIgnoreCase()`로 같은 값을 비교하면 `false`다. NFC로 합성 문자를 맞추는 정규화는 별도로 적용한다.
+
+`new String(bytes, StandardCharsets.UTF_8)`은 잘못된 UTF-8을 예외로 거부하지 않고 대체 문자로 바꾼다. 깨진 입력을 거부해야 하면 `CharsetDecoder`의 `onMalformedInput(REPORT)`·`onUnmappableCharacter(REPORT)` 정책으로 디코딩한다. `getBytes(Charset)`은 잘못된 문자 시퀀스와 해당 문자셋에서 표현할 수 없는 문자를 기본 대체 바이트로 바꾼다. 손실 없는 출력이 계약이면 `CharsetEncoder`의 REPORT 정책을 사용한다. 인코딩을 지정했다는 사실과 유효성·무손실을 검증했다는 사실을 구분한다.
 
 ## 심화 Q&A
 
 ### Q. `new String("a") == "a"`가 왜 `false`인가?
-리터럴 `"a"`는 클래스 파일의 문자열 상수를 통해 런타임에 인터닝된 참조를 가리키지만, `new String("a")`는 명시적으로 heap에 새 객체를 생성하라는 지시이기 때문에 풀을 거치지 않는다. 두 참조는 내용은 같아도 서로 다른 메모리 주소를 가리키므로 `==` 비교에서 `false`가 나온다.
+리터럴 `"a"`는 인터닝된 문자열을 가리킨다. `new String("a")`의 결과는 내용이 같은 새 객체다. 참조의 `==`는 같은 객체인지 검사하므로 결과는 `false`다.
 
 ### Q. 두 문자열을 `+`로 합친 결과(`"a" + "b"`)와 컴파일 타임 상수 결합은 String Pool 관점에서 어떻게 다른가?
 `"a" + "b"`처럼 모두 컴파일 타임 상수(compile-time constant)로 구성된 표현식은 컴파일러가 상수 폴딩(constant folding)을 적용해 `"ab"`라는 리터럴로 취급하고 풀에 등록한다. 반면 상수 변수가 아닌 값을 포함한 s1 + s2는 런타임 연결로 처리되어 heap에 새 인스턴스가 생기며 풀에 자동 등록되지 않는다.
@@ -88,7 +90,9 @@ Java 7 이전에는 PermGen 크기 제한(`-XX:MaxPermSize`) 때문에 대량의
 ## 참고 자료
 
 - [Java SE 25 String](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html) — UTF-16·code point·equals·intern·불변성·hashCode와 로케일·문자셋 변환.
+- [Java SE 27 String.equalsFoldCase](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/String.html#equalsFoldCase(java.lang.String)) — Java 26부터 지원하는 Unicode 전체 case folding과 단순 대소문자 비교의 차이.
 - [JLS 25 문자열 리터럴](https://docs.oracle.com/javase/specs/jls/se25/html/jls-3.html#jls-3.10.5) — 인터닝과 상수 표현식.
+- [JLS 25 §15.21.3](https://docs.oracle.com/javase/specs/jls/se25/html/jls-15.html#jls-15.21.3) — 객체 참조의 `==` 비교 기준.
 - [JEP 254](https://openjdk.org/jeps/254) — Java 9 Compact Strings.
 - [JEP 280](https://openjdk.org/jeps/280) — Java 9+ 문자열 연결.
 - [Java SE 25 Normalizer](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/text/Normalizer.html) — Unicode NFC 등 문자열 정규화.

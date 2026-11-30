@@ -1,7 +1,7 @@
 ---
 category: "인프라와 운영/클라우드"
 tags: ["operations", "aws", "vpc", "network", "보안그룹"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # VPC 구조
@@ -58,7 +58,7 @@ flowchart TB
 - **VPC Endpoint**: 인터넷을 거치지 않고 AWS 서비스(S3, DynamoDB 등)에 접근. 대표적으로 Gateway Endpoint(라우팅 테이블 경로, S3/DynamoDB, endpoint 자체 추가요금 없음)와 Interface Endpoint(PrivateLink ENI, 지원 서비스별 시간·데이터 처리 과금)가 있다. GWLB Endpoint 등 다른 유형도 있다.
 - **Direct Connect / Site-to-Site VPN**: 온프레미스 데이터센터와 VPC를 사설 회선(Direct Connect) 또는 IPsec 터널(VPN)로 연결.
 
-그림은 zonal public NAT를 AZ별 public subnet에 배치한 IPv4 예다. Regional NAT Gateway는 VPC 단위로 생성하며 public subnet에 직접 배치하지 않고 워크로드 AZ로 자동 확장한다. 신규 AZ 확장에는 최대60분이 걸릴 수 있어 그동안 다른 AZ로 전달될 수 있고 private NAT는 zonal을 사용한다. Public subnet 경로만으로 모든 리소스가 공개되는 것은 아니며 IPv4 public 주소·SG·NACL·앱 listen 조건이 필요하다. IPv6는 주소/IGW와 egress-only IGW 모델을 별도로 다룬다. Direct Connect의 사설 회선은 기본 암호화를 의미하지 않으며 TLS·지원 MACsec·VPN을 검토한다.
+그림은 zonal public NAT를 AZ별 퍼블릭 서브넷에 배치한 IPv4 예다. Regional NAT Gateway는 서브넷 지정 없이 VPC 단위로 생성한다. 자동 모드에서는 워크로드가 생긴 AZ로 확장하며, 신규 AZ의 확장에는 최대 60분이 걸릴 수 있다. 그동안 기존 AZ를 경유할 수 있다. 수동 모드에서는 AZ와 IP 주소를 직접 관리한다. 사설 NAT(private NAT)는 zonal NAT Gateway를 사용한다. Public subnet 경로만으로 모든 리소스가 공개되는 것은 아니며 IPv4 public 주소·SG·NACL·앱 listen 조건이 필요하다. IPv6 대상에는 IPv6용 인터넷 게이트웨이 경로를 사용한다. IPv6 전용 워크로드가 IPv4 전용 대상에 접속하려면 DNS64로 주소를 합성하고 그 합성 주소를 NAT64가 처리할 수 있는 게이트웨이로 라우팅한다. Direct Connect의 사설 회선은 기본 암호화를 의미하지 않으며 TLS·지원 MACsec·VPN을 검토한다.
 
 ## 실무 관점
 - 애플리케이션 서버(EC2/ECS 태스크)는 프라이빗 서브넷에, 인터넷용 ALB와 zonal public NAT Gateway는 퍼블릭 서브넷에 두는 3-tier 구조가 기본값이다. DB(RDS)는 인터넷 경로 자체가 없는 별도의 프라이빗 서브넷(DB subnet group)에 격리하는 것이 일반적이다.
@@ -66,7 +66,7 @@ flowchart TB
 - NAT Gateway는 데이터 처리량 기반 과금이라 트래픽이 큰 워크로드(대량 외부 API 호출, 이미지 다운로드)에서 예상외로 비용이 커지는 경우가 흔하다. S3처럼 자주 쓰는 서비스는 Gateway Endpoint로 우회시켜 NAT 트래픽과 비용을 줄인다.
 - 보안 그룹 규칙에서 소스를 0.0.0.0/0으로 열어두고 포트만 제한하는 실수가 잦다. 가능하면 소스를 다른 보안 그룹 ID로 지정(예: "ALB 보안 그룹에서 오는 트래픽만 허용")해 인스턴스 IP 변경에도 규칙이 깨지지 않게 한다.
 - VPC Peering을 여러 개 맺다 보면 CIDR 설계 없이 확장한 조직에서 대역이 겹쳐 이후 Transit Gateway로 전환하지 못하는 경우가 있다. 초기부터 계정/환경별로 CIDR 대역을 겹치지 않게 사전 할당하는 IP 관리 정책이 필요하다.
-- zonal NAT 구성에서 비용 절감을 위해 여러 AZ가 단일 NAT를 공유하면, 해당 NAT가 있는 AZ 장애 시 다른 AZ의 프라이빗 서브넷까지 아웃바운드가 끊기는 설계 결함이 될 수 있다. 비용과 가용성 사이의 트레이드오프를 팀 SLA 기준으로 명시적으로 결정해야 한다.
+- 여러 AZ가 zonal NAT 하나를 공유하면 NAT가 있는 AZ에 장애가 발생했을 때 다른 AZ의 아웃바운드도 끊길 수 있다. Regional NAT로 이전할 때는 AWS의 전환 절차에서 기존 연결이 초기화될 수 있으므로, 장기 연결·재시도와 상대 시스템의 송신 IP 허용 목록을 함께 확인한다.
 
 ### Endpoint의 경로와 인가를 따로 확인
 
@@ -75,6 +75,16 @@ Interface Endpoint를 만들었다고 SDK 요청이 반드시 그 ENI로 향하�
 Endpoint policy는 Endpoint를 통한 서비스 접근을 제한하지만 identity policy나 리소스 정책을 대체하거나 덮어쓰지 않는다. 정책을 지정하지 않은 경우 기본 Endpoint policy는 전체 접근을 허용하며, 모든 서비스가 Endpoint policy를 지원하는 것도 아니다. 제한한 Endpoint가 있다는 사실만으로 공개 서비스 경로로의 접근까지 금지되지는 않으므로, 필요한 경우 리소스 정책의 VPC/Endpoint 조건과 실제 우회 경로를 함께 검토한다.
 
 이 구분은 timeout과 AccessDenied를 나누는 데도 유용하다. DNS·라우팅·SG를 고쳐야 하는 연결 실패와, 요청은 서비스에 도달했지만 IAM·리소스·Endpoint 정책에서 거부된 경우를 같은 장애로 취급하지 않는다.
+
+### 연결 차단은 기존 세션과 새 연결을 모두 확인한다
+
+EC2 Security Group이 연결 추적(connection tracking) 중인 기존 흐름은 허용 규칙을 좁혀도 타임아웃 전까지 계속 통신할 수 있다. AWS에서 추적하지 않는 흐름은 규칙 변경 시 즉시 끊길 수 있다. 차단 여부는 기존 커넥션 풀의 재사용 요청과 새 연결로 각각 확인한다.
+
+기존 연결을 즉시 끊어야 한다면 AWS는 상태 비저장 NACL에서 해당 트래픽을 차단하는 방법을 안내한다. 서브넷 경계에 영향을 주므로 같은 서브넷의 다른 워크로드와 응답 경로까지 검토한다. VPC의 Route 53 Resolver와 주고받는 DNS 트래픽은 Security Group으로 필터링할 수 없으며, DNS 정책이 필요하면 Route 53 Resolver DNS Firewall의 적용 범위를 확인한다.
+
+### 중간 장비를 통과하는 보안 그룹 참조
+
+같은 VPC에서도 서로 다른 서브넷의 인스턴스 사이를 검사 장비(middlebox)로 라우팅하면 상대 인스턴스의 보안 그룹을 참조하는 것만으로는 통신이 허용되지 않는다. AWS VPC 문서는 이 경로에서 양쪽 보안 그룹이 상대의 사설 IP나 상대 서브넷의 CIDR을 기준으로 필요한 트래픽을 허용하도록 안내한다. 경로를 바꾼 뒤에는 검사 장비의 주소 변환 여부와 반환 경로까지 대조한다.
 
 ## 심화 Q&A
 
@@ -105,13 +115,16 @@ A. EKS의 기본 VPC CNI(Container Network Interface)는 파드(pod)마다 VPC �
 
 ## 참고 자료
 
+- [AWS VPC 보안 그룹 규칙](https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html#security-group-referencing) — 보안 그룹 참조와 검사 장비를 경유하는 인스턴스 사이의 허용 조건.
 - [AWS VPC subnet sizing](https://docs.aws.amazon.com/vpc/latest/userguide/subnet-sizing.html) — 일반 IPv4 예약5주소·CIDR.
 - [AWS Internet gateway](https://docs.aws.amazon.com/vpc/latest/userguide/VPC_Internet_Gateway.html) — IPv4 public주소·routing·SG.
-- [AWS Regional NAT Gateway](https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateways-regional.html) — regional/zonal·자동AZ확장·최대60분.
+- [AWS Regional NAT Gateway](https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateways-regional.html) — 자동·수동 모드, AZ 확장 지연, 사설 NAT 제약, 전환 시 연결 초기화.
+- [AWS DNS64와 NAT64](https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-nat64-dns64.html) — IPv6 전용 워크로드가 IPv4 전용 대상에 접속할 때 필요한 DNS와 라우팅.
 - [AWS NAT Gateway](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html) — public/private NAT.
 - [Lambda VPC](https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html) — subnet+SG 조합별 Hyperplane ENI 공유·public subnet의 public IP 미할당·IPv4 인터넷 접근 경계.
 - [AWS Gateway endpoints](https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html) — S3/DynamoDB·endpoint 자체 추가요금없음.
 - [VPC Security groups](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-security-groups.html) — stateful allow·ENI.
+- [EC2 Security Group 연결 추적](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/security-group-connection-tracking.html) — 기존 추적 흐름, 미추적 흐름의 규칙 변경 반응, NACL 차단 및 Route 53 Resolver 예외.
 - [VPC NACL](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-network-acls.html) — stateless·번호순.
 - [VPC Peering](https://docs.aws.amazon.com/vpc/latest/peering/vpc-peering-basics.html) — CIDR중복·nontransitive.
 - [Direct Connect Encryption](https://docs.aws.amazon.com/directconnect/latest/UserGuide/encryption-in-transit.html) — 기본비암호화·MACsec/VPN.

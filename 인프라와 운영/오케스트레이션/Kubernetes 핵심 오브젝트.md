@@ -2,7 +2,7 @@
 category: "인프라와 운영/오케스트레이션"
 tags: ["operations", "kubernetes", "container-orchestration", "deployment", "statefulset", "devops"]
 aliases: ["쿠버네티스 오브젝트"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Kubernetes 핵심 오브젝트
@@ -42,6 +42,8 @@ graph TD
 ### 컨트롤 루프
 모든 컨트롤러는 "관찰(Observe) → 비교(Diff) → 조정(Act)"의 무한 루프로 동작한다. API Server가 etcd 변경을 이벤트로 전파하면 각 컨트롤러의 informer가 이를 캐싱하고, 워크큐에 넣어 조정(reconcile) 함수를 호출하는 구조다. 이 패턴이 커스텀 컨트롤러/오퍼레이터(Operator) 설계의 기반이 된다.
 
+컬렉션을 감시할 때는 먼저 LIST의 컬렉션 `metadata.resourceVersion`을 얻고, 같은 값을 WATCH에 넣어 그 이후의 변경을 받는다. 과거 리비전이 보관 범위를 벗어나 `410 Gone`이 오면 목록을 새로 읽어 로컬 상태를 다시 맞춘다. Kubernetes 1.37.2에서 기본 활성화된 베타 서버 기능 `WatchList`를 쓰면 `watch=true`, `sendInitialEvents=true`, `resourceVersionMatch=NotOlderThan`으로 기존 상태를 합성 `ADDED` 이벤트로 받을 수 있다. `allowWatchBookmarks=true`도 지정하면 `k8s.io/initial-events-end`가 붙은 `BOOKMARK`로 초기 상태의 끝을 확인한다. 일반 WATCH의 진행 `BOOKMARK`는 도착 여부와 주기가 보장되지 않는다. `client-go` 1.37 계열(모듈 버전 `v0.37.x`)의 Reflector는 서버가 이 기능을 지원하지 않으면 일반 LIST/WATCH로 되돌아간다.
+
 Linux kube-proxy IPVS 모드는 v1.35부터 deprecated이며 새 구성은 해당 클러스터가 지원하는 nftables/iptables 또는 대체 dataplane을 검토한다. kubelet은 상위 컨트롤러가 없는 Pod에서도 restartPolicy에 따라 컨테이너를 재시작한다. Job 재시도는 같은 작업을 중복 실행할 수 있어 부작용을 멱등하게 처리한다. PDB는 Eviction API를 통한 자발적 중단을 제어하며 노드 장애나 Deployment rollout 가용성 자체를 보장하지 않는다.
 
 ## 실무 관점
@@ -51,6 +53,24 @@ Linux kube-proxy IPVS 모드는 v1.35부터 deprecated이며 새 구성은 해�
 - **롤링 업데이트 파라미터**: `maxSurge`/`maxUnavailable`을 트래픽 특성에 맞게 조정. 카나리(canary) 배포나 블루/그린(blue-green)이 필요하면 Deployment의 기본 롤링 업데이트만으로는 부족하고 Argo Rollouts, Flagger 같은 프로그레시브 딜리버리 도구를 함께 쓴다.
 - **ConfigMap/Secret 변경 후 미반영**: ConfigMap 볼륨은 subPath를 제외하면 파일에 변경이 전파될 수 있지만(캐시 지연·앱 재로드 필요), 환경변수로 주입하면 Pod를 재시작해야 반영된다. 이를 놓쳐 "설정을 바꿨는데 반영이 안 된다"는 장애가 흔하다. Checksum 어노테이션을 배포 템플릿에 넣어 강제로 롤아웃을 트리거하는 패턴을 자주 사용한다.
 - **PodDisruptionBudget(PDB) 누락**: 노드 드레인(drain)이나 클러스터 업그레이드 시 PDB가 없으면 한 번에 너무 많은 레플리카가 동시에 내려가 서비스 가용성이 떨어질 수 있다.
+
+### Deployment 셀렉터는 배포 버전과 독립적으로 유지한다
+
+Kubernetes v1.37의 `apps/v1` Deployment에서 `.spec.selector`는 Pod 템플릿의 라벨과 일치해야 하며 생성 후에는 바꿀 수 없다. 배포마다 바뀌는 버전 라벨을 셀렉터에 넣으면 다음 버전에서 라벨과 셀렉터를 함께 바꿀 수 없다. 컨트롤러별로 고유한 고정 라벨을 셀렉터에 쓰고, 버전 라벨은 Pod 템플릿에 따로 둔다.
+
+구·신 Deployment를 동시에 띄우는 배포에서도 컨트롤러 셀렉터가 겹치지 않게 한다. 같은 요청을 처리할 Pod를 고르는 Service 셀렉터와, Pod 수명주기를 관리할 컨트롤러 셀렉터는 각각 설계한다.
+
+### 외부 HTTP 라우팅을 맡는 오브젝트와 컨트롤러
+
+Kubernetes v1.37의 `networking.k8s.io/v1` Ingress는 호스트·경로를 Service에 연결하는 규칙을 선언한다. 실제 라우팅에는 해당 `IngressClass`를 처리하는 컨트롤러가 필요하다. Ingress API는 안정 버전으로 유지되며 기능 추가가 동결되어 있다. 신규 구성은 Kubernetes가 권장하는 Gateway API의 `GatewayClass`, `Gateway`, `HTTPRoute`와 이를 구현하는 컨트롤러를 검토한다.
+
+커뮤니티 컨트롤러인 Ingress NGINX(`kubernetes/ingress-nginx`)의 유지보수는 2026년 3월 종료되었다. 기존 배포는 계속 실행될 수 있으나 보안 업데이트는 종료됐다. 교체할 때는 호스트·경로 규칙 외에도 현재 컨트롤러의 어노테이션으로 설정한 리다이렉트·타임아웃·클라이언트 주소 전달을 새 구현에서 확인한다.
+
+### 노드 드레인에서 중단 예산이 소진되는 경우
+
+노드 드레인에서 축출 요청이 거부되면 PodDisruptionBudget의 셀렉터, `currentHealthy`, `desiredHealthy`, `disruptionsAllowed`를 확인한다. 노드 장애나 롤링 업데이트로 이미 일부 Pod를 사용할 수 없다면 그 수는 중단 예산에 포함된다. Deployment의 교체 속도는 자체 `maxUnavailable`과 `maxSurge`로 제어하므로 배포와 노드 작업을 같이 진행할 때 두 상태를 함께 본다.
+
+Kubernetes v1.37의 기본 `IfHealthyBudget` 정책은 예산을 충족하지 못할 때 실행 중이지만 Ready가 아닌 Pod의 축출도 보류한다. 드레인이 복구를 기다리며 멈추는 워크로드에서는 `unhealthyPodEvictionPolicy: AlwaysAllow`로 미준비 Pod의 축출을 허용할 수 있다. 정상 Pod의 축출은 여전히 예산을 따르며 상태 복구에 해당 미준비 Pod가 필요한지도 먼저 확인한다.
 
 ### StatefulSet 삭제와 롤백의 운영 경계
 
@@ -73,7 +93,7 @@ CronJob은 예정 시각에 Job을 생성하는 컨트롤러다. 일정 처리�
 ## 심화 Q&A
 
 ### Q. Deployment가 파드를 교체할 때 ReplicaSet은 왜 삭제하지 않고 남겨두는가?
-A. 롤백(rollback)을 지원하기 위해서다. Deployment는 리비전마다 새 ReplicaSet을 생성하고 이전 ReplicaSet의 레플리카 수를 0으로 줄여 유지한다(`revisionHistoryLimit`까지). `kubectl rollout undo`는 사실 이전 ReplicaSet의 스펙으로 새 리비전을 만드는 것에 가깝고, 이 히스토리 덕분에 특정 리비전으로 즉시 되돌아갈 수 있다.
+A. 이전 ReplicaSet에 Pod 템플릿이 남아 있어야 해당 리비전으로 롤백할 수 있다. `kubectl rollout undo`는 선택한 ReplicaSet의 템플릿으로 Deployment의 `.spec.template`을 바꾼다. 현재 `.spec.replicas`와 배포 전략은 그대로 적용된다. 일시 중지한 Deployment는 재개한 뒤 롤백할 수 있다. 이전 ReplicaSet 정리는 롤아웃이 완료된 뒤 시작하므로 배포가 계속 멈추면 `revisionHistoryLimit`보다 많이 남을 수 있다.
 
 ### Q. StatefulSet의 Pod가 삭제 후 재생성될 때 왜 같은 PVC를 다시 연결하는가? 이게 항상 안전한가?
 A. StatefulSet은 `volumeClaimTemplates`로 Pod 서수(ordinal)와 PVC를 1:1로 매핑하기 때문에 `web-0`이 재생성되면 항상 `www-web-0`이라는 동일 PVC를 바인딩한다. 다만 완전히 안전하지는 않다. StorageClass가 노드 로컬 볼륨(예: `local` provisioner)이면 Pod가 다른 노드로 재스케줄될 때 볼륨 어피니티(volume affinity) 제약 때문에 스케줄링이 실패할 수 있고, EBS처럼 AZ에 묶인 스토리지는 다른 AZ로 attach할 수 없다. CSI라는 인터페이스 자체가 AZ 범위를 정하지는 않으며 드라이버·스토리지 topology와 fencing을 확인한다.
@@ -85,10 +105,12 @@ A. DaemonSet 컨트롤러가 eligible node마다 대상 nodeAffinity를 가진 P
 A. ClusterIP는 Service를 식별하는 VIP다. iptables/nftables 모드는 규칙으로 endpoint를 선택하고 주소를 변환하며, IPVS 모드에서는 dummy interface에 VIP를 바인딩할 수 있다. Cilium의 eBPF 서비스 전달은 kube-proxy 대체 구현이다. 따라서 모든 방식이 특정 인터페이스 없이 netfilter DNAT만 수행한다고 일반화할 수 없다.
 
 ### Q. requests와 limits를 동일하게 설정하는 것(Guaranteed QoS)이 항상 최선의 선택인가?
-A. 아니다. Guaranteed는 메모리 사용량이 request 안에 머무르는 데 유리하지만 eviction 면역은 아니며, 실제 사용량 변동 폭이 큰 워크로드에서는 피크 기준으로 자원을 예약해 두는 셈이라 클러스터 전체 자원 효율이 떨어진다. 트래픽 변동이 큰 서비스는 오히려 `requests`를 평균값 근처로, `limits`를 여유 있게 설정한 Burstable QoS + HPA/VPA 조합이 비용 효율적일 수 있다.
+A. Kubernetes v1.37에서 컨테이너별 자원만 설정할 때는 모든 컨테이너의 CPU와 메모리에 양수인 `requests`와 각각 같은 `limits`가 있어야 Guaranteed가 된다. Pod 단위 자원(`spec.resources`)을 쓰면 Pod 단위 CPU·메모리 설정으로 판정한다. 노드가 자원을 확보할 수 없으면 Guaranteed Pod도 축출될 수 있다. 트래픽 변동이 큰 서비스는 Burstable로 운영하면서 실제 사용량과 지연을 보고 예약량 및 리밋을 조정할 수 있다. 자세한 판정과 HPA·VPA를 조합할 때의 조건은 [[리소스 Requests와 Limits]]를 참고한다.
 
 ### Q. Job의 `backoffLimit`과 `restartPolicy`는 어떻게 상호작용하는가?
-A. Pod 템플릿의 `restartPolicy`는 `Never` 또는 `OnFailure`만 허용된다(`Always`는 Job semantics와 맞지 않아 금지). `OnFailure`면 같은 Pod 내에서 컨테이너를 재시작하며 시도 횟수를 카운트하고, `Never`면 실패할 때마다 새 Pod를 생성한다. 두 경우 모두 실패 횟수가 `backoffLimit`을 넘으면 Job 전체가 `Failed`로 처리되며, 재시도 간격은 지수 백오프(exponential backoff)로 증가한다.
+A. 일반 Job의 Pod 템플릿에는 `Never` 또는 `OnFailure`를 지정한다. 컨트롤러는 실패한 Pod 수를 세고, `OnFailure`에서는 Pending 또는 Running Pod의 컨테이너 재시작 횟수도 별도로 평가한다. `Never`에서는 재시도를 새 Pod로 수행하며 Job 컨트롤러의 지수 백오프(exponential backoff)를 따른다. 같은 Pod에서 반복 재시작이 일어났다면 생성된 Pod 수와 컨테이너의 `restartCount`를 함께 확인한다.
+
+Kubernetes v1.37.2에서는 `podFailurePolicy`가 없는 Job의 기본 `TerminatingOrFailed` 정책이 종료 중 Pod를 대체할 수 있다. 그동안 기존 Pod와 새 Pod가 겹쳐 실제 실행 수가 `parallelism`을 넘을 수 있다. `podReplacementPolicy: Failed`는 기존 Pod가 `Failed`에 도달한 뒤 대체한다. 전체 Job의 실패가 결정됐다는 `FailureTarget`과 모든 Job Pod가 종료된 뒤 기록하는 `Failed`도 구분한다. 앞 단계에서 대체 Job을 시작하면 처리 재개는 빠르지만 종료 중 Pod와 자원·외부 작업이 겹칠 수 있다.
 
 ## 관련 개념
 - [[Kubernetes 프로브와 안전한 종료]]
@@ -98,10 +120,22 @@ A. Pod 템플릿의 `restartPolicy`는 `Never` 또는 `OnFailure`만 허용된�
 
 ## 참고 자료
 
+- [Kubernetes API Concepts](https://kubernetes.io/docs/reference/using-api/api-concepts/) — v1.37의 LIST/WATCH 재연결, `410 Gone`, 초기 상태 스트리밍과 `BOOKMARK`.
+- [Kubernetes Feature Gates](https://kubernetes.io/docs/reference/command-line-tools-reference/feature-gates/) — v1.37의 `WatchList`, `WatchListClient` 기본값과 클라이언트 폴백.
+- [Kubernetes v1.37.2 WatchList 통합 테스트](https://github.com/kubernetes/kubernetes/blob/v1.37.2/test/integration/apimachinery/watchlist_test.go) — 서버에서 WatchList가 꺼진 경우의 Reflector 폴백.
+- [Kubernetes v1.37.2 Watch Cache 테스트](https://github.com/kubernetes/kubernetes/blob/v1.37.2/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go) — 초기 상태 종료 `BOOKMARK`와 주석의 조건.
+- [Kubernetes Deployment](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/) — Kubernetes v1.37 `apps/v1`의 셀렉터 불변성, Pod 템플릿 롤백, 완료 후 ReplicaSet 정리.
 - [Kubernetes DaemonSet](https://kubernetes.io/docs/concepts/workloads/controllers/daemonset/) — apps/v1·eligible node·scheduler.
+- [Kubernetes Ingress](https://kubernetes.io/docs/concepts/services-networking/ingress/) — v1.37의 Ingress 규칙·컨트롤러와 동결된 API의 지원 범위.
+- [Kubernetes Ingress NGINX 지원 종료 공지](https://kubernetes.io/blog/2026/01/29/ingress-nginx-statement/) — 커뮤니티 컨트롤러의 지원 종료와 다른 구현으로 이전할 때의 제약.
+- [Gateway API HTTPRoute](https://gateway-api.sigs.k8s.io/reference/api-types/httproute/) — `gateway.networking.k8s.io/v1`의 Gateway 연결 및 HTTP 라우팅 대상.
 - [Kubernetes Virtual IPs](https://kubernetes.io/docs/reference/networking/virtual-ips/) — iptables/IPVS/nftables·IPVS v1.35 deprecated.
 - [Kubernetes Resource Management](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/) — v1.37 문서·requests/limits·defaulting·Pod-level resources.
+- [Kubernetes Pod QoS](https://kubernetes.io/docs/concepts/workloads/pods/pod-qos/) — v1.37의 컨테이너 단위 및 Pod 단위 Guaranteed 판정 기준.
 - [Kubernetes Node pressure eviction](https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/) — requests 초과·priority·사용량 순서.
 - [StatefulSets 공식 문서](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/) — Kubernetes v1.37의 StatefulSet 삭제 순서 비보장·OrderedReady 강제 롤백 복구·PVC whenScaled.
 - [Kubernetes Persistent Volumes — Access Modes](https://kubernetes.io/docs/concepts/storage/persistent-volumes/#access-modes) — Kubernetes v1.37의 RWO 노드/RWOP Pod 범위·CSI 전제·v1.29 stable·일반 access mode의 쓰기 보호 비보장.
 - [CronJob](https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/) — Kubernetes v1.37 CronJob의 Job 중복/누락·동일 CronJob 내 concurrencyPolicy·Forbid 지연/누락·timeZone·suspend 해제.
+- [Kubernetes Disruptions](https://kubernetes.io/docs/concepts/workloads/pods/disruptions/) — Kubernetes v1.37의 축출, 비자발적 중단과 롤링 배포가 중단 예산에 미치는 영향.
+- [PodDisruptionBudget 설정](https://kubernetes.io/docs/tasks/run-application/configure-pdb/#unhealthy-pod-eviction-policy) — Kubernetes v1.37의 `IfHealthyBudget`, `AlwaysAllow` 및 건강 상태 기준.
+- [Kubernetes Job](https://kubernetes.io/docs/concepts/workloads/controllers/job/) — Kubernetes v1.37의 재시작 집계와 백오프, `podReplacementPolicy`, 실패 조건과 종료 시점.

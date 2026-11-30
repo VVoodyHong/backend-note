@@ -2,7 +2,7 @@
 category: "Spring/웹 심화"
 tags: ["spring", "cors", "spring-mvc"]
 aliases: ["CORS", "Cross-Origin Resource Sharing"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # CORS 설정
@@ -47,10 +47,13 @@ public class CorsConfig implements WebMvcConfigurer {
 
 ## 실무 관점
 
-- **Security 연동**: preflight에는 일반적으로 로그인 쿠키가 없으므로 인증보다 먼저 CORS를 처리한다. http.cors(withDefaults())와 MVC가 있으면 별도 CorsConfigurationSource 없이 MVC 설정을 사용할 수도 있다. 여러 source가 있으면 사용할 source를 체인별로 지정한다.
-- **자격증명 모드**: credentials=include인 요청은 Allow-Origin의 *를 허용하지 않는다. 명시적 Authorization 헤더가 있다는 사실만으로 항상 include 모드인 것은 아니다. Bearer 헤더는 Access-Control-Allow-Headers에 명시적으로 허용해야 한다. 모든 origin에 매칭되는 allowedOriginPatterns("*") 역시 인증된 응답을 폭넓게 공개하므로 신뢰할 출처로 제한한다.
+- **Security 연동**: preflight에는 로그인 쿠키가 없으므로 인증보다 먼저 처리한다. Framework 7.1은 기존 CORS 설정 조회에 쓰이던 `HandlerMappingIntrospector`를 제거했다. Security 7.2에서 `cors(withDefaults())`를 사용하고 별도 `CorsFilter`·`CorsConfigurationSource`가 선택되지 않으면 MVC의 `PreFlightRequestHandler`로 preflight를 먼저 처리한다. 실제 MVC 요청의 CORS 처리는 MVC 매핑 단계가 맡는다. 별도 source가 필요하면 체인별로 지정한다. 같은 체인 설정에 source와 preflight handler를 동시에 직접 지정하면 기동에 실패한다. 배포 경로에서 OPTIONS 응답과 이어지는 실제 요청의 CORS 헤더를 각각 확인한다.
+- **체인별 정책과 실패 응답** — API와 관리용 경로에 서로 다른 `CorsConfigurationSource`가 필요하면 각 `SecurityFilterChain`의 `cors(...)`에서 사용할 소스를 명시한다. MVC의 사전 요청 처리기를 사용하면 실제 요청에서 컨트롤러 매핑에 도달하기 전에 보안 필터가 401·403을 반환할 수 있다. 브라우저에 이 오류 본문을 제공해야 한다면 실제 오류 응답의 `Access-Control-Allow-Origin`도 확인한다. 사전 요청 단계에서 허용됐다는 사실만으로 오류 응답이 스크립트에 공개되지는 않는다.
+- **자격증명 모드** — credentials=include인 요청은 Allow-Origin의 *를 허용하지 않는다. 명시적 Authorization 헤더가 있다는 사실만으로 항상 include 모드인 것은 아니다. Bearer 헤더는 Access-Control-Allow-Headers에 명시적으로 허용해야 한다. 모든 origin에 매칭되는 allowedOriginPatterns("*") 역시 인증된 응답을 폭넓게 공개하므로 신뢰할 출처로 제한한다.
 - **응답 헤더 읽기**: `allowedHeaders`는 요청 헤더 허용이고 `exposedHeaders`는 브라우저 스크립트에 응답 헤더를 공개하는 설정이다. 응답이 200이어도 `ETag`·`Location`처럼 CORS 기본 공개 목록 밖의 헤더는 별도 노출 없이는 읽지 못한다. 예제는 두 헤더를 사용하는 API를 전제로 하며, `Set-Cookie`는 노출 목록에 적어도 스크립트가 읽을 수 없다.
 - **캐시와 Origin**: 출처에 따라 `Access-Control-Allow-Origin`을 다르게 반환하면 프록시·CDN이 그 응답을 섞지 않아야 한다. 7.0.9의 구성된 `DefaultCorsProcessor`는 `Vary: Origin, Access-Control-Request-Method, Access-Control-Request-Headers`를 추가한다. 중간 계층이 이 헤더를 제거하거나 캐시 키에서 무시하는지 확인한다. `Vary: Origin`은 사용자별 응답 캐시 격리까지 보장하지 않는다.
+
+`Access-Control-Max-Age`는 브라우저의 preflight 허용 결과를 저장하는 시간이다. Fetch의 preflight 캐시는 HTTP 응답 캐시와 별도로 동작하며, 출처·요청 URL·자격 증명 조건과 허용한 메서드·헤더를 확인한다. 허용 캐시가 남은 동안에는 OPTIONS가 생략될 수 있다. 이때 실제 응답의 CORS 헤더가 빠지면 스크립트는 응답을 읽지 못하지만, 서버가 이미 요청을 받은 상태일 수 있으므로 실제 요청의 인가를 유지한다.
 
 ## 심화 Q&A
 
@@ -75,11 +78,11 @@ A. 프록시 레벨에서 별도로 CORS 헤더를 추가하거나 동일 헤더
 
 ## 참고 자료
 
-적용 범위: Fetch Living Standard와 Spring MVC/Security 7 계열 CORS. 서버 구현은 Framework 7.0.9 기준.
+적용 범위: Fetch Living Standard, Framework 7.0.9의 CORS 응답 처리, Framework 7.1·Security 7.2.0의 연동.
 
 - [Spring MVC CORS](https://docs.spring.io/spring-framework/reference/web/webmvc-cors.html) — 전역·로컬 구성 병합·자격증명·요청 헤더 허용과 exposedHeaders 구분.
-- [Spring Security CORS](https://docs.spring.io/spring-security/reference/servlet/integrations/cors.html) — 보안 필터 이전 처리와 MVC 구성 재사용.
-- [Fetch Standard](https://fetch.spec.whatwg.org/) — preflight·credentials mode·명시적 Authorization 헤더.
-- [DefaultCorsProcessor 7.0.9 소스](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.0.9/spring-web/src/main/java/org/springframework/web/cors/DefaultCorsProcessor.java) — Origin 검사·403 거부·CORS가 아닌 요청의 통과 경로.
-- [Fetch Living Standard](https://fetch.spec.whatwg.org/#cors-protocol-and-credentials) — CORS 응답 헤더 공개와 Set-Cookie의 공개 제한.
-- [DefaultCorsProcessor 7.0.9](https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-web/src/main/java/org/springframework/web/cors/DefaultCorsProcessor.java) — 설정이 있는 요청의 Vary 추가와 응답 헤더 설정.
+- [Spring Security CORS](https://docs.spring.io/spring-security/reference/servlet/integrations/cors.html) — 인증 전 preflight 처리, 여러 `CorsConfigurationSource`가 있을 때 체인별 명시적 설정.
+- [Spring Framework 7.1 릴리스 노트](https://github.com/spring-projects/spring-framework/wiki/Spring-Framework-7.1-Release-Notes#handlermappingintrospector-removed) — HandlerMappingIntrospector 제거와 MVC의 preflight 빈.
+- [CorsConfigurer 7.2.0 소스](https://github.com/spring-projects/spring-security/blob/7.2.0/config/src/main/java/org/springframework/security/config/annotation/web/configurers/CorsConfigurer.java) — 소스·필터·preflight 처리기 선택과 충돌 조건.
+- [Fetch Living Standard](https://fetch.spec.whatwg.org/) — preflight·자격 증명 모드·헤더 공개·`Access-Control-Max-Age`와 전용 캐시.
+- [DefaultCorsProcessor 7.0.9 소스](https://github.com/spring-projects/spring-framework/blob/v7.0.9/spring-web/src/main/java/org/springframework/web/cors/DefaultCorsProcessor.java) — Origin 검사·403 거부·CORS가 아닌 요청의 통과 경로와 `Vary` 설정.

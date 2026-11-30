@@ -2,7 +2,7 @@
 category: "컴퓨터 과학/네트워크 프로그래밍 기초"
 tags: ["computer-science", "network", "io멀티플렉싱", "epoll", "논블로킹"]
 aliases: ["I/O 멀티플렉싱", "I/O Multiplexing"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # I/O 멀티플렉싱 (select/poll/epoll)
@@ -58,7 +58,7 @@ flowchart TB
     end
 ```
 
-- 커널 내부에서 등록된 fd를 red-black tree로 관리하고, 각 fd에 콜백을 걸어둔다. 네트워크 카드 인터럽트 등으로 데이터가 도착하면 해당 fd를 준비 완료 리스트(ready list)에 추가한다.
+- Linux 구현은 등록 항목을 레드-블랙 트리(red-black tree)로 관리한다. 소켓의 수신 버퍼에 데이터가 들어오는 등 감시 조건을 충족하면 준비 목록(ready list)에 등록 항목이 올라간다.
 - `epoll_wait()`는 이 ready list만 반환하므로 시간 복잡도가 감시 대상 전체 개수가 아니라 실제로 준비된 개수(O(ready))에 비례한다. 유휴 연결이 많은 대규모 집합에서 이점이 크지만 항상 더 빠르거나 API가 정확한 복잡도를 보장하는 것은 아니다.
 
 ### Level-Triggered vs Edge-Triggered
@@ -72,12 +72,12 @@ Edge-Triggered에서는 소켓을 논블로킹(non-blocking)으로 설정하고 
 
 ### Thundering Herd와 EPOLLEXCLUSIVE
 
-여러 스레드/프로세스가 같은 리스닝 소켓을 여러 epoll 인스턴스에 등록해 감시하면, 연결 하나가 들어올 때 모든 스레드가 깨어났다가 단 하나만 `accept()`에 성공하고 나머지는 헛되이 깨어나는 현상(thundering herd)이 발생할 수 있다. 리눅스 4.5부터 도입된 `EPOLLEXCLUSIVE` 플래그는 이벤트 발생 시 등록된 대기자 중 일부만(과도한 동시 웨이크업 없이) 깨워 이 문제를 완화한다. `SO_REUSEPORT`와 스레드별 epoll 인스턴스를 조합하는 구성도 흔히 쓰인다.
+여러 스레드/프로세스가 같은 리스닝 소켓을 여러 epoll 인스턴스에 등록해 감시하면, 연결 하나가 들어올 때 모든 스레드가 깨어났다가 단 하나만 `accept()`에 성공하고 나머지는 헛되이 깨어나는 현상(thundering herd)이 발생할 수 있다. 같은 파일을 `EPOLLEXCLUSIVE`로 여러 인스턴스에 등록하면 하나 이상의 인스턴스가 이벤트를 받는다. Linux 4.5에 도입된 이 옵션은 과도한 깨움을 줄이며, 같은 파일을 일반 등록한 인스턴스에는 별도로 이벤트가 전달된다. 하나의 epoll 인스턴스에서 여러 스레드가 대기하는 경우는 등록 구조가 다르다. `EPOLLET`로 등록한 항목이 준비되면 그 인스턴스의 대기자 하나가 깨어난다.
 
-readable에는 데이터뿐 아니라 EOF·오류도 포함되며 write-ready가 전체 메시지 전송 완료를 보장하지 않는다. ET는 nonblocking read/write를 EAGAIN까지 진행하되 EOF·에러·partial I/O를 처리한다. 큰 입력 하나가 루프를 독점하지 않도록 읽기 예산과 사용자 공간 ready queue를 둘 수 있다. EPOLLONESHOT은 처리 후 MOD로 재활성화해야 하고 EPOLLEXCLUSIVE는 허용 flag·ADD 전용 등 제약이 있다. 예제는 event 초기화·반환값/errno·close를 생략한 API 흐름이다.
+읽기 준비 상태에서는 데이터, EOF, 오류를 읽기 결과로 구분한다. `poll()`에서 `POLLIN`과 `POLLHUP`은 동시에 보고될 수 있다. 쓰기 끝이 닫혔더라도 남은 데이터를 읽고, 이후 양수 길이의 `read()`가 0을 반환하면 EOF로 처리한다. `EPOLLRDHUP`은 스트림 소켓의 상대가 연결을 닫았거나 쓰기 방향을 종료했다는 신호다. `EPOLLHUP`과 함께 대기 중인 데이터가 있으면 그 데이터를 소비한 뒤 양수 길이의 `read()`에서 EOF를 확인한다. 쓰기 준비 상태에서는 실제로 전송한 바이트 수만큼 진행한다. ET는 nonblocking read/write를 EAGAIN까지 진행하되 EOF·에러·partial I/O를 처리한다. 큰 입력 하나가 루프를 독점하지 않도록 읽기 예산과 사용자 공간 ready queue를 둘 수 있다. EPOLLONESHOT은 처리 후 MOD로 재활성화해야 하고 EPOLLEXCLUSIVE는 허용 flag·ADD 전용 등 제약이 있다. 예제는 event 초기화·반환값/errno·close를 생략한 API 흐름이다.
 
 ## 실무 관점
-- **언제 select/poll을 여전히 쓰는가**: select/poll은 이식성(portability)이 높아 macOS/BSD 등 epoll이 없는 환경을 함께 지원해야 하는 저수준 라이브러리에서 여전히 쓰인다. macOS/BSD는 epoll 대신 유사한 역할의 `kqueue`를 제공한다. Java NIO의 `Selector`는 JDK/플랫폼에 맞는 SelectorProvider 구현을 사용한다(자세한 매핑은 [[Java NIO]] 참고).
+- **언제 select/poll을 여전히 쓰는가**: select/poll은 이식성(portability)이 높아 macOS/BSD 등 epoll이 없는 환경을 함께 지원해야 하는 저수준 라이브러리에서 여전히 쓰인다. macOS/BSD는 `kqueue`로 관심 이벤트를 등록한다. macOS의 스트림 소켓 `EVFILT_READ` 이벤트는 `EV_EOF`와 아직 읽지 않은 바이트 수(`data`)를 함께 전달할 수 있다. `EV_ONESHOT`은 이벤트가 반환되면 등록을 제거하므로, 계속 관심이 있으면 `EV_ADD`로 다시 등록한다. Java NIO의 `Selector`는 JDK/플랫폼에 맞는 SelectorProvider 구현을 사용한다(자세한 매핑은 [[Java NIO]] 참고).
 - **왜 직접 다룰 일이 드문가**: 대부분의 백엔드 개발에서는 Netty, Tomcat NIO 커넥터, Nginx, Redis 같은 프레임워크/미들웨어가 이미 epoll 기반 이벤트 루프(event loop)를 내장하고 있어 애플리케이션 코드가 `epoll_wait()`를 직접 호출할 일은 거의 없다. 다만 "왜 스레드 하나로 이렇게 많은 커넥션을 처리할 수 있는가", "왜 CPU 사용률이 낮은데 레이턴시가 튀는가" 같은 질문에 답하려면 이 내부 동작 이해가 필요하다.
 - **흔한 실수/장애 패턴**: 이벤트 루프 스레드(Netty의 `EventLoop` 등) 안에서 블로킹 호출(동기 DB 쿼리, 블로킹 I/O, `Thread.sleep`)을 실행하면 그 순간 해당 스레드가 감시하던 모든 커넥션의 이벤트 처리가 지연된다. 이는 "이벤트 루프를 절대 블로킹하지 마라"는 리액티브 프로그래밍의 핵심 규칙이자, 실무에서 리액티브 스택 성능 저하의 가장 흔한 원인이다. [[Spring WebFlux와 리액티브 스트림]] 참고.
 - **Edge-Triggered 오용**: ET 모드에서 읽을 데이터가 남았는데도 처리 대상에서 빼고 새 통지만 기다리면 커넥션이 멈춘 것처럼 보일 수 있다. 일반적으로 EAGAIN까지 처리하거나, 준비 상태를 애플리케이션 내부에 보존해 다음 턴에 이어 처리한다. 프레임워크는 자체의 LT/ET·읽기 예산·재등록 정책을 사용하므로 설정과 구현을 확인한다.
@@ -94,8 +94,10 @@ A. 대부분의 범용 애플리케이션은 Level-Triggered가 안전하다. �
 ### Q. epoll 기반 이벤트 루프에서 워커 스레드가 하나뿐인데 왜 CPU 코어를 여러 개 쓰는 서버보다 특정 워크로드에서 더 유리할 수 있는가?
 A. 요청 처리 자체가 I/O 대기가 대부분이고 CPU 연산이 짧은 워크로드(단순 프록시, 캐시 조회 등)에서는 스레드 간 컨텍스트 스위칭과 락 경합(lock contention) 비용이 오히려 처리량을 깎아먹는다. 단일 스레드 이벤트 루프는 이런 경합 자체가 없어 캐시 지역성(cache locality)이 좋고 오버헤드가 적다. Redis, Nginx의 워커 프로세스, Node.js가 이 모델을 채택한 이유다. 다만 CPU 바운드 연산이 섞이면 이벤트 루프가 블로킹되므로, 그런 워크로드는 별도 스레드 풀로 분리하거나 멀티 이벤트 루프(코어당 1개)로 확장한다.
 
-### Q. epoll의 red-black tree 구조는 왜 하필 이 자료구조를 선택했는가?
-A. epoll은 `epoll_ctl(ADD/MOD/DEL)`로 fd를 매우 빈번하게 추가/수정/삭제하면서, 동시에 특정 fd가 이미 등록되어 있는지 빠르게 조회해야 한다. red-black tree는 삽입/삭제/탐색이 모두 O(log n)으로 균형 잡혀 있어, 수만 개의 fd가 드나드는 상황에서도 등록 관리 비용이 완만하게 증가한다. 이벤트 통지 자체는 별도의 연결 리스트(ready list)로 관리해 통지 비용과 등록 관리 비용의 역할을 분리한 것도 설계상 핵심이다.
+### Q. 소켓을 닫았는데 왜 이미 종료한 연결의 이벤트가 남아 있는가?
+A. Linux epoll의 등록 키는 fd 번호와 열린 파일 설명(open file description)의 조합이다. `dup()`이나 `fork()`로 같은 설명을 참조하는 fd가 남아 있으면 원래 fd를 닫은 뒤에도 이벤트가 들어올 수 있다. 중복 참조를 관리하는 코드는 등록한 fd를 아직 사용할 수 있을 때 `EPOLL_CTL_DEL`로 등록을 해제한다.
+
+이미 `epoll_wait()`가 반환한 이벤트 묶음에는 해제된 연결의 항목이 남을 수 있다. fd 번호가 새 연결에 재사용될 수 있으므로 번호만으로 연결을 찾지 않고, 처리하기 전에 이벤트가 가리키는 연결의 생명주기나 세대 식별자를 확인한다.
 
 ### Q. io_uring은 epoll을 완전히 대체하는가?
 A. 아니다. epoll은 "준비 상태를 통지"할 뿐 실제 `read()`/`write()`는 별도의 시스템 콜로 수행해야 한다. io_uring은 읽기/쓰기 요청 자체를 커널과 공유하는 링 버퍼에 제출하고 완료를 비동기로 통지받는 방식이라 통지와 실행을 통합한다. 다수의 소규모 I/O가 몰리는 워크로드에서 시스템 콜 횟수를 크게 줄이는 이점이 있지만, 생태계 성숙도(라이브러리 지원)와 커널 버전 요구사항 때문에 네트워크 서버 영역에서 epoll을 즉시 대체하기보다 당분간 공존하는 추세다. 자세한 배경은 [[시스템 콜과 인터럽트]] 참고.
@@ -114,10 +116,13 @@ A. 아니다. 한 번 통지한 뒤에는 `epoll_ctl(EPOLL_CTL_MOD)`로 다시 �
 - [[Java NIO]]
 - [[Spring WebFlux와 리액티브 스트림]]
 - [[시스템 콜과 인터럽트]]
+- [[파일 시스템 기초]]
 
 ## 참고 자료
 
+- [Apple kqueue(2)](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/kqueue.2.html) — 읽기 버퍼와 `EV_EOF`, `EV_ONESHOT`의 등록 제거.
+- [Linux poll(2)](https://man7.org/linux/man-pages/man2/poll.2.html) — `POLLIN`·`POLLHUP` 동시 보고와 남은 데이터 처리.
 - [Linux select(2)](https://man7.org/linux/man-pages/man2/select.2.html) — glibc FD_SETSIZE와 준비 상태.
-- [Linux man-pages 6.19 epoll(7)](https://man7.org/linux/man-pages/man7/epoll.7.html) — LT/ET·ready list·per-UID watches와 ET의 기아 방지.
-- [Linux man-pages 6.19 epoll_ctl(2)](https://man7.org/linux/man-pages/man2/epoll_ctl.2.html) — EPOLLONESHOT 재등록과 Linux 4.5+ EPOLLEXCLUSIVE의 등록 제약.
+- [Linux man-pages 6.19 epoll(7)](https://man7.org/linux/man-pages/man7/epoll.7.html) — LT/ET, 같은 인스턴스에서의 대기자 깨움, 준비 목록, per-UID 한도 및 fd 등록 키.
+- [Linux man-pages 6.19 epoll_ctl(2)](https://man7.org/linux/man-pages/man2/epoll_ctl.2.html) — `EPOLLRDHUP`·`EPOLLHUP`의 의미, `EPOLLONESHOT` 재등록, Linux 4.5+ `EPOLLEXCLUSIVE`의 이벤트 전달과 등록 제약.
 - [Linux io_uring_setup(2)](https://man7.org/linux/man-pages/man2/io_uring_setup.2.html) — 완료 통지 모델과 링 설정.

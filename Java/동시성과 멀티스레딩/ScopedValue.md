@@ -2,7 +2,7 @@
 category: "Java/동시성과 멀티스레딩"
 tags: ["java", "동시성", "scopedvalue", "가상스레드", "threadlocal"]
 aliases: ["범위 지정 값"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # ScopedValue
@@ -39,6 +39,7 @@ Carrier 자체는 불변이며 스레드 안전하지만 그 안의 값까지 �
 - 중첩한 `where(KEY, otherValue).run(...)` 안에서는 새 값이 보이고 종료 후 바깥 값이 복원된다. 안쪽에서 예외가 발생해도 복원된다. 바깥 바인딩을 영구 갱신하는 `set()`은 없다.
 - `Thread.start()`, `Thread.ofVirtual().start()`로 시작한 스레드는 현재 바인딩을 자동 상속하지 않는다. 실행기의 다른 작업 스레드로 제출할 때도 자동 전파를 기대하지 않는다. 호출 스레드에서 즉시 실행하는 작업이 현재 스코프의 값을 읽는 것과는 구분한다.
 - `StructuredTaskScope`는 생성할 때의 바인딩을 캡처하고 그 범위에서 fork한 자식에게 상속한다. **ScopedValue는 정식 API지만 StructuredTaskScope는 Java 27에서도 일곱 번째 프리뷰**다. 두 API의 안정성·컴파일 옵션을 혼동하지 않는다.
+- Java SE 27에서 스코프를 먼저 열고 새 중첩 바인딩 안에서 그 스코프의 `fork()`를 호출하면, 현재 바인딩이 스코프 생성 시점과 달라 `StructureViolationException`이 발생한다. 자식이 공유할 문맥을 먼저 바인딩한 다음 그 범위 안에서 스코프를 열고 닫는다. 한 자식의 하위 호출에만 추가 문맥이 필요하면 자식 작업 내부에서 새 범위를 연다.
 
 ## 실무 관점
 - 키에 접근할 수 있는 코드만 값을 읽거나 중첩 바인딩을 만들 수 있다. 키는 필요한 범위에만 노출하고, 필요하면 값을 읽는 메서드만 공개한다.
@@ -71,5 +72,5 @@ A. ScopedValue는 호출 문맥을 아래로 읽기 전달하는 용도다. 스�
 - [Java SE 27 ScopedValue](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/ScopedValue.html) — Since 25, 동적 스코프, 키 접근, 상속·값 동기화 조건.
 - [Java SE 27 ScopedValue.Carrier](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/lang/ScopedValue.Carrier.html) — 명시적 매핑·불변 Carrier·where·run·call과 현재 스레드 바인딩 복원.
 - [Java SE 27 Preview API 목록](https://docs.oracle.com/en/java/javase/27/docs/api/preview-list.html) — JEP 533 Structured Concurrency (Seventh Preview).
-- [Java SE 27 StructuredTaskScope](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/concurrent/StructuredTaskScope.html) — 생성 시 캡처·자식 fork·수명 제약.
+- [Java SE 27 StructuredTaskScope](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/concurrent/StructuredTaskScope.html) — 생성 시 캡처, fork와 close의 바인딩·수명 제약.
 - [Java SE 25 ScopedValue.Carrier](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/ScopedValue.Carrier.html) — 명시적 매핑, where의 새 Carrier 반환, 불변·스레드 안전성, run/call의 현재 스레드 바인딩 복원.

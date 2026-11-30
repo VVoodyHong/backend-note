@@ -2,7 +2,7 @@
 category: "Spring/웹 심화"
 tags: ["spring", "spring-webflux", "reactive-streams", "project-reactor", "netty"]
 aliases: ["WebFlux", "스프링 웹플럭스"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # Spring WebFlux와 리액티브 스트림
@@ -103,8 +103,7 @@ A. 아니다. 가상 스레드는 블로킹 호출로 인한 스레드 점유 �
 - [Spring WebFlux](https://docs.spring.io/spring-framework/reference/web/webflux.html) — 리액티브 서버 스택.
 - [WebFlux 동시성 모델](https://docs.spring.io/spring-framework/reference/web/webflux/new-framework.html) — 동시성 모델과 블로킹 라이브러리 격리.
 - [Boot 가상 스레드](https://docs.spring.io/spring-boot/reference/features/spring-application.html#features.spring-application.virtual-threads) — Boot 4.1의 가상 스레드 선택.
-- [Hot and Cold](https://projectreactor.io/docs/core/release/reference/advancedFeatures/reactor-hotCold.html) — just·defer와 구독 시점.
-- [Mono API](https://projectreactor.io/docs/core/release/api/reactor/core/publisher/Mono.html) — zip의 empty/error 취소.
-- [Mono 3.8.7 API](https://projectreactor.io/docs/core/3.8.7/api/reactor/core/publisher/Mono.html) — cache·신호별 TTL·retry·deferContextual 계약과 조합 범위.
+- [Hot and Cold — Reactor Core 3.8.7](https://projectreactor.io/docs/core/3.8.7/reference/advancedFeatures/reactor-hotCold.html) — just·defer와 구독 시점.
+- [Mono 3.8.7 API](https://projectreactor.io/docs/core/3.8.7/api/reactor/core/publisher/Mono.html) — zip의 empty/error 취소, cache·신호별 TTL·retry·deferContextual 계약.
 - [WebFlux Multipart](https://docs.spring.io/spring-framework/reference/web/webflux/controller/ann-methods/multipart-forms.html) — 멀티파트 스트림과 버퍼 처리.
-- [Reactor debugging](https://projectreactor.io/docs/core/release/reference/debugging.html) — Hooks·checkpoint·운영용 agent 차이.
+- [Reactor debugging — Reactor Core 3.8.7](https://projectreactor.io/docs/core/3.8.7/reference/debugging.html) — Hooks·checkpoint·운영용 agent 차이.

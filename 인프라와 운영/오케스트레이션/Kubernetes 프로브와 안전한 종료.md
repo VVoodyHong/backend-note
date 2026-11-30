@@ -2,7 +2,7 @@
 category: "인프라와 운영/오케스트레이션"
 tags: ["operations", "kubernetes", "health-check", "graceful-shutdown", "deployment"]
 aliases: ["Kubernetes Probes", "Pod Graceful Termination"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Kubernetes 프로브와 안전한 종료
@@ -68,13 +68,19 @@ flowchart TD
     E --> P[Service 프록시와 외부 LB에 변경 전파]
 ```
 
-두 경로 사이에 전역적인 완료 순서는 없다. 종료 중 endpoint는 즉시 삭제되기보다 `terminating: true`, 일반 트래픽용 `ready: false`로 표시된다(`publishNotReadyAddresses: true` 서비스는 ready 예외). drain 구현은 `serving` 상태도 사용할 수 있다. 이미 열린 연결과 외부 로드밸런서의 갱신 지연은 별도이므로 종료 신호를 받자마자 모든 연결을 닫으면 요청이 유실될 수 있다.
+두 경로 사이에 전역적인 완료 순서는 없다. 종료 중 endpoint는 즉시 삭제되기보다 `terminating: true`, 일반 트래픽용 `ready: false`로 표시된다(`publishNotReadyAddresses: true` 서비스는 ready 예외). `serving`은 종료 여부와 별개로 endpoint가 여전히 트래픽을 처리할 수 있는지를 나타낸다. kube-proxy는 트래픽 정책의 선택 범위에 `ready: true`인 endpoint가 없으면 `serving: true`이면서 `terminating: true`인 endpoint로 전달할 수 있다. `Cluster` 정책은 클러스터 전체에서 판단하고, `Local` 정책은 해당 노드에서 판단한다. 내부 트래픽과 외부 트래픽에는 각각 `internalTrafficPolicy`와 `externalTrafficPolicy`가 적용된다.
+
+예를 들어 `externalTrafficPolicy: Local`인 LoadBalancer Service에서 어떤 노드의 마지막 Pod가 종료되면, 외부 LB가 해당 노드를 제외하기 전까지 kube-proxy는 아직 트래픽을 처리할 수 있는 종료 중 Pod로 요청을 전달할 수 있다. 다른 노드에 Ready Pod가 있어도 해당 노드의 로컬 라우팅은 별도로 동작한다. 배포 검증 때는 EndpointSlice의 세 조건, LB의 노드 헬스체크, 기존 연결 종료 시점을 함께 본다.
 
 Pod의 `terminationGracePeriodSeconds` 기본값은 30초이며 **preStop과 애플리케이션 종료가 같은 예산을 나눠 쓴다**. `preStop` 뒤에 보통 SIGTERM이 컨테이너의 PID 1로 전달되고, 예산이 끝나면 남은 프로세스를 강제 종료한다. 이미지의 `STOPSIGNAL`과 런타임에 따라 종료 신호가 다를 수 있다. hook 초과 시의 짧은 추가 유예를 정상 운영 예산으로 계산하지 않는다.
 
+Kubernetes v1.37의 수명주기 훅(lifecycle hook)은 kubelet 재시작 등의 상황에서 같은 이벤트에 두 번 호출될 수 있다. `PreStop`에서 소비자 정지나 임시 파일 정리를 한다면 반복 호출에도 상태가 일관되게 남도록 구성한다. HTTP 훅 수신자가 중단된 경우에는 재전송하지 않는 경로도 있으므로, 업무상 반드시 처리해야 하는 정리를 훅 호출에만 맡기지 않는다.
+
 ### 삭제와 프로브 실패의 종료 예산을 구분한다
 
-Pod 삭제에는 Pod 수준 종료 유예가 적용되지만, liveness/startup 실패로 해당 컨테이너를 종료할 때는 프로브의 `terminationGracePeriodSeconds`가 있으면 그 값을 우선한다. 이 기능은 v1.28부터 stable이며 readiness에는 설정할 수 없다. 따라서 정상 배포 종료는 성공해도 liveness 실패 때 더 짧은 예산으로 요청·메시지 처리가 끊길 수 있다. 두 종료 경로를 따로 시험한다.
+Kubernetes v1.37에서 API의 `lifecycle.stopSignal`은 기본 비활성화된 알파 기능 `ContainerStopSignals`와 Pod의 `spec.os.name`을 요구한다. 지정하면 이미지의 `STOPSIGNAL`에 우선한다.
+
+Pod 삭제에는 Pod 수준 종료 유예가 적용되지만, liveness/startup 실패로 해당 컨테이너를 종료할 때는 프로브의 `terminationGracePeriodSeconds`가 있으면 그 값을 우선한다. 이 기능은 v1.28부터 stable이며 readiness에는 설정할 수 없다. 따라서 정상 배포 종료는 성공해도 liveness 실패 때 더 짧은 예산으로 요청·메시지 처리가 끊길 수 있다. 두 종료 경로를 따로 시험한다. v1.37의 기본 활성화 베타 `RestartAllContainersOnContainerExits`로 컨테이너 종료 시 전체 인플레이스 재시작을 선택할 수도 있다. 이 경로는 Pod UID와 볼륨을 유지하며 init부터 다시 실행하지만 `preStop`과 Pod 수준 종료 유예를 건너뛴다.
 
 HTTP 프로브가 로그인 페이지로 redirect되거나 본문에 오류를 담은 200을 반환하면 상태 판단이 왜곡될 수 있다. v1.37의 kubelet HTTP 프로브는 다른 호스트로 redirect되면 따라가지 않고 성공과 `ProbeWarning`을 기록한다. 전용 health 경로에서 redirect 없이 상태 코드를 반환하고, 프로브 성공과 warning 이벤트를 함께 확인한다.
 
@@ -88,7 +94,7 @@ HTTP 프로브가 로그인 페이지로 redirect되거나 본문에 오류를 �
 ## 심화 Q&A
 
 ### Q. readiness가 false가 되었는데 요청이 계속 들어올 수 있는가?
-A. 있다. Service·프록시·외부 LB는 상태 변경을 비동기로 반영하며 기존 연결은 별도 생명주기를 갖는다. 직접 Pod IP로 접속하거나 `publishNotReadyAddresses`를 사용하는 서비스는 일반 readiness 라우팅 전제와도 다르다. 앱의 수신·연결 drain과 앞단 LB 설정을 함께 설계해야 한다.
+A. 있다. Service·프록시·외부 LB가 상태 변경을 반영하는 데 시간이 걸리고, 기존 연결은 각자의 생명주기를 갖는다. 종료 중 endpoint로의 fallback, 직접 Pod IP 접속, `publishNotReadyAddresses`도 점검한다. 장애를 분석할 때는 기존 연결의 후속 요청인지, 새 연결이 종료 중 endpoint에 배정됐는지 구분해 앱과 앞단 LB의 drain을 확인한다.
 
 ### Q. preStop에 sleep을 넣으면 무중단 배포가 보장되는가?
 A. 고정 대기는 라우팅 변경이 전파될 시간을 줄 수 있지만 실제 전파 완료를 확인하지 않으며 그동안 종료 예산을 소비한다. 충분하지 않으면 늦게 도착한 요청이 실패하고 너무 길면 실제 작업 정리 시간이 부족해진다. 측정한 전파 지연과 앱의 graceful shutdown을 조합하고 부하 테스트로 확인한다.
@@ -113,14 +119,15 @@ A. 아니다. 강제 삭제는 노드에서 종료되었다는 확인을 기다�
 
 ## 참고 자료
 
-- [Kubernetes Probes](https://kubernetes.io/docs/concepts/workloads/pods/probes/) — Kubernetes v1.37: 검사 역할·판정·설정·HTTPS 인증서 검증 생략.
+- [Kubernetes Probes](https://kubernetes.io/docs/concepts/workloads/pods/probes/) — Kubernetes v1.37의 검사 판정·HTTPS 인증서 검증 생략·HTTP redirect·프로브별 종료 유예(v1.28 stable).
 - [Configure Probes](https://kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-probes/) — Kubernetes v1.37: HTTP probe YAML과 임계치·timeout 구성.
-- [Pod Lifecycle](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/) — Kubernetes v1.37: 삭제·EndpointSlice·종료 신호.
+- [Kubernetes Pod Termination](https://kubernetes.io/docs/concepts/workloads/pods/pod-termination/) — v1.37의 삭제 경로, 종료 유예, EndpointSlice, `lifecycle.stopSignal`.
+- [Kubernetes Pod Lifecycle](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#restart-all-containers) — v1.37에서 모든 컨테이너를 인플레이스 재시작할 때의 상태·종료 절차.
 - [Sidecar Containers](https://kubernetes.io/docs/concepts/workloads/pods/sidecar-containers/) — Kubernetes v1.37: native sidecar의 종료 순서와 유예 시간.
 - [kubectl delete](https://kubernetes.io/docs/reference/kubectl/generated/kubectl_delete/) — Kubernetes v1.37: 강제 삭제와 실제 프로세스 종료 확인의 차이.
-- [Container Lifecycle Hooks](https://kubernetes.io/docs/concepts/containers/container-lifecycle-hooks/) — Kubernetes v1.37: preStop과 공유 종료 예산.
-- [EndpointSlice](https://kubernetes.io/docs/concepts/services-networking/endpoint-slices/) — Kubernetes v1.37: ready/serving/terminating과 publishNotReadyAddresses 예외.
+- [Container Lifecycle Hooks](https://kubernetes.io/docs/concepts/containers/container-lifecycle-hooks/) — Kubernetes v1.37 `PreStop`과 공유 종료 예산, 훅의 중복 전달과 HTTP 훅 재전송 제약.
+- [EndpointSlice](https://kubernetes.io/docs/concepts/services-networking/endpoint-slices/#conditions) — Kubernetes v1.37의 ready/serving/terminating·종료 중 endpoint fallback·publishNotReadyAddresses 예외.
+- [Kubernetes Service 프록시의 종료 중 endpoint 라우팅](https://kubernetes.io/docs/reference/networking/virtual-ips/#traffic-to-terminating-endpoints) — Local 정책과 외부 LB 반영 지연.
+- [kube-proxy v1.37.2 `CategorizeEndpoints`](https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/proxy/topology.go#L42-L128) — Cluster·Local 정책별 종료 중 endpoint 선택 조건.
 - [Disruptions](https://kubernetes.io/docs/concepts/workloads/pods/disruptions/) — Kubernetes v1.37: PDB와 Eviction API·rolling update·비자발적 중단의 경계.
 - [Deployments](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/) — Kubernetes v1.37: maxSurge/maxUnavailable·minReadySeconds·종료 중 Pod의 자원 사용.
-- [Kubernetes Probes](https://kubernetes.io/docs/concepts/workloads/pods/probes/#probe-level-terminationgraceperiodseconds) — Kubernetes v1.37의 probe-level 종료 유예(v1.28 stable)·readiness 설정 금지·HTTP redirect/상태 판정.
-- [Pod Lifecycle](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#pod-termination) — Kubernetes v1.37 Pod 삭제 경로의 종료 예산.

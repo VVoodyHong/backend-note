@@ -1,7 +1,7 @@
 ---
 category: "Java/컬렉션과 스트림"
 tags: ["java", "hashmap", "자료구조", "해시테이블", "jcf"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # HashMap 내부 구조
@@ -52,13 +52,15 @@ flowchart LR
 - 초기 용량을 예측 가능하면 생성자에 지정해 불필요한 리사이징을 줄인다. Java 19+에서는 예상 매핑 수 `n`을 받는 `HashMap.newHashMap(n)`을 사용할 수 있다. 생성자는 예상 원소 수와 버킷 용량을 구분해야 한다. 극단적 해시 충돌 때문에 발생하는 확장까지 막는 보장은 없다.
 - 커스텀 키가 값 동등성을 정의한다면 `equals()`와 `hashCode()`가 같은 기준을 따르게 한다. 상속한 구현이 이미 계약을 만족하면 중복 재정의할 필요는 없다. `hashCode()`만 재정의하는 것도 계약을 지키면 허용되지만, 값 기반 equals와 참조 기반 해시를 잘못 조합하면 동등한 키 조회가 실패할 수 있다. 계약과 구현 예제는 [[equals와 hashCode]]를 참고한다.
 - 가변(mutable) 객체를 키로 사용하다 필드 값을 바꾸면 `hashCode()`가 달라져 저장 당시 버킷과 조회 시 버킷이 어긋나 데이터를 찾지 못하는 흔한 장애 패턴이 있다. 키는 불변(immutable) 객체로 설계하는 것이 안전하다.
-- `hashCode()` 구현이 나쁘면(예: 항상 같은 값 반환) 모든 데이터가 한 버킷에 몰려 사실상 연결 리스트/트리 순회가 되어 성능이 O(n) 또는 O(log n)으로 저하된다. 트리화는 이런 최악의 상황에 대한 방어책이지, 근본 해법은 아니다.
+- 같은 해시가 한 버킷에 몰리면 조회 비용이 늘어난다. OpenJDK 25의 트리 버킷은 해시나 키 비교로 분기 방향을 결정할 수 있으면 한쪽만 탐색한다. 해시가 같고 키 비교로 방향을 결정할 수 없으면 양쪽 서브트리를 찾을 수 있어 조회 비용이 O(n)까지 늘어난다. 키의 해시 분포를 함께 점검한다.
 - 순서가 필요하면 `LinkedHashMap`, 정렬이 필요하면 `TreeMap`을 쓴다. `HashMap`의 순회 순서에 의존하는 코드는 버전이나 리사이징 시점에 따라 깨질 수 있다.
 - 멀티스레드 환경에서 외부 동기화 없는 동시 수정은 데이터 경쟁이며 결과가 보장되지 않는다. 동시성이 필요하면 [[ConcurrentHashMap]]을 사용한다.
 
 ### computeIfAbsent는 실패와 부재를 자동 캐싱하지 않는다
 
 `computeIfAbsent`는 키가 없거나 값이 null일 때 계산 함수(mapping function)를 호출한다. 함수가 null을 반환하거나 예외를 던지면 계산 결과를 저장하지 않으므로 다음 호출에서 다시 계산할 수 있다. 조회 결과가 없다는 사실도 캐싱해야 한다면 `Optional.empty()` 같은 null이 아닌 표현과 만료·무효화 정책을 별도로 둔다. 조회 실패를 정상적인 부재로 바꿔 저장하면 복구 뒤에도 실패를 숨길 수 있다.
+
+OpenJDK 25·27의 `computeIfAbsent()`는 기존 키를 찾기 전에 현재 크기가 임계값을 넘었는지 검사한다. 기본 맵에 `put`으로 키 `1`부터 `12`까지 넣은 뒤 `computeIfAbsent(16, k -> k)`를 호출하면 13개 매핑이 16개 버킷에 남을 수 있다. 여기서 반복자를 만든 뒤 이미 존재하는 키 `1`에 `computeIfAbsent`를 호출하면 매핑 수는 같지만 테이블이 확장된다. 두 JDK에서 먼저 만든 반복자가 키 `16`을 두 번 반환했다. 순회 중 기존 값을 확인하는 용도라면 `get()`을 사용한다.
 
 계산 함수 안에서 같은 맵을 수정하는 것은 금지된 사용 방식이다. 단일 스레드라도 `ConcurrentModificationException`이 발생할 수 있으며, 이는 최선 노력의 감지일 뿐 롤백 기능이 아니다. OpenJDK 25 구현은 콜백 실행 후 변경 카운터를 검사하므로, 콜백이 다른 키에 수행한 put이 남은 채 예외가 발생할 수 있다. 외부 호출·부수 효과도 실패했다고 되돌아가지 않는다. 이 메서드를 트랜잭션이나 한 번만 실행되는 외부 작업으로 해석하지 않는다.
 
@@ -95,7 +97,7 @@ A. Java SE 25 API의 순회 비용은 `size + capacity`에 비례한다. OpenJDK
 ## 참고 자료
 
 - [HashMap API](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/HashMap.html) — Java SE 25 용량·로드 팩터·동시성·fail-fast와 computeIfAbsent의 null·예외.
-- [OpenJDK 25 HashMap 소스](https://raw.githubusercontent.com/openjdk/jdk/jdk-25-ga/src/java.base/share/classes/java/util/HashMap.java) — putVal·resize·treeifyBin·TreeNode 탐색·제거와 clear 이후 배열 유지.
+- [OpenJDK 25 HashMap 소스](https://raw.githubusercontent.com/openjdk/jdk/jdk-25-ga/src/java.base/share/classes/java/util/HashMap.java) — `putVal`·`resize`·`treeifyBin`·`TreeNode` 탐색과 삭제, `clear`의 배열 유지, `computeIfAbsent`의 사전 확장과 `modCount`.
+- [OpenJDK 27 HashMap 소스](https://raw.githubusercontent.com/openjdk/jdk/jdk-27-ga/src/java.base/share/classes/java/util/HashMap.java) — 키를 조회하기 전 확장하는 `computeIfAbsent` 경로와 반복자의 테이블 접근.
 - [Java SE 25 Map](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/Map.html) — 계산 결과 저장과 동시성 계약의 구현별 구분.
-- [OpenJDK jdk-25+36 HashMap](https://raw.githubusercontent.com/openjdk/jdk/jdk-25%2B36/src/java.base/share/classes/java/util/HashMap.java) — computeIfAbsent의 mappingFunction.apply 이후 modCount 검사.
 - [Java SE 25 Object.equals·hashCode](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Object.html#hashCode()) — 동등한 객체에 대한 동일 해시·호출 간 일관성 계약.

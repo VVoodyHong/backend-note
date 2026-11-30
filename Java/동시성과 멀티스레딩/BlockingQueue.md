@@ -1,7 +1,7 @@
 ---
 category: "Java/동시성과 멀티스레딩"
 tags: ["java", "blockingqueue", "concurrency", "producer-consumer", "backpressure"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # BlockingQueue
@@ -74,8 +74,8 @@ sequenceDiagram
 ### Q. `BlockingQueue`가 내부적으로 `wait()`/`notify()` 대신 `Condition`을 쓰는 구현이 많은 이유는?
 `ArrayBlockingQueue`, `LinkedBlockingQueue` 등은 `ReentrantLock` 기반으로 구현되어 있고, 삽입 대기와 제거 대기용 Condition을 구분한다. ArrayBlockingQueue는 한 락에 두 Condition을, LinkedBlockingQueue는 putLock/takeLock에 각각 하나씩 둔다. 객체 내장 모니터의 `wait()`/`notifyAll()`은 조건 변수가 하나뿐이라 삽입 대기자와 제거 대기자를 구분 없이 모두 깨워야 하지만, `Condition`을 분리하면 큐에 공간이 생겼을 때는 `notFull`만, 항목이 들어왔을 때는 `notEmpty`만 신호를 보내 불필요하게 깨어나는 스레드를 줄일 수 있다. 이는 [[synchronized와 Lock]]에서 다룬 `Condition` 다중화 패턴이 실제로 표준 라이브러리에 적용된 사례다.
 
-### Q. `LinkedBlockingQueue`가 삽입 락과 제거 락을 분리했는데도 `size()`가 정확한 값을 반환하지 못할 수 있는 이유는?
-`size()`는 원자적 카운터(`AtomicInteger`)를 읽어 반환하므로 값 자체는 정확하지만, 이 값을 확인한 순간과 실제로 그 값을 사용하는 시점 사이에 다른 스레드가 삽입/제거를 계속 수행할 수 있어 "지금 큐에 몇 개 있는지"는 언제나 스냅샷일 뿐 그 이후의 상태를 보장하지 않는다. 삽입 락과 제거 락이 분리되어 있어 두 락을 동시에 잡지 않는 한 삽입과 제거가 `size()` 호출과 동시에 일어날 수 있기 때문에, `size()` 기반으로 정확한 용량 판단을 하는 로직(예: "비었으면 종료")은 경쟁 상태에 취약하다.
+### Q. `remainingCapacity()`가 양수이면 다음 삽입이 성공하는가?
+A. OpenJDK 25 `LinkedBlockingQueue`의 `size()`와 `remainingCapacity()`는 원자적 카운터를 읽은 시점의 값이다. 빈 슬롯을 확인한 직후 다른 생산자가 먼저 채울 수 있다. 즉시 넣을 수 있을 때만 받아야 한다면 `offer()`의 반환값을 사용하고, 일정 시간까지 기다릴 수 있다면 시간 제한이 있는 `offer()`를 사용한다.
 
 ### Q. 유한 용량 큐의 배압은 어떤 범위를 제한하고 무엇을 보장하지 않는가?
 큐가 가득 차면 생산자의 `put()`이 블로킹되어 생산 속도가 소비 속도에 강제로 맞춰진다. 이 자연스러운 속도 조절이 배압(backpressure)이다. 배압이 없으면(무제한 큐) 생산자는 계속 빠르게 쌓기만 하고 큐 크기가 무한정 늘어나 메모리 문제로 이어지지만, 유한 큐는 생산자 스스로가 소비자의 처리 속도를 기다리게 만들어 큐 내부 요소 수를 제한한다. 큐 밖의 대기 요청·생산자 스레드·재시도는 별도 제한하지 않으므로 시스템 전체 안정성까지 자동 보장하지 않는다. 다만 생산자 스레드가 웹 요청 처리 스레드라면, 이 블로킹이 응답 지연으로 사용자에게 그대로 전파된다는 트레이드오프가 있다.
@@ -90,7 +90,7 @@ sequenceDiagram
 A. `isEmpty()`는 이후 생산자가 다시 넣는 작업과 이미 소비자가 꺼내 처리 중인 작업을 포함하지 않는다. 종료는 신규 생산 중단 → 진행 중 생산 정리 → 소비자 종료 → 처리 완료 대기처럼 별도의 생명주기 프로토콜로 정한다. 종료 표식(poison pill)을 쓰면 소비자 수와 큐의 순서 정책도 고려해야 한다. 우선순위 큐에서는 표식이 미처리 작업보다 먼저 제거될 수 있다.
 
 ### Q. drainTo로 다른 컬렉션에 옮기면 두 자료구조에 걸친 트랜잭션인가?
-A. 아니다. 대상 컬렉션에 추가하다 실패하면 일부 요소가 어느 쪽에 남았는지 일반 인터페이스 차원에서 원자적 이전을 보장하지 않는다. 배치 소비 이후 처리 실패·재시도·중복 허용 여부는 별도 설계한다. 큐에서 제거했다는 사실과 업무 처리가 성공했다는 사실도 분리한다.
+A. 대상 컬렉션의 `add()`가 실패하면 일부 요소가 한쪽에만 남거나 양쪽에 남거나 양쪽에서 빠질 수 있다. OpenJDK 25·27의 `ArrayBlockingQueue`와 `LinkedBlockingQueue`에서 대상 `add()`가 요소를 삽입한 뒤 예외를 던지면, 그 요소가 원본 큐와 대상에 모두 남는다. 배치 소비를 재시도할 때는 이미 옮긴 요소와 중복 처리 가능성을 고려한다. 큐에서 제거했다는 사실과 업무 처리가 성공했다는 사실도 분리한다.
 
 ## 관련 개념
 - [[ExecutorService와 스레드 풀]]
@@ -101,6 +101,7 @@ A. 아니다. 대상 컬렉션에 추가하다 실패하면 일부 요소가 어
 ## 참고 자료
 
 - [Java SE 25 BlockingQueue](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/BlockingQueue.html) — 메서드 종류·null·메모리 일관성·종료와 drainTo의 실패 경계.
+- [Java SE 25 LinkedBlockingQueue](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/LinkedBlockingQueue.html#remainingCapacity()) — 용량 조회와 실제 삽입 사이의 경쟁.
 - [OpenJDK jdk-25-ga LinkedBlockingQueue](https://raw.githubusercontent.com/openjdk/jdk/jdk-25-ga/src/java.base/share/classes/java/util/concurrent/LinkedBlockingQueue.java) — size AtomicInteger·2-lock·Condition.
 - [Java SE 25 DelayQueue](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/DelayQueue.html) — peek과 만료된 제거 구분.
 - [Java SE 25 PriorityBlockingQueue](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/PriorityBlockingQueue.html) — initialCapacity는 저장 상한이 아니며 동일 우선순위 순서는 별도 보장하지 않음.

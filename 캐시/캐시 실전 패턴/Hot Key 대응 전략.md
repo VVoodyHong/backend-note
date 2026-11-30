@@ -1,7 +1,7 @@
 ---
 category: "캐시/캐시 실전 패턴"
 tags: ["cache", "hot-key", "redis", "redis-cluster", "load-balancing"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # Hot Key 대응 전략
@@ -29,7 +29,7 @@ flowchart TB
 ### 탐지 (Detection)
 
 - **`redis-cli --hotkeys`**: LFU(Least Frequently Used) 기반 접근 빈도 카운터를 샘플링해 상위 빈도 키를 찾는 레거시 방식. `maxmemory-policy`가 `allkeys-lfu` 또는 `volatile-lfu`로 설정돼 있어야 동작한다.
-- **`HOTKEYS` 명령 계열**(Redis 8.6에서 도입된 서버 사이드 추적 기능): `HOTKEYS START METRICS <count> [CPU] [NET] [COUNT k] [DURATION seconds] [SAMPLE ratio] [SLOTS count slot [slot ...]]`로 일정 시간 동안 키별 CPU 점유 시간/네트워크 사용 바이트를 `SAMPLE ratio`의 `1/ratio` 확률로 확률적으로 샘플링해 추적하고, `HOTKEYS GET`으로 상위 K개 키를 조회한 뒤 `HOTKEYS STOP`으로 추적을 종료한다. 클러스터 환경에서는 `SLOTS` 옵션으로 특정 해시 슬롯만 지정해 추적할 수도 있다. LFU 정책 설정에 의존하지 않는다. 오버헤드는 SAMPLE·키 분포·추적 지표에 따라 측정해야 한다. Redis 8.6 미만 버전에는 이 명령이 없으므로 배포된 Redis 버전을 반드시 먼저 확인한다.
+- **`HOTKEYS` 명령 계열**(Redis 8.6+): `HOTKEYS START METRICS <count> [CPU] [NET] [COUNT k] [DURATION seconds] [SAMPLE ratio] [SLOTS count slot [slot ...]]`로 키별 CPU 시간이나 네트워크 바이트를 추적한다. `METRICS`의 count는 지표 수, `COUNT k`는 지표별 상위 키 수다. `SAMPLE ratio`는 추적 확률을 `1/ratio`로 줄이고, `DURATION`을 지정하면 추적을 자동 종료한다. `HOTKEYS STOP` 뒤에도 `HOTKEYS GET`으로 수집 결과를 읽을 수 있다. Redis 8.10.2 서버는 인스턴스별 세션을 유지하므로 클러스터에서 포화 노드에 직접 연결해 조회한다. `SLOTS`는 그 세션의 추적 대상을 특정 슬롯으로 제한한다.
 - **애플리케이션 레벨 탐지**: 특정 캐시 키 접근을 Micrometer 등으로 카운팅하거나, AOP로 캐시 조회 지점에 접근 로그를 남겨 임계치를 넘는 키를 알람으로 감지하는 방식. 반영 속도는 수집·집계 방식에 달리며 Redis 버전에 의존하지 않는다. 키 자체를 지표 label로 모두 넣으면 높은 카디널리티로 관측 시스템이 과부하될 수 있어 top-K·샘플링을 사용한다.
 
 ### 대응 기법
@@ -113,8 +113,8 @@ Redis 클라이언트가 자체적으로 응답을 캐싱하고, 서버가 무�
 ## 참고 자료
 
 - [HOTKEYS START](https://redis.io/docs/latest/commands/hotkeys-start/) — Redis 8.6+: METRICS·COUNT·SAMPLE 확률·SLOTS 구문.
+- [HOTKEYS STOP](https://redis.io/docs/latest/commands/hotkeys-stop/) · [Redis 8.10.2 hotkeys.c](https://github.com/redis/redis/blob/8.10.2/src/hotkeys.c#L466-L507) — 종료 후 결과 보존, 인스턴스별 세션의 조회.
 - [Client-side Caching Reference](https://redis.io/docs/latest/develop/reference/client-side-caching/) — Redis 6.0+: tracking·무효화·연결 단절 시 캐시 처리.
-- [Cluster Specification](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/) — 슬롯/노드 분배, 단일 키의 확장 제약.
+- [Redis Cluster Specification](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/) — 슬롯과 노드 분배, 단일 키의 확장 제약, Hash tags 절의 같은 슬롯 배치와 다중 키 제약.
 - [Scaling Memcache at Facebook](https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf) — NSDI 원 논문, hot key·클라이언트 부하 및 복제 설계.
-- [Redis Cluster Specification: Hash tags](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/#hash-tags) — 같은 태그의 같은 슬롯 배치와 multi-key 제약.
 - [Redis 8.10.2 cluster.h](https://github.com/redis/redis/blob/8.10.2/src/cluster.h) — keyHashSlot의 중괄호 내부 해싱 규칙.

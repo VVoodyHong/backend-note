@@ -1,7 +1,7 @@
 ---
 category: "메시지 큐/메시징 기본 개념"
 tags: ["messaging", "메시지큐", "pubsub", "kafka", "rabbitmq"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # Pub-Sub와 Point-to-Point
@@ -57,7 +57,9 @@ Kafka는 로그를 일정 기간(retention) 보관하고 각 consumer group이 �
 Kafka는 파티션 단위로 consumer를 배정하므로, 느린 consumer가 담당한 파티션의 컨슈머 랙(consumer lag)만 커지고 독립적인 다른 소비자의 파티션은 직접 영향이 적지만 같은 소비자의 다른 파티션·공유 DB·스레드 자원은 함께 지연될 수 있다. 다만 해당 consumer가 max.poll.interval.ms를 넘기면 그룹에서 제외되고 리밸런싱(rebalancing)이 발생해 순간적으로 전체 그룹의 처리가 멈출 수 있다. RabbitMQ Work Queue는 prefetch(QoS) 설정이 낮으면 느린 consumer가 메시지를 쌓아두지 않고 ack 전까지 새 메시지를 받지 않아, 자연스럽게 다른 consumer로 부하가 분산된다.
 
 ### Q. Pub-Sub 구조에서 특정 구독자 하나가 장애로 오래 다운되면 메시지 유실 위험이 있는가?
-Kafka는 로그 기반이라 다운된 consumer group의 오프셋이 멈춰있을 뿐 메시지 자체는 retention 기간 동안 보존되므로, 복구 후 이어서 읽으면 된다(단, retention을 초과하면 유실). RabbitMQ는 durable 큐 + 영속 메시지(persistent message)로 설정했다면 브로커가 재시작되어도 소비되지 않은 메시지는 남아있지만, exclusive 큐는 소유 연결 종료 시 삭제된다. auto-delete 큐는 소비자가 붙은 적이 있고 마지막 소비자가 없어질 때 삭제되므로 두 속성의 조건은 다르다. 그래서 반드시 살아있어야 하는 구독자는 이름이 고정된 durable 큐를 쓰는 것이 필수다.
+Kafka에서 소비 위치를 이어가려면 토픽에 원래 레코드가 있고 커밋한 오프셋도 남아 있어야 한다. Kafka 4.4의 일반 구독 그룹은 멤버가 없는 상태가 `offsets.retention.minutes` 이상 계속되면 커밋 오프셋이 만료될 수 있다. 토픽 보존 기간을 늘려도 오프셋은 별도로 만료되므로, 저장 위치가 사라지면 `auto.offset.reset` 정책에 따라 다시 시작하거나 오류로 처리한다. 복구가 필요한 구독은 두 보존 기간과 초기 위치 정책을 함께 정한다.
+
+RabbitMQ에서 구독자 중단 중에도 메시지를 쌓으려면 큐와 바인딩이 발행 전에 존재하고 계속 유지되어야 한다. 브로커 재시작까지 견디려면 durable 큐와 영속 메시지(persistent message)를 사용한다. exclusive 큐는 소유 연결 종료 시 삭제되고, auto-delete 큐는 한 번 소비자가 붙은 뒤 마지막 소비자가 없어지면 삭제된다. 대기 메시지를 보존할 구독 큐에는 이 두 속성을 적용하지 않는다.
 
 ### Q. P2P인데도 메시지 순서를 보장해야 하는 요구사항이 있다면 어떻게 설계하는가?
 Kafka는 같은 파티션 안에서만 순서를 보장하므로, 순서가 중요한 단위(예: 특정 주문 ID)를 파티션 키로 묶어 항상 같은 파티션에 가도록 해야 한다. 이 경우 그 키에 대한 처리량은 파티션 하나의 소비 속도로 제한된다. RabbitMQ는 큐 하나에 순차 처리하는 소비자 하나를 두고 우선순위·재전달·다중 발행 채널 영향을 통제하면 로그 전달 순서를 유지하기 쉽지만 병렬 처리를 포기하는 셈이다. 결국 순서 보장과 병렬 처리량은 트레이드오프 관계다.
@@ -72,8 +74,9 @@ Kafka는 같은 파티션 안에서만 순서를 보장하므로, 순서가 중�
 
 ## 참고 자료
 
-- [KafkaConsumer API](https://kafka.apache.org/43/javadoc/org/apache/kafka/clients/consumer/KafkaConsumer.html) — Kafka 4.3.1, 논리 구독·파티션 소유권·재처리.
-- [KafkaShareConsumer API](https://kafka.apache.org/43/javadoc/org/apache/kafka/clients/consumer/KafkaShareConsumer.html) — Kafka 4.3.1, 공유 소비 모델.
+- [KafkaConsumer API](https://kafka.apache.org/43/javadoc/org/apache/kafka/clients/consumer/KafkaConsumer.html) — Kafka 4.3, 논리 구독·파티션 소유권·재처리.
+- [KafkaShareConsumer API](https://kafka.apache.org/43/javadoc/org/apache/kafka/clients/consumer/KafkaShareConsumer.html) — Kafka 4.3, 공유 소비 모델.
+- [Kafka 4.4 Broker Configs](https://kafka.apache.org/44/configuration/broker-configs/#offsets.retention.minutes) · [Consumer Configs](https://kafka.apache.org/44/configuration/consumer-configs/#auto.offset.reset) — 그룹 오프셋 보존과 저장 위치가 없을 때의 복구 정책.
 - [RabbitMQ Exchanges](https://www.rabbitmq.com/docs/exchanges) — RabbitMQ 4.3, fanout/topic 라우팅.
 - [RabbitMQ Queues](https://www.rabbitmq.com/docs/queues) — RabbitMQ 4.3, exclusive/auto-delete·순서.
 - [RabbitMQ ACK and Confirms](https://www.rabbitmq.com/docs/confirms) — RabbitMQ 4.3, prefetch·처리 후 ACK·재전달.

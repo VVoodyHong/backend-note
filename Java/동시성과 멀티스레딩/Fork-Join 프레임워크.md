@@ -1,7 +1,7 @@
 ---
 category: "Java/동시성과 멀티스레딩"
 tags: ["java", "forkjoin", "parallelism", "concurrency", "work-stealing"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Fork-Join 프레임워크
@@ -9,7 +9,7 @@ updated: 2026-11-09
 ## 핵심 정의
 Fork-Join 프레임워크(`java.util.concurrent.ForkJoinPool`, Java 7 도입)는 하나의 큰 작업을 재귀적으로 작은 단위로 쪼개고(fork), 각 조각을 병렬로 실행한 뒤 결과를 다시 합치는(join) 분할 정복(divide and conquer) 방식의 병렬 처리를 위한 실행 프레임워크다. 일반 `ThreadPoolExecutor`와 달리 작업 훔치기(work-stealing) 알고리즘을 사용해, 유휴 상태인 스레드가 다른 바쁜 스레드의 작업 큐에서 일을 가져가 실행함으로써 부하를 자동으로 분산시킨다.
 
-`Stream.parallel()`, `Arrays.parallelSort()`, `CompletableFuture`의 비동기 콜백 등 자바 표준 라이브러리의 병렬 처리 상당수가 내부적으로 공용 풀(common pool)인 `ForkJoinPool.commonPool()`을 공유해서 사용한다.
+`CompletableFuture`의 기본 비동기 실행과 일반 호출 스레드에서 시작하는 `Stream.parallel()`·`Arrays.parallelSort()` 등은 공용 풀(common pool)인 `ForkJoinPool.commonPool()`을 공유한다. OpenJDK 25·27에서는 별도의 ForkJoinPool 워커에서 시작한 객체 배열의 병렬 정렬이 그 풀의 워커에서도 실행될 수 있다. `Arrays.parallelSort`에 실행기를 지정하는 인자는 없다.
 
 ## 동작 원리 / 구조
 
@@ -67,9 +67,10 @@ long total = ForkJoinPool.commonPool().invoke(new SumTask(data, 0, data.length))
 ## 실무 관점
 - CPU 바운드(computation-heavy)이고 재귀적으로 분할 가능한 작업(정렬, 이미지 처리, 대용량 배열 연산, 재귀 알고리즘)에 적합하다. I/O 바운드 작업에는 적합하지 않다. 블로킹 I/O가 워커 스레드를 점유하면 공용 풀 전체의 병렬성이 떨어지기 때문이다.
 - OpenJDK의 일반적인 병렬 스트림은 `ForkJoinPool.commonPool()`을 활용하므로, 내부에서 오래 블로킹하면 같은 풀을 쓰는 다른 병렬 스트림과 `CompletableFuture` 비동기 단계도 지연될 수 있다. 커스텀 `ForkJoinPool`의 작업 안에서 스트림의 종단 연산을 실행하는 방법은 Oracle JDK 27에서 별도 풀을 사용하는 것을 확인했다. 다만 Stream API가 실행기 선택을 명시적으로 받거나 특정 풀을 보장하는 계약은 아니므로 사용 JDK에서 검증한다. 명확한 실행기 소유·취소 계약이 필요하면 작업을 실행기에 직접 제출하는 방식도 고려한다.
-- 공용 풀의 기본 목표 병렬성은 통상 `max(1, availableProcessors() - 1)`이며 실제 스레드 수나 엄격한 상한과 같지 않다. 컨테이너 환경에서 CPU 제한(cgroup, 쿼터)이 있는데 JVM이 이를 인식하지 못하면 실제 할당된 코어 수보다 과도하게 큰 병렬성으로 설정되어 컨텍스트 스위칭 오버헤드가 발생할 수 있다. 최신 JVM은 컨테이너 CPU 제한을 상당 부분 인식하지만, 운영 환경에서는 `-Djava.util.concurrent.ForkJoinPool.common.parallelism`로 명시적으로 조정하거나 실측으로 검증하는 것이 안전하다.
+- OpenJDK 25 공용 풀의 기본 목표 병렬성은 `max(1, availableProcessors() - 1)`을 구현 상한 내에서 사용한다. 실제 워커 수는 작업과 블로킹 상태에 따라 달라질 수 있다. Java SE 25는 공용 풀을 조정할 때 `setParallelism(int)`를 권한다. 시작 시 `java.util.concurrent.ForkJoinPool.common.parallelism` 시스템 속성으로 값을 설정했다면 이 메서드는 `UnsupportedOperationException`을 던진다. 공용 풀의 변경은 이를 공유하는 작업 전체에 영향을 주므로 운영 환경에서는 JVM이 인식한 CPU 수와 실제 병렬성을 함께 확인한다.
 - 임계값(threshold)을 너무 작게 잡으면 작업 분할/객체 생성 오버헤드가 실제 계산 비용을 초과해 순차 처리보다 느려질 수 있다. 반대로 너무 크게 잡으면 병렬성을 충분히 활용하지 못한다. 벤치마크로 조정해야 하는 값이다.
-- `ManagedBlocker` 인터페이스를 이용하면 Fork-Join 작업 내부에서 불가피하게 블로킹이 필요할 때 풀이 일시적으로 추가 스레드를 보충하도록 알려줄 수 있다. 이를 쓰지 않고 그냥 블로킹하면 풀의 유효 병렬성이 그만큼 줄어든다.
+- `ManagedBlocker` 인터페이스를 이용하면 Fork-Join 작업 내부에서 불가피하게 블로킹이 필요할 때 풀이 일시적으로 추가 스레드를 보충하도록 알려줄 수 있다. 이를 쓰지 않고 그냥 블로킹하면 풀의 유효 병렬성이 그만큼 줄어든다. 별도 풀에서 `maximumPoolSize`에 도달해 보충할 수 없으면 기본 정책은 `RejectedExecutionException`을 던진다. `saturate` 조건자가 `true`를 반환하도록 하면 예외 없이 블로킹할 수 있지만 실행 가능한 워커가 더 줄 수 있다.
+- `awaitQuiescence()`를 풀 외부에서 호출하면 대기하는 동안 호출 스레드가 큐의 작업을 직접 수행할 수 있다. 작업을 특정 워커에서만 실행해야 한다면 이 관측 메서드를 단순한 대기 호출로 취급하지 않는다.
 
 ## 심화 Q&A
 
@@ -101,10 +102,10 @@ A. Java SE 25의 ForkJoinTask 기본 취소 구현은 `mayInterruptIfRunning` �
 
 ## 참고 자료
 
-- [Java SE 25 ForkJoinPool](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/ForkJoinPool.html) — work-stealing·외부 제출 작업·목표 병렬성·ManagedBlocker·asyncMode.
-- [Java SE 25 ForkJoinTask](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/ForkJoinTask.html) — fork/join 도움 실행·invokeAll·의존 관계.
+- [Java SE 25 ForkJoinPool](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/ForkJoinPool.html) — work-stealing, `awaitQuiescence`의 호출자 작업 지원, `ManagedBlocker`와 보충 상한, `asyncMode`, `setParallelism` 제약.
+- [Java SE 25 Arrays](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/Arrays.html) — 객체 배열 병렬 정렬의 공용 풀 사용과 실행기 인자 범위.
+- [Java SE 25 ForkJoinTask](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/ForkJoinTask.html) — fork/join 도움 실행, `invokeAll`·의존 관계, 기본 `cancel`과 인터럽트 가능한 어댑터의 계약·도입 버전.
 - [Java SE 25 RecursiveTask](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/RecursiveTask.html) — 분할 예제와 compute 계약.
 - [Java SE 27 ForkJoinTask](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/concurrent/ForkJoinTask.html) — fork·join 의존 관계, 안쪽 작업부터 join하는 순서.
 - [Java SE 27 Stream 패키지](https://docs.oracle.com/en/java/javase/27/docs/api/java.base/java/util/stream/package-summary.html) — 병렬 스트림의 실행·스레드 선택 계약; 특정 ForkJoinPool 선택은 API 보장과 구분.
-- [Java SE 25 ForkJoinTask.cancel](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/ForkJoinTask.html#cancel(boolean)) — 기본 취소에서 인터럽트 인자를 무시하는 계약과 인터럽트 가능한 어댑터의 차이·도입 버전.
-- [OpenJDK jdk-25-ga ForkJoinPool](https://raw.githubusercontent.com/openjdk/jdk/jdk-25-ga/src/java.base/share/classes/java/util/concurrent/ForkJoinPool.java) — WorkQueue의 top push/pop, base steal/poll 및 FIFO 로컬 poll.
+- [OpenJDK jdk-25-ga ForkJoinPool](https://raw.githubusercontent.com/openjdk/jdk/jdk-25-ga/src/java.base/share/classes/java/util/concurrent/ForkJoinPool.java) — 공용 풀의 기본 목표 병렬성·구현 상한과 WorkQueue의 top push/pop, base steal/poll 및 FIFO 로컬 poll.

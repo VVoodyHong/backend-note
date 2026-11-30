@@ -2,7 +2,7 @@
 category: "Spring/Spring Security"
 tags: ["spring", "spring-security", "filter-chain", "servlet-filter", "authentication"]
 aliases: ["SecurityFilterChain", "보안 필터 체인"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # Security Filter Chain
@@ -71,6 +71,12 @@ public SecurityFilterChain webFilterChain(HttpSecurity http) throws Exception {
 - **공개 경로에도 필터는 실행**: `permitAll()`은 인가 규칙이며 인증·CSRF 등 앞쪽 필터를 생략하지 않는다. 7.1.1 기본 Resource Server 필터는 공개 API라도 Bearer 토큰이 있으면 인증을 시도하고, 만료·유효하지 않은 토큰의 인증 실패는 인가 단계 전에 401로 끝날 수 있다. 토큰 없는 공개 요청과 잘못된 토큰을 첨부한 요청을 따로 확인한다. 브라우저용 공개 POST 역시 `permitAll()`만으로 CSRF 검사가 해제되지는 않는다.
 - CSRF는 세션 기반 웹 폼에서는 활성화 유지, stateless REST API에서는 보통 비활성화하지만 무조건 끄기보다 인증 방식(쿠키 세션 vs 헤더 토큰)에 따라 판단해야 한다.
 
+### 오류 디스패치의 인가
+
+Spring Security 7.2는 보안 필터가 적용되는 서블릿 디스패치에서 `REQUEST`뿐 아니라 `FORWARD`·`ERROR` 같은 유형도 기본적으로 인가한다. 예를 들어 API 요청의 예외가 오류 렌더링 경로로 넘어가면 그 디스패치에서 `SecurityFilterChain` 선택과 인가 규칙이 다시 적용될 수 있다. 원래 API는 허용됐는데 예상한 오류 응답 대신 403이 나온다면 필터 등록의 dispatcher type과 오류 렌더링 경로의 정책을 확인한다.
+
+`dispatcherTypeMatchers(...)`로 정책을 정할 수 있다. 오류 응답을 렌더링하는 데 필요한 범위를 명시하고, 실제 예외로 생성한 ERROR 디스패치와 공개 URL에 대한 일반 요청을 각각 검증한다.
+
 ### 체인 매칭 범위와 로그인 엔드포인트
 
 `formLogin()`이 제공하는 기본 `GET /login`·`POST /login`도 해당 체인이 실행돼야 동작한다. 예를 들어 `securityMatcher("/secured/**")`로 좁힌 체인은 `/login`을 처리하지 않으며 매처가 로그인 URL을 자동으로 `/secured/login`으로 바꾸지도 않는다. 다른 체인이나 컨트롤러가 처리하지 않으면 404가 된다. 로그인 페이지·처리 URL을 체인 범위 안으로 맞추거나 해당 경로를 처리하는 별도 체인을 둔다. 커스텀 `loginPage()`를 지정하면 실제 페이지 제공도 애플리케이션 책임이므로, URL 설정만으로 기본 생성 페이지가 옮겨진다고 가정하지 않는다.
@@ -102,9 +108,10 @@ A. 빈 구성은 설정 의존성과 여러 체인의 범위를 명시하기 쉽
 
 ## 참고 자료
 
-적용 범위: Spring Security 7.1.1의 SecurityFilterChain 컴포넌트 구성.
+적용 범위: Spring Security 7.1.1의 SecurityFilterChain 구성과 7.2.0의 디스패치 인가.
 
 - [Servlet Architecture](https://docs.spring.io/spring-security/reference/servlet/architecture.html) — 체인 선택과 예외 변환 필터.
+- [Authorize HttpServletRequests 7.2.0](https://github.com/spring-projects/spring-security/blob/7.2.0/docs/modules/ROOT/pages/servlet/authorization/authorize-http-requests.adoc) — 기본 디스패치 인가와 `dispatcherTypeMatchers`.
 - [Resource Server JWT](https://docs.spring.io/spring-security/reference/servlet/oauth2/resource-server/jwt.html) — 기본 JWT 인증 구성.
 - [CSRF](https://docs.spring.io/spring-security/reference/servlet/exploits/csrf.html) — 헤더 전용 인증과 CSRF 구분.
 - [Authentication persistence](https://docs.spring.io/spring-security/reference/servlet/authentication/persistence.html) — SecurityContextHolderFilter의 읽기와 명시적 저장.

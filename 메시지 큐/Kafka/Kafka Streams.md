@@ -1,7 +1,7 @@
 ---
 category: "메시지 큐/Kafka"
 tags: ["messaging", "kafka", "kafka-streams", "stream-processing", "state-store"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # Kafka Streams
@@ -52,7 +52,13 @@ Kafka Streams 4.3의 윈도우 종료는 처리한 레코드의 타임스탬프�
 `processing.guarantee=exactly_once_v2` 설정 시 내부적으로 Kafka 트랜잭션 API를 사용해 "읽기 → 상태 갱신 → 쓰기 → 오프셋 커밋"을 원자적으로 묶는다. Kafka 내 출력·상태 changelog·입력 오프셋의 일관성이 대상이며 외부 HTTP/DB 부수 효과는 포함하지 않는다. 출력 소비자는 `read_committed`로 읽어야 한다. [[오프셋 관리와 정확히 한 번 처리]] 참고.
 
 ### 리밸런스 프로토콜의 진화
-기존에는 컨슈머 그룹 리밸런스와 동일하게 클라이언트 주도(client-side) eager/cooperative 방식을 썼다. KIP-1071 Streams Rebalance Protocol은 브로커가 태스크 할당을 계산한다. Kafka 4.3 문서 기준 브로커·클라이언트 4.2+가 필요하며 새 4.2+ 클러스터에서는 서버 기능이 활성화된다. 클라이언트는 기본 `classic`에서 `group.protocol=streams`를 선택해야 한다. 이 프로토콜은 static membership, warmup/rack-aware assignor, 온라인 그룹 전환 등을 아직 지원하지 않는다.
+기존에는 컨슈머 그룹 리밸런스와 동일하게 클라이언트 주도(client-side) eager/cooperative 방식을 썼다. KIP-1071 Streams Rebalance Protocol은 브로커가 태스크 할당을 계산한다. 브로커·클라이언트 4.2+가 필요하며 새 4.2+ 클러스터에서는 서버 기능이 활성화된다. 클라이언트는 기본 `classic`에서 `group.protocol=streams`를 선택해야 한다.
+
+Kafka 4.4부터는 브로커와 클라이언트가 모두 4.4 이상이면 `group.instance.id`로 정적 멤버십(static membership)을 사용할 수 있다. 이전 브로커는 이 설정을 거부해 Streams 클라이언트가 종료된다. 영속 상태 저장소가 없는 토폴로지는 재시작 시 새 프로세스 ID를 생성하므로 고정 멤버 ID를 설정해도 태스크 할당이 다시 계산된다. Kafka 4.4의 새 프로토콜에서도 실행 중 그룹 전환과 warmup task는 지원 범위 밖이며, rack-aware 배정은 기본 sticky assignor에서 제공하지 않는다.
+
+Kafka 4.4에서 `group.protocol=streams`를 사용하면 브로커의 `group.streams.assignors`에 태스크 할당자(task assignor)를 등록하고 그룹의 `streams.assignor.name`으로 선택할 수 있다. rack-aware 대기 태스크의 태그 키도 브로커나 그룹에서 설정하며, 각 인스턴스는 해당 `client.tag.<key>` 값을 제공한다.
+
+Kafka 4.4의 `CloseOptions`는 기본값으로 `GroupMembershipOperation.DEFAULT`를 사용한다. classic 멤버는 종료 시 그룹에 남는다. streams 프로토콜에서는 동적 멤버가 그룹을 떠나고 정적 멤버는 세션 만료까지 남는다. 종료 시 멤버십을 명시하려면 `LEAVE_GROUP` 또는 `REMAIN_IN_GROUP`을 선택한다.
 
 ## 실무 관점
 - 별도 처리 클러스터(Flink 등)를 운영할 여력이 없거나, 입력/출력이 모두 Kafka인 단순~중간 복잡도의 변환·집계·조인 파이프라인에 적합하다. 복잡한 배치 처리, 대규모 조인, ML 파이프라인처럼 Kafka 생태계를 벗어나는 요구가 있으면 별도 스트림 처리 엔진을 검토한다.
@@ -96,7 +102,8 @@ A. Kafka Connect는 외부 시스템(DB, 파일, 다른 메시지 시스템)과 
 - [Streams DSL](https://kafka.apache.org/43/streams/developer-guide/dsl-api/) — Kafka 4.3, KTable·조인 예외·window와 grace.
 - [Configuring Streams](https://kafka.apache.org/43/streams/developer-guide/config-streams/) — Kafka 4.3, EOS·standby·커밋 간격.
 - [Streams Memory Management](https://kafka.apache.org/43/streams/developer-guide/memory-mgmt/) — Kafka 4.3, 레코드 캐시와 RocksDB 메모리.
-- [Streams Rebalance Protocol](https://kafka.apache.org/43/streams/developer-guide/streams-rebalance-protocol/) — Kafka 4.3 문서의 4.2+ 활성화·제약·그룹 설정.
+- [Streams Rebalance Protocol](https://kafka.apache.org/44/streams/developer-guide/streams-rebalance-protocol/) — 4.2+ 활성화·그룹 설정과 4.4 정적 멤버십·이전 브로커 호환성·지원 제약.
+- [Kafka Streams 4.4 Upgrade Guide](https://kafka.apache.org/44/streams/upgrade-guide/) — 브로커 태스크 할당자와 rack-aware 대기 태스크 태그, CloseOptions의 기본 그룹 이탈 동작.
 - [Kafka 4.3 Application Reset Tool](https://kafka.apache.org/43/streams/developer-guide/app-reset-tool/) — 중지 조건·dry-run·출력과 로컬 환경 제외·Streams groups CLI 구분.
 - [Kafka 4.3 Core Concepts](https://kafka.apache.org/43/streams/core-concepts/) — 레코드 기반 시간 전진과 윈도우의 지연 이벤트 제외.
-- [Kafka 4.3.1 Suppressed](https://kafka.apache.org/43/javadoc/org/apache/kafka/streams/kstream/Suppressed.html) — `untilWindowCloses`의 종료·grace 대기와 최종 결과 의미.
+- [Kafka 4.3 Suppressed](https://kafka.apache.org/43/javadoc/org/apache/kafka/streams/kstream/Suppressed.html) — `untilWindowCloses`의 종료·grace 대기와 최종 결과 의미.

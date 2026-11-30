@@ -1,7 +1,7 @@
 ---
 category: "메시지 큐/메시징 패턴"
 tags: ["messaging", "메시지큐", "competingconsumers", "rabbitmq", "kafka"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # Competing Consumers 패턴
@@ -26,7 +26,9 @@ flowchart LR
   C3 -.ack.-> Q
 ```
 
-**RabbitMQ**: 여러 소비자가 같은 큐를 구독하면 기본적으로 라운드로빈(round-robin)으로 메시지를 분배한다. 다만 이는 "누가 얼마나 바쁜지"를 고려하지 않는 분배 정책이며 소비자 우선순위·prefetch 여유도 반영하므로, `basic.qos`의 prefetch count를 조정해 소비자별 미확인(unacked) 메시지 수를 제한해야 실제로 공정한 분배(fair dispatch)가 이루어진다. prefetch를 1로 두면 소비자는 이전 메시지를 ack해야 다음 메시지를 받으므로, 느린 소비자에게 메시지가 쌓이는 대신 자연스럽게 다른 소비자로 부하가 넘어간다. 반대로 prefetch를 높게 잡으면 처리량은 늘지만 특정 소비자가 오래 붙잡고 있는 메시지가 많아져 분배 불균형이 생길 수 있다.
+**RabbitMQ**. 같은 우선순위에서 메시지를 받을 여유가 있는 소비자끼리 기본적으로 라운드로빈(round-robin)으로 분배한다. 우선순위가 다르면 높은 우선순위의 소비자가 prefetch 한도 등에 막혔을 때 낮은 우선순위의 소비자에게도 전달한다. `basic.qos`의 prefetch count를 1로 두면 소비자는 이전 메시지를 ACK한 뒤 다음 메시지를 받고, 여유 있는 소비자가 다른 메시지를 처리할 수 있다. prefetch를 높이면 처리량에 유리할 수 있지만 특정 소비자가 붙잡고 있는 미확인(unacked) 메시지도 늘어날 수 있다.
+
+한 소비자만 활성화하면서 예비 소비자로 자동 인계하려면 큐를 선언할 때 `x-single-active-consumer=true`를 지정한다. RabbitMQ 4.4 quorum 큐에서 더 높은 우선순위의 소비자가 등록되면 기존 소비자에 대한 새 배달을 중단하고, 미확인 배달이 정리된 뒤 인계한다. Classic 큐에서는 활성 소비자가 취소되거나 연결이 끊길 때 다음 소비자를 활성화한다. 활성 소비자의 채널이 미확인 메시지를 남기고 닫히면 예비 소비자에게 재전달될 수 있다.
 
 ```java
 // Spring AMQP 예시: 동시성과 prefetch를 함께 조정
@@ -85,11 +87,11 @@ ack를 아직 보내지 않았다면 브로커는 해당 연결이 끊기는 시
 
 ## 참고 자료
 
-- [RabbitMQ Consumers](https://www.rabbitmq.com/docs/consumers) — RabbitMQ 4.3, 경쟁 소비·prefetch·생명주기.
+- [RabbitMQ Consumers](https://www.rabbitmq.com/docs/consumers) — RabbitMQ 4.4의 Single Active Consumer 인계 및 큐 유형별 우선순위, Cancelling a Consumer 절의 `basic.cancel`과 채널 종료 시 재큐잉.
+- [RabbitMQ Consumer Priorities](https://www.rabbitmq.com/docs/consumer-priority) — RabbitMQ 4.4의 소비자 우선순위, 동일 우선순위의 라운드로빈과 여유가 있는 낮은 우선순위 소비자의 배달 조건.
 - [RabbitMQ ACK and Confirms](https://www.rabbitmq.com/docs/confirms) — RabbitMQ 4.3, ACK·prefetch 상한.
 - [Quorum Queues](https://www.rabbitmq.com/docs/quorum-queues) — RabbitMQ 4.3, consumer-timeout·delivery-limit.
-- [KafkaShareConsumer](https://kafka.apache.org/43/javadoc/org/apache/kafka/clients/consumer/KafkaShareConsumer.html) — Kafka 4.3.1, 일반 그룹과 Share Group 차이.
+- [KafkaShareConsumer](https://kafka.apache.org/43/javadoc/org/apache/kafka/clients/consumer/KafkaShareConsumer.html) — Kafka 4.3, 일반 그룹과 Share Group 차이.
 - [Spring AMQP Listener Concurrency](https://docs.spring.io/spring-amqp/reference/amqp/listener-concurrency.html) — Spring AMQP 4.1, min/max 소비자 설정.
 - [Spring AMQP Asynchronous Consumer](https://docs.spring.io/spring-amqp/reference/amqp/receiving-messages/async-consumer.html) — Spring AMQP 2.0+ prefetch 기본 250.
 - [Competing Consumers Pattern](https://learn.microsoft.com/en-us/azure/architecture/patterns/competing-consumers) — 패턴 범위·처리량·순서·멱등성.
-- [RabbitMQ 4.3 Consumers: Cancelling a Consumer](https://www.rabbitmq.com/docs/consumers#cancelling) — basic.cancel의 전달 중단과 미확인 메시지 유지, 채널 종료를 통한 재큐잉.

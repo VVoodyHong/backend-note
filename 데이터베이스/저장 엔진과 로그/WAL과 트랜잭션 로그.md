@@ -2,7 +2,7 @@
 category: "데이터베이스/저장 엔진과 로그"
 tags: ["database", "wal", "redo로그", "undo로그", "트랜잭션로그", "innodb"]
 aliases: ["Write-Ahead Logging", "WAL"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # WAL과 트랜잭션 로그
@@ -57,6 +57,8 @@ PostgreSQL 18의 `full_page_writes=on`(기본값)은 체크포인트 이후 페�
 
 성능을 위해 `fsync`나 `full_page_writes`를 끄는 것은 `synchronous_commit=off`로 최근 승인된 커밋의 유실을 허용하는 것과 다르다. 전자는 장애 후 복구 불가능한 페이지 손상까지 만들 수 있다. 내구성 정책을 낮추기 전에 WAL 생성량의 원인·압축 비용·체크포인트 간격·복구 시간을 함께 측정한다.
 
+PostgreSQL 19에서는 `pg_stat_wal.wal_fpi`의 개수와 `wal_fpi_bytes`의 바이트를 함께 확인할 수 있다. 같은 통계 초기화 구간에서 두 관측 사이의 `wal_fpi_bytes` 증가량을 `wal_bytes` 증가량과 비교하면 WAL 증가에서 FPI가 차지하는 비중을 볼 수 있다. 클러스터 전체의 누적 통계이므로 특정 SQL에 귀속하려면 [[실행 계획 읽는 법]]의 개별 실행 계획과 함께 판단한다.
+
 ## 실무 관점
 - `innodb_flush_log_at_trx_commit=1`이 기본값이자 금융/주문처럼 데이터 유실이 치명적인 서비스의 표준 설정이다. 대량 배치 적재처럼 유실 허용 범위가 있고 처리량이 중요한 파이프라인에서만 제한적으로 `2`를 고려한다. `0`은 일반적인 서비스 DB에서는 거의 쓰지 않는다.
 - redo 로그 용량이 너무 작으면 체크포인트가 자주, 급하게 발생해 쓰기 처리량이 들쭉날쭉해진다. 반대로 너무 크면 장애 복구 시 재생해야 할 로그 양이 많아져 복구 시간(RTO)이 늘어난다. 고정된 1시간 규칙 대신 피크 redo 생성률·실제 checkpoint age·flush 처리량·복구 훈련 결과로 용량을 정한다.
@@ -92,12 +94,12 @@ A. 목적(장애 복구를 위한 선기록)은 같지만 세부 구현이 다�
 
 ## 참고 자료
 
-- [MySQL 8.4 InnoDB Flush Policy](https://dev.mysql.com/doc/refman/8.4/en/innodb-parameters.html#sysvar_innodb_flush_log_at_trx_commit) — 1·2의 write/flush 차이와 주기 보장 범위.
+- [MySQL 8.4 innodb_flush_log_at_trx_commit](https://dev.mysql.com/doc/refman/8.4/en/innodb-parameters.html#sysvar_innodb_flush_log_at_trx_commit) — 0·1·2의 redo 쓰기와 디스크 flush, 주기 보장 범위와 내구성 조건.
 - [MySQL 8.4 sync_binlog](https://dev.mysql.com/doc/refman/8.4/en/replication-options-binary-log.html#sysvar_sync_binlog) — 1일 때 커밋 전 binlog 디스크 동기화.
 - [PostgreSQL 18 Asynchronous Commit](https://www.postgresql.org/docs/18/wal-async-commit.html) — 비동기 커밋의 유실 창과 crash recovery 일관성.
 - [MySQL 8.4 Redo Log](https://dev.mysql.com/doc/refman/8.4/en/innodb-redo-log.html) — 8.0.30+ 용량·구 파라미터·순환 파일.
-- [MySQL 8.4 InnoDB Variables](https://dev.mysql.com/doc/refman/8.4/en/innodb-parameters.html) — 0/1/2·플러시 주기 비보장·내구성 조건.
 - [MySQL 8.4 Undo Logs](https://dev.mysql.com/doc/refman/8.4/en/innodb-undo-logs.html) — 롤백·MVCC·redo 보호.
 - [MySQL 8.4 Doublewrite](https://dev.mysql.com/doc/refman/8.4/en/innodb-doublewrite-buffer.html) — torn page와 완전한 페이지 복구.
 - [PostgreSQL 18 WAL](https://www.postgresql.org/docs/18/wal-intro.html) — WAL 원칙과 커밋 flush.
 - [PostgreSQL 18 WAL Configuration](https://www.postgresql.org/docs/18/runtime-config-wal.html) — 체크포인트 이후 FPI·압축 대상·fsync 해제의 손상 위험.
+- [PostgreSQL 19 WAL Statistics](https://www.postgresql.org/docs/19/monitoring-stats.html#MONITORING-PG-STAT-WAL-VIEW) — 클러스터별 WAL·FPI의 누적 바이트와 `stats_reset`.

@@ -1,7 +1,7 @@
 ---
 category: "네트워크/네트워크 기초"
 tags: ["network", "tcp", "handshake", "연결관리"]
-updated: 2026-11-09
+updated: 2026-11-30
 ---
 
 # 3-way handshake와 4-way handshake
@@ -32,7 +32,7 @@ sequenceDiagram
 2. 서버가 자신의 ISN `y`를 담은 SYN과, 클라이언트 SYN을 잘 받았다는 ACK(`x+1`)를 함께 실어 SYN-ACK로 응답한다.
 3. 클라이언트가 서버의 SYN을 확인했다는 ACK(`y+1`)를 보내면 양쪽 모두 ESTABLISHED 상태가 되고 데이터 전송이 가능해진다.
 
-서버 소켓 프로그래밍 관점에서, 2단계까지 받은 연결은 커널의 SYN 큐(SYN backlog)에 있다가 3단계 ACK가 도착하면 accept 큐(accept backlog)로 이동한다. `ServerSocket`이나 Netty/Tomcat의 accept 큐 크기 설정(`backlog`)이 이 부분과 직접 관련된다.
+일반적인 Linux TCP 수동 연결에서는 SYN 수신 뒤 완료를 기다리는 요청과 핸드셰이크를 마쳐 `accept()`를 기다리는 연결을 구분한다. `listen(backlog)`의 인자는 완료된 연결의 수락 대기열을 제한하며, 커널이 `net.core.somaxconn`으로 상한을 적용한다. 완료 전 요청의 한도에는 `tcp_max_syn_backlog`가 관여한다. Java `ServerSocket`이나 Netty·Tomcat이 노출하는 backlog를 변경할 때는 서버가 호출하는 `listen`의 값과 OS 상한을 함께 확인한다.
 
 ### 4-way handshake (연결 종료)
 
@@ -95,7 +95,8 @@ A. HTTP Keep-Alive는 하나의 TCP 연결(즉 한 번의 3-way handshake로 수
 
 ## 참고 자료
 
-- [RFC 9293: TCP](https://www.rfc-editor.org/rfc/rfc9293.html) — §3.5–3.6 수립·종료·동시 종료; TCP 연결 식별·TIME-WAIT 의미.
+- [RFC 9293: TCP](https://www.rfc-editor.org/rfc/rfc9293.html) — §3.5–3.6의 연결 수립·종료·동시 종료와 TIME-WAIT 의미.
+- [Linux listen(2)](https://man7.org/linux/man-pages/man2/listen.2.html) — 완료 연결의 수락 대기열, `somaxconn`, 미완료 요청의 별도 한도.
 - [Linux IP sysctl](https://docs.kernel.org/networking/ip-sysctl.html) — tcp_tw_reuse·tcp_fin_timeout·SYN cookies.
 - [Linux v6.17 tcp.h](https://github.com/torvalds/linux/blob/v6.17/include/net/tcp.h) — TCP_TIMEWAIT_LEN 60초 구현 범위.
 - [Linux IP sysctl](https://kernel.org/doc/html/latest/networking/ip-sysctl.html) — tcp_tw_reuse 안전 조건·수신 연결과 outbound 임시 포트의 구분.
