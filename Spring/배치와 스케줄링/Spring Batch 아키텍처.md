@@ -8,20 +8,23 @@ updated: 2026-12-01
 # Spring Batch 아키텍처
 
 ## 핵심 정의
-Spring Batch는 대용량 데이터를 일괄 처리(batch processing)하기 위한 프레임워크로, 하나의 배치 작업을 `Job`(전체 작업) → `Step`(독립적인 처리 단계) → `ItemReader`/`ItemProcessor`/`ItemWriter`(청크 단위 읽기·가공·쓰기)로 계층화해 재시작(restart), 스킵(skip), 재시도(retry), 트랜잭션 경계를 프레임워크 수준에서 관리한다. Spring Boot 3.x 기준 Spring Batch 5는 Spring Framework 6/Java 17을 기반으로 하며, `JobBuilderFactory`/`StepBuilderFactory`가 5.0에서 deprecated 및 기본 빈 제공 중단되고 5.2에서 제거됐으며 `JobRepository`와 트랜잭션 매니저를 빌더에 명시적으로 전달하는 방식으로 바뀌었다.
+Spring Batch는 대용량 일괄 처리(batch processing)를 `Job`과 `Step`으로 나눈다. `Job`은 전체 작업과 단계 간 흐름을, `Step`은 개별 처리 단계를 나타낸다. 청크(chunk) 방식의 `Step`은 `ItemReader`로 항목을 읽고 `ItemProcessor`로 가공한 뒤 `ItemWriter`가 묶어서 쓴다. 이 처리 범위가 커밋, 재시작(restart), 스킵(skip), 재시도(retry) 동작을 살피는 출발점이다.
+
+Spring Boot 3.x의 Spring Batch 5는 Spring Framework 6과 Java 17을 기반으로 한다. `JobBuilderFactory`·`StepBuilderFactory`는 5.0에서 폐기 예정이 되고 기본 빈 제공이 중단됐으며 5.2에서 제거됐다. 빌더에 `JobRepository`와 필요한 트랜잭션 매니저를 명시적으로 전달한다.
 
 ## 동작 원리 / 구조
 
 ```mermaid
 flowchart TD
-    A["JobLauncher.run(Job, JobParameters)"] --> B["JobRepository\n(JobInstance 중복 실행 체크)"]
-    B --> C["Job 실행"]
-    C --> D["Step 1"]
-    D --> E["Step 2 (조건부 흐름 가능)"]
-    D -->|"chunk 단위"| F["ItemReader.read() 반복"]
-    F --> G["ItemProcessor.process()"]
-    G --> H["읽기 기준 청크 경계에서\nItemWriter.write() 일괄 실행"]
-    H --> I["트랜잭션 커밋 +\nJobRepository에 진행 상태 기록"]
+    A["JobLauncher.run(Job, JobParameters)"] --> B["JobRepository<br/>잡 인스턴스 및 이전 실행 상태 확인"]
+    B --> C["Job 실행 → Step 1 시작"]
+    C --> F["청크 안에서 ItemReader.read() 반복"]
+    F --> G["ItemProcessor에서 항목 가공"]
+    G --> H["청크 경계에서 ItemWriter 실행"]
+    H --> I["진행 상태를 기록하며<br/>청크 트랜잭션 커밋"]
+    I --> J{Step의 입력을 다 읽었는가?}
+    J -->|입력 남음| F
+    J -->|Step 완료| K["Job 흐름 조건에 따라 다음 Step 또는 종료"]
 ```
 
 - **JobRepository**: JDBC 구현은 실행 메타데이터를 BATCH_* 테이블에 저장한다. JobInstance 식별자는 잡 이름과 identifying JobParameters이며 실패/완료/실행 중 상태를 구분한다. Map 구현 제거가 JDBC만 가능하다는 뜻은 아니다. 5.2에는 MongoDB 저장소와 메타데이터를 보존하지 않는 ResourcelessJobRepository도 있다. 후자는 재시작·공유 동시 실행에 적합하지 않다.

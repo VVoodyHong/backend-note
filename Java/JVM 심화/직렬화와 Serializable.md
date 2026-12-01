@@ -7,7 +7,9 @@ updated: 2026-12-01
 # 직렬화와 Serializable
 
 ## 핵심 정의
-직렬화(serialization)는 객체의 상태를 바이트 스트림으로 변환해 저장하거나 전송 가능한 형태로 만드는 과정이고, 역직렬화(deserialization)는 그 반대로 바이트 스트림을 다시 객체로 복원하는 과정이다. 자바는 `java.io.Serializable` 마커 인터페이스(marker interface)를 구현한 클래스에 대해 `ObjectOutputStream`/`ObjectInputStream`을 통한 기본 직렬화 메커니즘을 Java 플랫폼 라이브러리로 제공한다.
+객체의 상태를 파일에 저장하거나 다른 프로세스로 보내려면 바이트로 표현해야 한다. 직렬화(serialization)는 객체 상태를 바이트 스트림으로 쓰는 과정이고, 역직렬화(deserialization)는 그 스트림을 읽어 객체를 복원하는 과정이다.
+
+자바 기본 직렬화에서는 클래스가 `java.io.Serializable` 마커 인터페이스(marker interface)를 구현한다. `ObjectOutputStream`이 바이트를 쓰고, `ObjectInputStream`이 읽어서 객체를 복원한다.
 
 `Serializable`은 메서드가 하나도 없는 마커 인터페이스로, 구현 자체가 동작을 바꾸지 않는다. 대신 JVM의 직렬화 런타임이 리플렉션을 통해 해당 클래스가 이 인터페이스를 구현했는지 검사해 직렬화 가능 여부를 판단하는 신호로만 쓰인다.
 

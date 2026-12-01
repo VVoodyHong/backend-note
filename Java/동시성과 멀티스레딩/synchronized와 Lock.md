@@ -7,11 +7,43 @@ updated: 2026-12-01
 # synchronized와 Lock
 
 ## 핵심 정의
-`synchronized`는 자바 언어 차원에서 제공하는 상호 배제(mutual exclusion) 키워드로, 객체의 모니터(monitor, intrinsic lock)를 이용해 임계 구역(critical section)에 대한 접근을 한 번에 하나의 스레드로 제한한다. `java.util.concurrent.locks.Lock` 인터페이스(대표 구현체 `ReentrantLock`)는 같은 목적을 라이브러리 수준에서 제공하되, 타임아웃, 인터럽트 가능 대기, 공정성(fairness) 옵션 등 `synchronized`가 지원하지 않는 세밀한 제어를 제공한다.
+두 스레드가 공유 카운터를 동시에 갱신하면 한 스레드의 변경이 사라질 수 있다. `synchronized`는 같은 모니터(monitor, intrinsic lock)를 얻은 스레드만 임계 구역(critical section)에 들어가게 해 상호 배제(mutual exclusion)를 제공한다.
+
+`java.util.concurrent.locks.Lock`의 대표 구현인 `ReentrantLock`도 같은 자원을 보호할 때 쓴다. 락 획득에 시간 제한을 두거나 인터럽트 가능한 대기, 공정성(fairness) 설정이 필요할 때 선택할 수 있다.
 
 두 방식 모두 상호 배제와 가시성(visibility)을 함께 보장하지만, 락 획득/해제의 유연성과 실패 처리 방식에서 근본적인 차이가 있다.
 
 ## 동작 원리 / 구조
+
+### 어떤 호출이 같은 모니터를 사용하는가
+
+인스턴스의 `synchronized` 메서드는 호출 대상인 `this`의 모니터를 얻는다. `static synchronized` 메서드는 선언 클래스의 `Class` 객체에 연결된 모니터를 얻는다. 두 스레드가 아래 카운터를 호출한다고 하자.
+
+```java
+class Counter {
+    private int value;
+    private static int total;
+
+    synchronized void increment() { value++; }
+    static synchronized void incrementTotal() { total++; }
+    int read() { return value; }
+}
+
+Counter a = new Counter();
+Counter b = new Counter();
+```
+
+| 첫 번째 스레드 | 두 번째 스레드 | 진입 가능 여부 |
+|---|---|---|
+| `a.increment()` | `a.increment()` | 둘 다 `a`의 모니터를 얻는다. 먼저 진입한 호출이 끝날 때까지 기다린다. |
+| `a.increment()` | `b.increment()` | 각각 `a`와 `b`의 모니터를 얻으므로 동시에 실행할 수 있다. |
+| `Counter.incrementTotal()` | `Counter.incrementTotal()` | 둘 다 `Counter.class`의 모니터를 얻으므로 한 번에 하나만 실행된다. |
+| `a.increment()` | `Counter.incrementTotal()` | `a`와 `Counter.class`는 서로 다른 모니터를 사용하므로 동시에 실행할 수 있다. |
+| `a.increment()` | `a.read()` | `read()`는 `a`의 모니터를 기다리지 않고 진입할 수 있다. 변경된 값의 가시성은 별도로 보장해야 한다. |
+
+이미 다른 스레드가 같은 모니터를 보유한 경우에 대기한다. 이 예제에서 `value`의 변경과 조회를 같은 락으로 보호하려면 `read()`에도 `synchronized`를 붙인다.
+
+### synchronized와 ReentrantLock 비교
 
 | 구분 | synchronized | ReentrantLock |
 |---|---|---|
@@ -90,6 +122,7 @@ Java SE 25의 `Condition.await()`는 연결된 락을 놓고 기다린 뒤, 반�
 ## 참고 자료
 
 - [JLS 25 §17](https://docs.oracle.com/javase/specs/jls/se25/html/jls-17.html) — 모니터·자동 해제·wait set.
+- [JLS 25 §8.4.3.6](https://docs.oracle.com/javase/specs/jls/se25/html/jls-8.html#jls-8.4.3.6) — 인스턴스와 정적 `synchronized` 메서드가 얻는 모니터.
 - [Java SE 25 ReentrantLock](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/locks/ReentrantLock.html) — 공정성·tryLock 예외·인터럽트·Condition.
 - [JVMS 25 §2.11.10](https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-2.html#jvms-2.11.10) — synchronized 메서드와 블록 바이트코드 차이.
 - [JEP 491](https://openjdk.org/jeps/491) — JDK 24+ 모니터 구현과 가상 스레드.

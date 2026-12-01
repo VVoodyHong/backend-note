@@ -7,9 +7,9 @@ updated: 2026-12-01
 # HTTP Keep-Alive와 커넥션 풀링
 
 ## 핵심 정의
-HTTP Keep-Alive는 하나의 TCP 연결에서 여러 요청과 응답을 처리해 TCP 연결과 TLS 핸드셰이크를 재사용하는 지속 연결(persistent connection) 방식이다. HTTP/1.1은 기본적으로 지속 연결을 사용한다. 현재 메시지 이후 연결을 닫는다는 신호에는 `Connection: close`를 사용한다.
+HTTP 지속 연결(persistent connection, Keep-Alive)은 한 TCP 연결에 여러 HTTP 요청과 응답을 보낸다. 첫 HTTPS 요청에 만든 TCP 연결과 TLS 상태를 다음 요청에서 재사용할 수 있다. HTTP/1.1에서는 기본으로 지속 연결을 사용하고, 현재 메시지 이후에 닫는다는 신호로 `Connection: close`를 보낸다.
 
-커넥션 풀링(Connection Pooling)은 이 지속 연결을 클라이언트(또는 서버 간 통신의 호출 측)가 필요에 따라 생성하거나 예열해 재사용 가능한 풀로 관리하는 기법이다. Keep-Alive가 "연결 하나를 재사용하자"는 프로토콜 차원의 약속이라면, 커넥션 풀링은 "재사용 가능한 연결 여러 개를 애플리케이션 레벨에서 효율적으로 관리하자"는 클라이언트 구현 전략이다.
+커넥션 풀링(connection pooling)은 호출하는 쪽에서 재사용할 연결을 여러 개 관리하는 방법이다. 다음 요청은 사용 가능한 연결을 풀에서 빌리거나 필요하면 새로 만든다. 재사용 가능 여부는 연결의 상태, 요청 대상과 같은 조건을 확인해 결정한다.
 
 ## 동작 원리 / 구조
 
@@ -22,13 +22,13 @@ sequenceDiagram
     C->>S: TCP Handshake (+ TLS Handshake)
     C->>S: HTTP Request #1
     S-->>C: HTTP Response #1
-    Note over C,S: 커넥션 유지 (Keep-Alive)
-    C->>S: HTTP Request #2 (같은 커넥션)
+    Note over C: 본문을 다 읽고 연결 C1을 풀에 반납
+    C->>S: HTTP Request #2 (풀에서 다시 빌린 C1)
     S-->>C: HTTP Response #2
     C->>S: HTTP Request #3 (같은 커넥션)
     S-->>C: HTTP Response #3
-    Note over C,S: Idle Timeout 또는 Connection: close
-    C->>S: FIN
+    Note over C,S: 예를 들어 서버 유휴 제한에 도달
+    S-->>C: 서버가 연결 종료 시작 (FIN)
 ```
 
 - 지속 연결이 없다면 매 요청마다 TCP handshake(1 RTT) + TLS handshake(TLS 1.2는 추가 1~2 RTT, TLS 1.3은 1 RTT 또는 0-RTT 재개)를 반복해야 해, 연속된 여러 요청에서는 지연시간이 크게 누적된다. [[TLS Handshake 과정]], [[3-way handshake와 4-way handshake]] 참고.

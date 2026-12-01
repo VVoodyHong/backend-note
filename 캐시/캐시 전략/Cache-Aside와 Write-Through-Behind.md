@@ -1,13 +1,17 @@
 ---
 category: "캐시/캐시 전략"
 tags: ["cache", "cache-aside", "write-through", "write-behind", "redis"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Cache-Aside와 Write-Through-Behind
 
 ## 핵심 정의
-캐시와 원본 저장소(source of truth, 보통 DB) 사이의 데이터 동기화 책임을 누가, 언제 지느냐에 따라 캐싱 전략이 나뉜다. Cache-Aside(Lazy Loading)는 애플리케이션이 캐시와 DB를 각각 직접 제어하는 방식이고, Write-Through와 Write-Behind(Write-Back)는 쓰기 시점에 캐시 계층이 DB 동기화까지 책임지는 방식이다. 세 전략 모두 "캐시 미스 시 무엇을 하고, 쓰기 시 무엇을 하는가"라는 두 축으로 구분하면 이해하기 쉽다.
+세 전략은 상품 정보를 한 번 수정한 뒤 성공 응답을 돌려주는 시점으로 비교할 수 있다.
+
+- **Cache-Aside(Lazy Loading)** — 애플리케이션이 DB 변경과 캐시 무효화·재적재를 조율한다. 캐시 미스가 나면 DB를 읽어 채운다.
+- **Write-Through** — 캐시 계층이 원본 저장소(source of truth)에 쓰는 작업까지 동기적으로 처리한다.
+- **Write-Behind(Write-Back)** — 캐시에서 쓰기를 수락한 뒤 원본 반영을 비동기로 진행한다. 성공 응답 뒤에도 두 저장소의 값이 다를 수 있다.
 
 ## 동작 원리 / 구조
 
@@ -16,16 +20,18 @@ updated: 2026-11-30
 
 ```mermaid
 sequenceDiagram
-    participant App
-    participant Cache
-    participant DB
-    App->>Cache: GET key
+    participant A as 애플리케이션
+    participant C as Cache
+    participant D as DB
+    A->>C: GET 상품 7
     alt Cache Hit
-        Cache-->>App: value
+        C-->>A: 캐시 가격 80 반환
     else Cache Miss
-        App->>DB: SELECT
-        DB-->>App: value
-        App->>Cache: SET key value (TTL)
+        C-->>A: 값 없음
+        A->>D: 상품 7 SELECT
+        D-->>A: 가격 80
+        A->>C: 가격 80과 TTL 저장
+        Note over A: 요청에 가격 80 반환
     end
 ```
 

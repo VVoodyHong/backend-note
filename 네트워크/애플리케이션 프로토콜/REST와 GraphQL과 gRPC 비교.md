@@ -7,7 +7,9 @@ updated: 2026-12-01
 # REST와 GraphQL과 gRPC 비교
 
 ## 핵심 정의
-REST, GraphQL, gRPC는 API를 설계하는 서로 다른 철학의 통신 방식이다. REST(Representational State Transfer)는 자원(resource)을 URI로 식별하고 HTTP 메서드로 행위를 표현하는 아키텍처 스타일이고, GraphQL은 클라이언트가 필요한 데이터의 형태를 쿼리 언어로 직접 지정해 서버로부터 정확히 그만큼만 받아오는 쿼리 언어이자 런타임이며, gRPC는 강타입 스키마(protobuf) 기반으로 원격 메서드를 함수처럼 호출하는 RPC 프레임워크다. 셋 중 하나가 절대적으로 우월하지 않고, API를 소비하는 대상(불특정 다수 외부 클라이언트인지, 프론트엔드인지, 내부 서비스인지)에 따라 적합도가 갈린다.
+REST, GraphQL, gRPC는 클라이언트가 원하는 동작과 응답을 표현하는 방식이 다르다. REST(Representational State Transfer)는 URI로 리소스(resource)를 식별하고 HTTP 메서드로 그 리소스에 대한 동작을 표현한다. GraphQL은 클라이언트가 쿼리 언어로 응답에서 필요한 필드를 지정한다. gRPC는 Protocol Buffers(protobuf)로 요청·응답 타입과 호출할 원격 메서드를 정의한다.
+
+아래 주문 목록 예시는 필요한 데이터가 같을 때 각각 어떤 경로, 쿼리, 원격 메서드로 요청하는지 보여 준다. 클라이언트가 필요한 응답 형태와 서버가 공유할 수 있는 계약을 기준으로 방식을 고른다.
 
 ## 동작 원리 / 구조
 
@@ -26,10 +28,13 @@ REST, GraphQL, gRPC는 API를 설계하는 서로 다른 철학의 통신 방식
 | N+1 문제 | API 조합·ORM 로딩에서 발생 가능 | 필드별 resolver 조회에서 발생 가능(DataLoader/@BatchMapping) | 내부 조회·반복 RPC에서 발생 가능 |
 
 ### 같은 요구사항을 세 방식으로 처리하는 예
-"주문 목록과 각 주문의 고객 이름만" 필요한 화면을 예로 들면:
-- **REST**: `/orders` 호출 후 각 주문의 `customerId`로 `/customers/{id}`를 N번 더 호출하거나(언더페칭), 서버가 미리 조인된 확장 엔드포인트(`/orders?include=customer`)를 별도로 만들어야 한다.
-- **GraphQL**: 클라이언트가 `{ orders { id, customer { name } } }`처럼 필요한 필드만 한 번의 요청으로 지정한다. 서버는 `@BatchMapping`/DataLoader로 고객 조회를 배치 처리해 N+1을 방지한다.
-- **gRPC**: `OrderService.ListOrders`가 이미 응답 메시지에 고객 이름 필드를 포함하도록 스키마가 설계돼 있어야 하며, 화면마다 요구사항이 다르면 메서드나 필드를 추가하는 방식으로 대응한다.
+화면에는 주문 목록과 각 주문의 고객 이름만 필요하다고 가정한다.
+
+| 방식 | 호출하는 쪽의 요청 | 이름을 채우는 곳 |
+|---|---|---|
+| REST | `GET /orders` 후 필요하면 각 `/customers/{id}`를 요청한다. 확장 옵션을 제공하면 `GET /orders?include=customer` 한 번으로 요청할 수 있다. | 두 요청을 조합하는 클라이언트 또는 확장 응답을 만드는 서버 |
+| GraphQL | `{ orders { id, customer { name } } }`으로 필요한 필드를 지정한다. | 서버 resolver가 이름을 채운다. 내부 조회는 `@BatchMapping`이나 DataLoader로 묶을 수 있다. |
+| gRPC | `OrderService.ListOrders`를 호출한다. | 계약에 이름 필드를 두고 서버가 응답 메시지에 채운다. 다른 데이터가 필요하면 메시지 필드나 RPC를 확장할 수 있다. |
 
 ### 아키텍처 조합 패턴
 ```mermaid

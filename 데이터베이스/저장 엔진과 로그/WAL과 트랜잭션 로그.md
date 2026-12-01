@@ -2,7 +2,7 @@
 category: "데이터베이스/저장 엔진과 로그"
 tags: ["database", "wal", "redo로그", "undo로그", "트랜잭션로그", "innodb"]
 aliases: ["Write-Ahead Logging", "WAL"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # WAL과 트랜잭션 로그
@@ -15,22 +15,26 @@ WAL(Write-Ahead Logging, 선기록 로깅)은 변경된 데이터 페이지를 �
 ## 동작 원리 / 구조
 
 ### redo 로그: 커밋의 내구성 보장
+
+계좌 잔액이 바뀌었을 때 디스크에는 아직 예전 잔액이 남아 있을 수 있다. 이때 복구에 필요한 redo 로그가 먼저 영구 저장되어 있으면, 재시작 후 데이터 페이지에 그 변경을 다시 적용할 수 있다.
+
 InnoDB에서 데이터를 변경하면, 실제 데이터 페이지(버퍼풀 상의 더티 페이지)는 바로 디스크에 쓰이지 않고 나중에 배치로 flush된다([[InnoDB 저장 구조와 버퍼풀]] 참고). 대신 "어떤 페이지의 어느 위치를 어떻게 바꿨다"는 물리적 변경 로그가 redo 로그 버퍼(log buffer)에 기록된다. 아래 흐름은 MySQL 8.4의 `innodb_flush_log_at_trx_commit=1`을 전제로 한다. COMMIT은 해당 redo 로그의 flush(fsync)를 기다리며, 저장장치가 동기화 보장을 지키고 로그가 보존되면 장애 후 redo 재생(replay)으로 커밋된 변경을 복구할 수 있다.
 
 ```mermaid
 sequenceDiagram
-    participant App as 애플리케이션
-    participant Buf as Log Buffer (메모리)
-    participant RedoFile as Redo Log 파일 (디스크)
-    participant BP as Buffer Pool (더티 페이지)
-    participant Data as 데이터 파일 (디스크)
-
-    App->>Buf: UPDATE 실행, 변경 내역 기록
-    App->>BP: 버퍼풀의 페이지 직접 수정 (dirty)
-    App->>RedoFile: COMMIT 시 로그 버퍼 flush (fsync)
-    RedoFile-->>App: 커밋 완료 응답
-    Note over BP,Data: 더티 페이지는 나중에<br/>백그라운드/체크포인트로 flush
-    BP->>Data: 비동기 flush (지연 가능)
+    participant C as 클라이언트
+    participant E as InnoDB
+    participant M as 버퍼 풀·로그 버퍼
+    participant L as 영속 redo 로그
+    participant D as 데이터 파일
+    C->>E: UPDATE
+    E->>M: 메모리 페이지 변경, redo 생성
+    C->>E: COMMIT (동기 flush 설정)
+    E->>L: 커밋에 필요한 redo 기록·동기화
+    L-->>E: 영속화 완료
+    E-->>C: 커밋 성공
+    Note over M,D: 페이지 기록은 별도 경로다. 해당 페이지의 redo가 먼저 영속화돼야 한다.
+    M->>D: 예시에서는 커밋 응답 뒤 dirty page 기록
 ```
 
 - 로그 버퍼에서 디스크로 flush하는 시점과 강도는 `innodb_flush_log_at_trx_commit`으로 제어한다.

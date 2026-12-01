@@ -7,8 +7,9 @@ updated: 2026-12-01
 # Bean 스코프
 
 ## 핵심 정의
+빈 스코프(scope)는 Spring이 빈 정의 하나로 몇 개의 인스턴스를 만들고, 그 인스턴스를 어느 범위에서 재사용할지 정한다. 기본 싱글톤(singleton)은 컨테이너 안에서 같은 빈 정의의 인스턴스를 공유한다. 프로토타입(prototype)은 컨테이너에 조회할 때마다 새 인스턴스를 만든다. 웹에서는 요청(request)이나 세션(session)에 맞춰 재사용 범위를 정할 수 있다.
 
-Bean 스코프(scope)는 Spring 컨테이너가 특정 Bean 정의(definition)로부터 인스턴스를 몇 개 만들고 어떤 생명주기 범위로 관리할지를 결정하는 설정이다. 같은 클래스라도 스코프에 따라 컨테이너 전체에서 하나만 존재할 수도 있고, 요청할 때마다 새로 생성될 수도 있다. 기본값은 싱글톤(singleton)이며, 웹 애플리케이션에서는 요청(request)/세션(session) 단위 스코프도 자주 쓰인다.
+스코프가 다른 빈을 함께 주입할 때는 인스턴스가 필요한 시점과 컨테이너에 조회하는 시점을 비교한다. 싱글톤 생성 중 프로토타입을 직접 주입하면 조회가 한 번 일어나므로 이후 호출은 같은 참조를 쓴다.
 
 ## 동작 원리 / 구조
 
@@ -33,11 +34,13 @@ public class ReportGenerator {
 
 싱글톤 Bean이 프로토타입 Bean을 주입받는 경우가 문제의 핵심이다. 기본 의존성 주입은 해당 싱글톤 인스턴스 생성 시점에 한 번 일어나므로, 싱글톤 안에 주입된 프로토타입 참조는 그 최초 인스턴스에 고정되어 버린다. 이를 해결하는 방법이 스코프 프록시(scoped proxy)와 `ObjectProvider`다.
 
-```mermaid
-flowchart LR
-    S[Singleton Bean] -->|직접 필드 주입| P1[Prototype 인스턴스 #1<br/>고정됨, 매번 재사용]
-    S2[Singleton Bean] -->|ObjectProvider.getObject| P2[Prototype 인스턴스<br/>호출마다 새로 생성]
-```
+아래는 각 방식으로 `ReportService.run()`을 두 번 호출할 때 쓰는 `ReportGenerator`다. R1과 R2는 서로 다른 인스턴스를 뜻하며, 두 열은 독립된 실행이다.
+
+| 시점 | 프로토타입을 직접 주입 | 아래 코드처럼 `ObjectProvider`를 주입 |
+|---|---|---|
+| `ReportService` 생성 | R1을 생성하고 주입한다. | 프로바이더를 주입한다. |
+| 첫 `run()` | R1을 그대로 호출한다. | `getObject()`로 R1을 만든다. |
+| 두 번째 `run()` | 같은 R1을 호출한다. | `getObject()`로 새 R2를 만든다. |
 
 ```java
 @Component

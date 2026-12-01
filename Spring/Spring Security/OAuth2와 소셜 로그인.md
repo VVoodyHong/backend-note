@@ -1,15 +1,17 @@
 ---
 category: "Spring/Spring Security"
 tags: ["spring", "oauth2", "oidc", "social-login", "spring-security"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # OAuth2와 소셜 로그인
 
 ## 핵심 정의
-OAuth 2.0은 사용자가 자신의 비밀번호를 제3자 애플리케이션에 직접 넘기지 않고, 리소스 소유자(Resource Owner)의 승인을 거쳐 제한된 권한 범위(scope)의 접근 토큰(Access Token)을 발급받아 위임 인가(delegated authorization)를 수행하는 프로토콜 표준(RFC 6749)이다. OAuth2 자체는 "인가" 프로토콜이며 "이 사용자가 누구인지"를 표준화하지 않기 때문에, 구글·카카오·네이버 같은 소셜 로그인에서 사용자 인증(authentication) 정보까지 표준화하려면 OAuth2 위에 얹은 OpenID Connect(OIDC)를 함께 사용한다.
+OAuth 2.0은 사용자가 승인한 범위에서 클라이언트가 리소스에 접근하도록 위임하는 표준(RFC 6749)이다. 사용자가 인가 서버에서 인증하고 범위를 승인하면 클라이언트는 그 범위(scope)의 접근 토큰(Access Token)을 받아 리소스 서버에 보낸다.
 
-Boot 4.1.1에서는 `org.springframework.boot:spring-boot-starter-security-oauth2-client`를 사용한다. Boot 3 계열에서 사용한 `spring-boot-starter-oauth2-client` 이름은 4.1.1에서 deprecated 호환 스타터로 남아 있다. Spring Security OAuth2 Client/JOSE 모듈이 Authorization Code 기반 OAuth2/OIDC 로그인을 지원한다.
+소셜 로그인에서 클라이언트가 로그인한 사용자의 신원도 확인해야 하면 OpenID Connect(OIDC)를 함께 사용한다. OIDC는 OAuth 2.0 흐름에 ID 토큰(ID Token)과 사용자 인증 계약을 추가한다.
+
+Spring Boot 4.1.1의 스타터는 `org.springframework.boot:spring-boot-starter-security-oauth2-client`다. Boot 3 계열의 `spring-boot-starter-oauth2-client`는 4.1.1에서 폐기 예정 호환 스타터로 남아 있다. Spring Security OAuth2 Client와 JOSE 모듈이 Authorization Code 방식 로그인을 지원한다.
 
 ## 동작 원리 / 구조
 
@@ -21,10 +23,12 @@ sequenceDiagram
     participant R as Resource Server(사용자 정보 API)
 
     U->>C: 소셜 로그인 버튼 클릭
-    C->>A: Authorization 요청 (client_id, redirect_uri, scope, state, code_challenge)
+    C-->>U: 인가 엔드포인트로 리다이렉트
+    U->>A: Authorization 요청 (client_id, redirect_uri, scope, state, code_challenge)
     A->>U: 로그인 및 동의 화면
     U->>A: 로그인/동의
-    A-->>C: Authorization Code 반환 (redirect_uri로)
+    A-->>U: redirect_uri로 리다이렉트 (code, state)
+    U->>C: 콜백 요청 (code, state)
     C->>A: Code + 클라이언트 인증 + code_verifier(PKCE)로 교환
     A-->>C: Access Token (+ ID Token, OIDC인 경우)
     opt 사용자 정보 API 조회가 필요한 경우

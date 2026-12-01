@@ -7,7 +7,9 @@ updated: 2026-12-01
 # Kubernetes ConfigMap과 Secret
 
 ## 핵심 정의
-ConfigMap과 Secret은 애플리케이션 설정값을 컨테이너 이미지와 분리해 Kubernetes API 오브젝트로 관리하는 수단이다. ConfigMap은 포트 번호, 피처 플래그, 프로퍼티 파일처럼 민감하지 않은 설정을 담고, Secret은 비밀번호, 토큰, 인증서 개인키처럼 민감한 값을 담는다는 용도 차이가 있다. ConfigMap은 data/binaryData, Secret은 data와 쓰기용 stringData 및 type별 검증을 제공한다. Secret data의 JSON 표현은 base64이며 stringData에는 평문을 작성한다.
+Kubernetes는 이미지 하나를 여러 환경에서 실행할 수 있도록 애플리케이션 설정을 API 오브젝트로 관리한다. ConfigMap에는 포트 번호나 기능 플래그처럼 일반 설정을, Secret에는 비밀번호·토큰·인증서 개인키처럼 민감한 값을 둔다. Pod는 아래 흐름처럼 이 값을 환경 변수나 볼륨으로 읽을 수 있다.
+
+ConfigMap은 `data`와 `binaryData`를 제공한다. Secret은 `data`와 쓰기 편의를 위한 `stringData`를 사용하며 유형에 따라 필드가 검증된다. Secret의 `data`는 JSON에서 base64로 표현되고 `stringData`에는 입력값을 평문으로 적는다.
 
 두 오브젝트 모두 데이터 총량이 1MiB로 제한되어 대용량 파일이나 바이너리 저장 용도로는 적합하지 않다.
 

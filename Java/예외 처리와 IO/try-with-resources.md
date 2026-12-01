@@ -7,7 +7,9 @@ updated: 2026-12-01
 # try-with-resources
 
 ## 핵심 정의
-try-with-resources는 Java 7에서 도입된 문법으로, `try` 괄호 안에 자원 선언을 명시하면 try 블록이 종료될 때(정상 종료든 예외 발생이든) 해당 자원의 `close()`가 컴파일러에 의해 자동으로 호출되는 기능이다. `AutoCloseable` 인터페이스를 구현한 객체만 이 문법을 사용할 수 있으며, `Closeable`(IO 계열)은 `AutoCloseable`의 하위 인터페이스로 `close()`가 `IOException`만 던지도록 좁혀져 있다. Java 9부터는 try 괄호 안에서 새 변수를 선언하지 않고 이미 선언된 effectively final 변수를 그대로 참조하는 것도 허용된다.
+try-with-resources는 파일이나 연결 같은 자원을 `try` 블록의 실행 범위에 묶는다. 자원을 `try` 괄호에 등록하면 블록에서 정상적으로 반환하거나 예외가 전파될 때 컴파일러가 해당 자원의 `close()` 호출을 배치한다.
+
+이 문법은 Java 7부터 `AutoCloseable` 객체에 적용된다. I/O 자원에 쓰이는 하위 인터페이스 `Closeable`의 `close()`는 checked 예외를 `IOException`으로 좁힌다. Java 9부터는 이미 선언했고 재할당하지 않는 변수(effectively final)도 괄호에서 참조할 수 있다.
 
 ## 동작 원리 / 구조
 
@@ -44,16 +46,14 @@ try {
 
 핵심은 **suppressed exception** 메커니즘이다. try 블록에서 예외가 발생한 상태에서 close() 중 또 예외가 발생하면, close()의 예외를 던지지 않고 원본 예외에 `addSuppressed()`로 첨부한 뒤 원본 예외를 전파한다. 이 방식은 본문과 정리 단계에서 각각 발생한 예외를 함께 남긴다. 커스텀 `close()`에서 본문과 동일한 `Throwable` 인스턴스를 재사용하면 `addSuppressed`가 자기 자신을 등록하려다 `IllegalArgumentException`을 던진다. 주 예외 인스턴스의 억제가 비활성화돼 있으면 일반적인 `close()` 실패도 suppressed 목록에 추가되지 않는다. 여러 자원을 선언하면 세미콜론으로 구분하며, close 순서는 선언의 역순(LIFO)이다.
 
-```mermaid
-sequenceDiagram
-    participant Try as try 블록
-    participant R2 as 자원2 (나중 선언)
-    participant R1 as 자원1 (먼저 선언)
-    Try->>Try: 로직 실행 (예외 발생 가능)
-    Try->>R2: close() 호출
-    R2->>R1: close() 호출
-    Note over Try,R1: 예외 발생 시 이후 close 예외는 suppressed로 첨부
-```
+`R1` 다음 `R2`를 선언해 모두 초기화됐거나 `R2`에서 초기화가 실패한 경우다. 각 단계에서 별개의 예외를 던지고 억제 기능을 사용하는 기본 예외 객체를 가정한다.
+
+| 실패한 단계 | 컴파일러가 배치한 호출 순서 | 호출자에게 전달되는 예외 |
+|---|---|---|
+| 본문·두 `close()` 모두 성공 | `R2.close()` → `R1.close()` | 없음 |
+| 본문 실패, 두 `close()`도 실패 | `R2.close()` → `R1.close()` | 본문 예외, 억제 예외(suppressed exceptions)는 `R2`·`R1` 순서 |
+| 본문 성공, 두 `close()` 실패 | `R2.close()` → `R1.close()` | `R2`의 예외, `R1`의 예외는 억제됨 |
+| `R2` 초기화 실패 | `R1.close()` | `R2` 초기화 예외. `R1.close()`도 실패하면 그 예외는 억제됨 |
 
 자원 초기화 도중 실패하면 그 전에 초기화된 자원만 역순으로 닫으며, 값이 `null`인 자원은 건너뛴다. `System.exit()`로 JVM 종료가 시작되면 현재 블록의 `close()`가 호출되기 전에 JVM이 끝날 수 있다. [[스레드 생명주기와 상태#JVM 종료와 스레드 정리]] 참고.
 

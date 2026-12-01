@@ -1,14 +1,14 @@
 ---
 category: "데이터베이스/NoSQL"
 tags: ["database", "nosql", "데이터모델링", "분산시스템", "cap-theorem"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # NoSQL 데이터 모델 비교
 
 ## 핵심 정의
 
-NoSQL(Not Only SQL)은 관계형 모델의 고정 스키마와 조인(join) 중심 설계 대신, 데이터 특성과 접근 패턴에 맞춰 저장 구조를 선택할 수 있게 한 데이터베이스 계열이다. 크게 4가지 데이터 모델로 나뉜다: 키-값(Key-Value), 문서(Document), 컬럼 패밀리(Column-family/Wide-column), 그래프(Graph). 각 모델은 데이터 구조뿐 아니라 확장(scale) 전략, 일관성(consistency) 보장 수준, 쿼리 표현력이 서로 다르므로 "NoSQL이 RDB보다 빠르다"는 식의 단순 비교보다는 워크로드에 맞는 모델을 고르는 것이 핵심이다.
+NoSQL(Not Only SQL)은 키-값(Key-Value), 문서(Document), 컬럼 패밀리(Column-family/Wide-column), 그래프(Graph)처럼 서로 다른 데이터 모델을 포괄한다. 모델을 고를 때는 가장 자주 실행할 조회부터 적어 본다. 세션 ID로 값 하나를 찾는 조회와 한 사람에서 시작해 여러 단계의 관계를 따라가는 조회는 데이터를 읽는 경로가 다르다. 그 경로에 필요한 쿼리 기능과 확장·일관성 요구를 함께 비교한다.
 
 스키마 유연성과 수평 확장(horizontal scaling)은 제품별로 다르다. Cassandra CQL처럼 명시적 테이블 스키마를 사용하는 NoSQL도 있다. CAP에서의 일관성·가용성 선택은 데이터 모델의 속성이 아니라 복제 프로토콜과 읽기·쓰기 설정, 네트워크 분단 시 동작으로 판단한다.
 
@@ -24,12 +24,12 @@ NoSQL(Not Only SQL)은 관계형 모델의 고정 스키마와 조인(join) 중�
 | Graph | 노드(node) + 엣지(edge) + 속성 | Neo4j, JanusGraph | 순회(traversal) 쿼리, 관계 탐색 |
 
 ```mermaid
-flowchart LR
-  A[워크로드 분석] --> B{접근 패턴}
-  B -->|단순 조회/캐시| KV[Key-Value]
-  B -->|반정형, 중첩 구조| DOC[Document]
-  B -->|대용량 쓰기, 시계열| COL[Column-family]
-  B -->|관계 탐색 중심| GRAPH[Graph]
+flowchart TD
+  A["자주 실행할 조회를 한 문장으로 적기"] --> B{"무엇으로 범위를 좁히고 무엇을 반환하는가?"}
+  B -->|"세션 ID로 값 하나"| KV["Key-Value 후보"]
+  B -->|"주문 필드 조건으로 중첩 문서 조회"| DOC["Document 후보"]
+  B -->|"장치 ID와 시간 범위로 연속 기록 조회"| COL["Wide-column 후보"]
+  B -->|"사용자에서 시작해 여러 단계의 관계 순회"| GRAPH["Graph 후보"]
 ```
 
 **확장 전략 차이**

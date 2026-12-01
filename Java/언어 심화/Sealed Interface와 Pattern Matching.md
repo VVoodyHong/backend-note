@@ -7,7 +7,9 @@ updated: 2026-12-01
 # Sealed Interface와 Pattern Matching
 
 ## 핵심 정의
-`sealed`는 인터페이스나 클래스가 상속/구현될 수 있는 하위 타입을 컴파일 타임에 명시적으로 제한하는 제어자(modifier)로, JEP 409로 Java 17에서 정식 도입됐다. `permits` 절에 나열된 타입만 해당 sealed 타입을 확장/구현할 수 있다. Pattern Matching은 `instanceof`(JEP 394, Java 16)와 `switch`(JEP 441, Java 21)에서 타입 검사와 캐스팅, 변수 바인딩을 한 번에 처리하는 문법이다. 둘을 결합하면 "허용된 타입 목록이 고정된 계층 구조"에 대해 컴파일러가 분기 누락을 검증해주는 완전성 검사(exhaustiveness check)를 얻는다.
+`sealed`는 어떤 타입이 클래스나 인터페이스를 확장할지 제한하는 제어자(modifier)다. 예를 들어 가능한 하위 타입이 정해진 계층을 `switch`에서 처리하면, 컴파일러가 빠뜨린 경우를 확인하는 완전성 검사(exhaustiveness check)를 활용할 수 있다.
+
+패턴 매칭(pattern matching)은 타입을 확인하면서 사용할 변수를 바인딩한다. `sealed` 타입은 Java 17(JEP 409), `instanceof` 패턴은 Java 16(JEP 394), `switch` 패턴은 Java 21(JEP 441)에서 정식화됐다.
 
 ## 동작 원리 / 구조
 허용된 직접 하위 클래스는 `final`, `sealed`(재귀적으로 제한), `non-sealed`(제한 해제) 중 하나여야 한다. record의 암묵적 final과 enum의 암묵적 final/sealed도 인정된다. 하위 인터페이스는 sealed 또는 non-sealed이며 final일 수 없다. 예제 타입은 같은 패키지의 한 파일에 둘 수 있도록 package-private으로 선언했다.

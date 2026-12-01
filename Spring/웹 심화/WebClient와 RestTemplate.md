@@ -7,21 +7,23 @@ updated: 2026-12-01
 # WebClient와 RestTemplate
 
 ## 핵심 정의
-`RestTemplate`은 서블릿 스택(Servlet Stack)에서 쓰던 동기(Synchronous)/블로킹(Blocking) 방식의 HTTP 클라이언트다. `WebClient`는 Spring WebFlux와 함께 Spring Framework 5에 도입된 비동기(Asynchronous)/논블로킹(Non-blocking) HTTP 클라이언트로, `Mono`/`Flux` 기반 리액티브 스트림(Reactive Streams)을 반환한다.
+`RestTemplate`과 `RestClient`는 응답이 올 때까지 호출 스레드가 기다리는 동기(synchronous) HTTP 클라이언트다. 서블릿 요청뿐 아니라 배치나 일반 Java 코드에서도 쓸 수 있다. `WebClient`는 Spring Framework 5에 도입된 논블로킹(non-blocking) 클라이언트다. 호출 결과를 `Mono`·`Flux`로 표현하므로 여러 호출이나 연속 응답을 리액티브 스트림으로 연결할 때 쓴다.
 
-RestClient는 Framework 6.1에 도입됐다. Framework 7.0은 문서에서 RestTemplate 사용 중단을 안내했고, 7.1은 코드에 `@Deprecated(forRemoval = true)`를 붙였다. 공식 릴리스 노트는 Framework 8.0에서 제거할 계획이라고 설명한다. 동기 호출에는 RestClient, 비동기·스트리밍 조합에는 WebClient를 고려한다. 두 동기 클라이언트는 Servlet 밖 배치·일반 Java 코드에서도 사용할 수 있다.
+`RestClient`는 Framework 6.1에 도입됐다. Framework 7.0은 문서에서 `RestTemplate` 사용 중단을 안내했고, 7.1에서는 `@Deprecated(forRemoval = true)`를 붙였다. 공식 릴리스 노트는 Framework 8.0에 제거할 계획이라고 설명한다.
 
 ## 동작 원리 / 구조
 
 ```mermaid
-flowchart TD
-    subgraph Blocking["RestTemplate / RestClient (서블릿 스택)"]
+flowchart LR
+    subgraph Blocking["RestTemplate / RestClient<br/>호출 스레드에서 동기 실행"]
+        direction TB
         A1[호출 스레드] --> A2[ClientHttpRequestFactory]
         A2 --> A3[커넥션 획득 - 스레드 블로킹]
         A3 --> A4[응답 대기 - 스레드 블로킹]
         A4 --> A5[동기 반환]
     end
-    subgraph NonBlocking["WebClient (리액티브 스택)"]
+    subgraph NonBlocking["WebClient<br/>Reactor Netty 커넥터를 쓴 예"]
+        direction TB
         B1[구독 - subscribe] --> B2[ClientHttpConnector - Netty]
         B2 --> B3[이벤트 루프에 콜백 등록]
         B3 --> B4[스레드 반환 - 다른 작업 수행 가능]

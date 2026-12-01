@@ -8,7 +8,7 @@ updated: 2026-12-01
 # Terraform과 IaC 원칙
 
 ## 핵심 정의
-IaC(Infrastructure as Code)는 서버, 네트워크, 데이터베이스 같은 인프라 리소스를 수동 콘솔 조작이 아니라 선언적(declarative) 또는 절차적(imperative) 코드로 정의하고, 버전 관리 시스템에서 관리하는 방식이다. 목표는 인프라 변경을 코드 리뷰·테스트·재현 가능한 프로세스로 만들어 "누가 콘솔에서 뭘 바꿨는지 모르는" 설정 드리프트(configuration drift)를 없애는 것이다.
+코드형 인프라(Infrastructure as Code, IaC)는 서버, 네트워크, 데이터베이스 설정을 코드로 정의하고 버전 관리하는 방식이다. 예를 들어 네트워크 구성이 바뀌면 코드 리뷰에서 변경 내용을 확인하고 같은 선언으로 다른 환경에도 적용할 수 있다. 직접 수정한 운영 환경과 코드 사이의 차이를 설정 드리프트(configuration drift)라고 한다. 코드 변경과 실제 상태를 대조해 이 차이를 찾고 처리한다.
 
 Terraform은 HashiCorp가 만든 선언적 IaC 도구로, HCL(HashiCorp Configuration Language)로 원하는 상태(desired state)를 기술하면 프로바이더(provider)를 통해 AWS/GCP/Azure 등 다양한 클라우드/SaaS API를 호출해 실제 상태를 그 선언에 맞춘다. Ansible 플레이북이 작업 순서를 기술하면서도 모듈에 원하는 상태를 선언할 수 있는 것과 비교하면, Terraform은 "무엇(What)"을 선언하고 실행 계획 수립은 도구에 위임한다.
 
@@ -16,14 +16,18 @@ Terraform은 HashiCorp가 만든 선언적 IaC 도구로, HCL(HashiCorp Configur
 
 ### 핵심 워크플로
 ```mermaid
-flowchart LR
+flowchart TD
     A[HCL 코드 작성] --> B[terraform init<br/>프로바이더/모듈 다운로드]
-    B --> C[terraform plan<br/>state와 diff 계산]
+    B --> C[terraform plan<br/>현재 상태를 확인하고 변경안 계산]
+    S[(기록된 state)] --> C
+    P[프로바이더가 읽은 실제 상태] -->|일반 갱신 모드| C
     C --> D{리뷰/승인}
     D -- 승인 --> E[terraform apply<br/>API 호출로 리소스 생성/변경]
     E --> F[state 파일 갱신]
     F -.현재 상태 기록.-> C
 ```
+
+일반 갱신을 포함한 계획에서는 구성의 목표와 실제 상태를 대조한다. state는 코드의 리소스 주소가 실제 인프라의 어느 리소스를 가리키는지 연결한다. 조회를 제한하는 계획 옵션은 아래 드리프트 탐지 절에서 설명한다.
 
 - **State**: Terraform이 관리하는 리소스 주소와 원격 ID 및 마지막으로 관측한 속성를 JSON으로 기록한 파일(`terraform.tfstate`). 실제 클라우드 리소스와 HCL 코드 사이의 매핑 정보(리소스 ID 포함)를 담고 있어, state를 잃으면 기존 리소스의 연결 관계를 알 수 없어 재생성 계획이나 이름 충돌이 생길 수 있다.
 - **Provider**: 특정 API(AWS, Kubernetes, GitHub 등)와 통신하는 플러그인. `terraform init`이 `required_providers` 블록을 보고 다운로드한다.

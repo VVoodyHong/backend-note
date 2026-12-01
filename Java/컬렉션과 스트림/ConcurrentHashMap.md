@@ -7,7 +7,9 @@ updated: 2026-12-01
 # ConcurrentHashMap
 
 ## 핵심 정의
-`ConcurrentHashMap`은 `java.util.concurrent` 패키지에서 제공하는 스레드 안전(thread-safe)한 해시 맵 구현체다. `Collections.synchronizedMap()`으로 감싼 `HashMap`이 맵 전체에 하나의 락(lock)을 걸어 병목을 일으키는 것과 달리, 세밀한 동시성 제어(fine-grained locking)와 CAS(Compare-And-Swap) 연산을 조합해 높은 동시 처리량을 제공한다. `null` 키와 `null` 값을 허용하지 않는다는 점이 `HashMap`과의 중요한 차이다.
+여러 스레드가 하나의 키-값 저장소를 함께 갱신해야 할 때 `ConcurrentHashMap`을 사용할 수 있다. `Collections.synchronizedMap()`으로 감싼 맵에서는 접근이 공통 락을 거친다. Java 8 이후 `ConcurrentHashMap`은 갱신 경로에서 CAS(기존 값이 예상한 값일 때만 교체하는 연산)와 버킷 단위 락을 조합해 서로 다른 버킷의 작업이 진행될 여지를 넓힌다.
+
+`null` 키와 값은 금지된다. 따라서 `get(key)`가 반환한 `null`은 그 조회에서 값을 찾지 못했다는 신호로 쓸 수 있다.
 
 ## 동작 원리 / 구조
 
@@ -22,14 +24,21 @@ Java 8부터 세그먼트 구조가 사라지고 `HashMap`과 유사한 `Node<K,
 - 리사이징 시에는 여러 스레드가 함께 참여해 테이블 이전(transfer) 작업을 분담하는 `helping resize` 메커니즘을 사용한다. 이전 중인 버킷에는 `ForwardingNode`라는 특수 노드를 두어 다른 스레드가 이를 보고 새 테이블을 찾아가도록 한다.
 - `size()`는 맵 전체 락 없이 `CounterCell` 배열에 분산된 카운터를 합산하는 방식(`LongAdder`와 유사한 아이디어)으로 집계한다. 동시 갱신 중에는 일관된 스냅샷이 아니며, 갱신이 멈춘 상태에서는 정확한 크기를 반환한다(int 범위를 넘으면 Integer.MAX_VALUE).
 
+OpenJDK 25의 일반 `put()`에서 이미 초기화된 테이블의 대상 버킷을 어떻게 처리하는지 보여 준다.
+
 ```mermaid
 flowchart TD
-    A[put 호출] --> B{해당 bin이 비어있는가?}
-    B -- Yes --> C[CAS로 락 없이 삽입]
-    B -- No --> D{ForwardingNode 인가?}
-    D -- Yes --> E[리사이징 참여 - helpTransfer]
-    D -- No --> F[해당 bin의 첫 노드에 synchronized]
-    F --> G[리스트/트리 순회 후 삽입 또는 갱신]
+    A["대상 버킷 읽기"] --> B{"버킷이 비어 있는가?"}
+    B -->|예| C{"빈 자리에 CAS로 삽입 성공?"}
+    C -->|성공| I["새 항목 삽입"]
+    C -->|실패, 방금 다른 스레드가 변경| A
+    B -->|아니요| D{"이미 이전된 ForwardingNode?"}
+    D -->|예| E["리사이징 지원 후 새 테이블로 이동"]
+    E --> A
+    D -->|아니요| F["버킷의 첫 노드 모니터 획득"]
+    F --> G{"아직 같은 노드가 첫 노드인가?"}
+    G -->|예| H["리스트나 트리에서 삽입 또는 기존 값 갱신"]
+    G -->|아니요| A
 ```
 
 ### 읽기 연산

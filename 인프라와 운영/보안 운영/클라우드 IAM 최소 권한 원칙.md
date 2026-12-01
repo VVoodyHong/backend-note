@@ -1,13 +1,13 @@
 ---
 category: "인프라와 운영/보안 운영"
 tags: ["operations", "aws", "iam", "클라우드보안", "접근제어"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # 클라우드 IAM 최소 권한 원칙
 
 ## 핵심 정의
-최소 권한 원칙(Principle of Least Privilege)은 사용자, 역할(role), 서비스 등 모든 주체(principal)에게 특정 작업을 수행하는 데 꼭 필요한 최소한의 권한만 부여해야 한다는 보안 설계 원칙이다. AWS IAM(Identity and Access Management)에서는 이 원칙이 "기본적으로 아무 권한도 없음(default deny)"에서 출발해, 정책(policy)으로 필요한 액션·리소스·조건을 명시적으로 허용(Allow)해 나가는 방식으로 구현된다.
+최소 권한 원칙(Principle of Least Privilege)은 사용자, 역할(role), 서비스 같은 주체(principal)에 맡겨진 작업에 필요한 권한만 부여한다는 원칙이다. AWS IAM(Identity and Access Management)에서 기본은 거부(default deny)다. 허용 정책을 작성할 때 누가 호출하는지, 어떤 액션을 실행하는지, 어떤 리소스에 어떤 조건으로 접근하는지를 정한다.
 
 클라우드 환경에서는 하나의 잘못 설정된 정책이 EC2 인스턴스 하나가 아니라 계정 전체, 나아가 조직 전체의 리소스에 접근할 수 있는 권한으로 이어질 수 있어, 계정 경계와 역할 위임 범위를 함께 통제해야 한다.
 

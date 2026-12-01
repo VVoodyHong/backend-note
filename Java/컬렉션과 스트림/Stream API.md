@@ -7,7 +7,9 @@ updated: 2026-12-01
 # Stream API
 
 ## 핵심 정의
-`Stream API`는 Java 8에서 도입된, 컬렉션이나 배열 등의 데이터 소스를 선언적(declarative)이고 함수형(functional) 스타일로 처리하기 위한 API다. 데이터를 직접 담고 있지 않고 소스로부터 요소를 어떻게 처리할지에 대한 연산 파이프라인(pipeline)을 구성하며, 중간 연산(intermediate operation)은 지연 평가(lazy evaluation)되고 최종 연산(terminal operation)이 호출되는 시점에 실제 계산이 수행된다. 각 스트림은 한 번만 순회할 수 있으며, 재사용은 금지된다. 검출하면 `IllegalStateException`을 던질 수 있지만 모든 재사용을 검출할 수 있다는 보장은 없다.
+`Stream API`는 컬렉션이나 배열 등의 원소를 어떤 순서로 걸러 내고 변환해 결과를 만들지 표현하는 API로, Java 8에서 도입됐다. 예를 들어 `filter()`와 `map()`은 처리 단계만 쌓고, `findFirst()` 같은 최종 연산이 호출돼야 결과에 필요한 계산이 실행된다.
+
+최종 연산을 마친 스트림은 소비되므로 다시 읽으려면 소스에서 새 스트림을 만든다. 재사용을 감지하면 `IllegalStateException`을 던질 수 있으며, 감지 여부는 구현과 연산에 따라 달라진다.
 
 ## 동작 원리 / 구조
 
@@ -18,12 +20,13 @@ updated: 2026-12-01
 2. 중간 연산(0개 이상, 체이닝 가능): `filter`, `map`, `sorted`, `distinct`, `limit`, `flatMap` 등 — 스트림을 반환하고 지연 실행된다. 일부 연산은 기존 receiver를 반환할 수 있다.
 3. 최종 연산(정확히 1개): `collect`, `forEach`, `reduce`, `count`, `anyMatch` 등 — 이 시점에 결과에 필요한 계산이 수행되고 스트림이 소비(consume)된다.
 
-```mermaid
-flowchart LR
-    S[Source list/array] --> F[filter 중간연산]
-    F --> M[map 중간연산]
-    M --> C["collect 최종연산 -> 실제 실행 트리거"]
-```
+순차 스트림에서 `List.of(1, 2, 4).stream().filter(n -> n % 2 == 0).map(n -> n * 10).findFirst()`를 호출한다고 하자. 최종 연산은 첫 결과에 필요한 곳까지만 읽는다.
+
+| 소스 원소 | `filter` | `map` | `findFirst` |
+|---:|---|---|---|
+| 1 | 홀수라 제외 | 실행 생략 | 결과 대기 |
+| 2 | 짝수라 통과 | 20으로 변환 | `Optional.of(20)`을 반환 |
+| 4 | 앞서 결과를 얻어 탐색 종료 | 실행 생략 | 실행 종료 |
 
 지연 평가 덕분에 `filter().map().findFirst()` 같은 파이프라인은 요소 하나하나에 대해 filter→map→조건 확인을 수직으로(vertically) 수행하며, 순차 파이프라인에서는 결과가 확정되면 이후 처리를 멈출 수 있다(short-circuiting). 병렬 실행은 이미 진행 중인 다른 분할의 작업까지 즉시 중단하거나 콜백 호출 수를 최소로 제한하지는 않는다. 전체 요소에 대해 filter를 다 끝낸 뒤 map을 시작하는 방식이 아니다. 다만 sorted 같은 상태 유지 연산은 버퍼링할 수 있고, 크기를 아는 소스의 count처럼 결과에 영향 없는 중간 연산을 아예 생략할 수도 있다. `peek`처럼 결과 계산에 필요 없는 콜백은 생략될 수 있다. `findFirst()`와 `findAny()`는 원소가 없으면 빈 `Optional`을 반환하고, 선택한 원소가 `null`이면 `NullPointerException`을 던진다.
 

@@ -8,10 +8,9 @@ updated: 2026-12-01
 # 외부 설정과 ConfigurationProperties
 
 ## 핵심 정의
+외부화 설정(Externalized Configuration)은 같은 애플리케이션으로 실행 환경마다 다른 설정값을 사용하는 방식이다. Spring의 `Environment`는 여러 프로퍼티 소스(Property Source)를 우선순위에 따라 읽는다. Spring Boot의 `@ConfigurationProperties`는 관련 값을 지정된 타입의 설정 객체로 묶고 변환·검증한다. `@Value`는 개별 값과 표현식을 주입할 때 쓴다.
 
-외부화 설정(Externalized Configuration)은 같은 애플리케이션 아티팩트에 환경별 값을 주입하는 방식이다. Spring의 `Environment`가 여러 프로퍼티 소스(Property Source)를 우선순위로 조회하고, Spring Boot의 `@ConfigurationProperties`가 관련 값을 타입 있는 객체로 바인딩한다.
-
-`@Value`는 개별 값·표현식 주입에, `@ConfigurationProperties`는 설정 묶음의 변환·검증에 적합하다. 설정 객체를 만들었다고 HTTP 클라이언트·연결 풀에 자동 적용되지는 않는다. 사용하는 컴포넌트를 실제로 그 값으로 구성해야 한다.
+예를 들어 HTTP 타임아웃을 적용하려면 어느 프로퍼티 소스에서 값이 왔는지, 설정 객체에 어떤 값이 바인딩됐는지, 클라이언트 생성 코드가 그 값을 사용하는지까지 확인한다.
 
 ## 동작 원리 / 구조
 
@@ -64,6 +63,16 @@ app:
     connect-timeout: 2s
     max-in-flight: 32
 ```
+
+예를 들어 YAML에 위 값 `2s`가 있고, 같은 키에 시스템 프로퍼티와 명령행 인자를 함께 지정했다고 하자.
+
+| 입력 | `app.client.connect-timeout` 값 |
+|---|---|
+| 위 YAML | `2s` |
+| `-Dapp.client.connect-timeout=3s` | `3s` |
+| `--app.client.connect-timeout=1s` | `1s` |
+
+명령행 속성이 활성화된 기본 구성이라면 `ClientProperties.connectTimeout()`에는 1초가 바인딩된다. HTTP 클라이언트까지 적용하는 코드는 이 바인딩 이후에 실행된다.
 
 단일 생성자나 일반 record는 생성자 바인딩(Constructor Binding)을 사용할 수 있다. 등록은 `@EnableConfigurationProperties` 또는 `@ConfigurationPropertiesScan`으로 한다. 같은 타입을 `@Component` 등 일반 빈 생성 경로로도 중복 등록하지 않는다. 일반 클래스의 생성자 매개변수 이름에는 `-parameters` 컴파일 설정을 확인한다.
 

@@ -7,26 +7,33 @@ updated: 2026-12-01
 # Spring Retry와 재시도 전략
 
 ## 핵심 정의
-재시도(retry)는 네트워크 순단, DB 커넥션 일시 부족, 외부 API의 일시적 5xx 응답처럼 원인이 오래 지속되지 않는 일시적 장애(transient failure)에 대해 같은 요청을 다시 시도해 성공률을 높이는 회복탄력성(resilience) 패턴이다. Spring 진영에서는 오랫동안 별도 라이브러리인 `spring-retry`(`org.springframework.retry`)가 `@Retryable`/`@Recover` 어노테이션과 `RetryTemplate`을 통해 이 기능을 제공해왔고, Spring Framework 7(Spring Boot 4)부터는 이 기능 일부가 핵심 프레임워크에 `@Retryable`/`@ConcurrencyLimit`으로 네이티브 편입되었다.
+재시도(retry)는 일시적인 네트워크 단절이나 연결 부족 등으로 실패한 작업을 다시 시도하는 회복탄력성(resilience) 기법이다. 원인이 일시적인지와 이미 실행됐을 가능성을 확인한 뒤, 다시 호출할 예외·횟수·간격을 제한한다.
 
-Spring Retry 공식 저장소는 spring-attic으로 이동해 오픈소스 유지보수 종료와 저장소 아카이브를 알리고 있다. Framework 7의 재시도 애노테이션과 프로그래밍 API는 각각 별도의 패키지와 동작 계약을 갖는다.
+별도 라이브러리 Spring Retry(`org.springframework.retry`)는 `@Retryable`, `@Recover`, `RetryTemplate`을 제공해 왔다. 이 프로젝트는 오픈소스 유지보수를 종료하고 저장소를 spring-attic으로 옮겼다. Spring Framework 7(Spring Boot 4)에서는 프레임워크 자체의 `@Retryable`과 `@ConcurrencyLimit` 등을 사용할 수 있다. 두 방식의 애노테이션과 프로그래밍 API는 패키지와 동작 계약을 확인해 구별한다.
 
 ## 동작 원리 / 구조
 
 ```mermaid
 sequenceDiagram
-    participant Caller
-    participant Proxy as AOP Proxy
-    participant Method as 실제 메서드
-    Caller->>Proxy: call()
-    Proxy->>Method: 1차 시도
-    Method-->>Proxy: 예외 발생
-    Proxy->>Proxy: RetryPolicy 판단 (재시도 대상 예외인가, 횟수 남았는가)
-    Proxy->>Proxy: BackOffPolicy 대기 (고정/지수 백오프)
-    Proxy->>Method: 2차 시도
-    Method-->>Proxy: 예외 발생
-    Proxy->>Proxy: 최대 횟수 초과
-    Proxy->>Caller: @Recover 메서드 호출 또는 예외 전파
+    participant C as 호출자
+    participant P as Spring Retry 프록시
+    participant M as 대상 메서드
+    C->>P: callExternalApi()
+    P->>M: 최초 시도
+    M-->>P: 결과 또는 예외
+    loop 재시도할 예외이며 남은 횟수가 있는 동안
+        P->>P: BackOffPolicy 대기
+        P->>M: 다시 호출
+        M-->>P: 결과 또는 예외
+    end
+    alt 메서드 성공
+        P-->>C: 메서드 결과
+    else 실패로 종료하고 유효한 복구 메서드 있음
+        P->>P: @Recover 처리
+        P-->>C: 복구 결과
+    else 처리할 복구 메서드 없음
+        P-->>C: 실패 전파
+    end
 ```
 
 - 애노테이션 방식은 프록시를 통과해야 하며 self-invocation에는 적용되지 않는다. spring-retry의 RetryOperationsInterceptor와 Framework 7의 RetryAnnotationBeanPostProcessor 등은 다른 구현이다. 아래 정책 클래스·Recover·코드 예제는 spring-retry 2.x 기준이다.

@@ -1,13 +1,15 @@
 ---
 category: "네트워크/네트워크 보안"
 tags: ["network", "pki", "인증서", "tls", "암호화"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # PKI와 인증서 체계
 
 ## 핵심 정의
-PKI(Public Key Infrastructure, 공개키 기반구조)는 공개키와 소유자(사람, 서버, 서비스)를 신뢰할 수 있게 연결하기 위한 정책, 절차, 소프트웨어의 집합이다. 핵심 산출물은 X.509 인증서(certificate)로, 공개키·주체(subject)·유효기간·발급자(issuer) 서명을 담고 있으며, 이를 발급·검증·폐기하는 CA(Certificate Authority, 인증기관)와 검증 체계 전체를 묶어 PKI라고 부른다. TLS Handshake에서 서버(또는 클라이언트) 인증에 쓰이는 인증서가 신뢰할 수 있는지 판단하는 근거가 바로 이 PKI 체계다.
+PKI(Public Key Infrastructure, 공개키 기반구조)는 사람·서버·서비스의 신원을 공개키와 연결하고 그 관계를 검증하는 체계다. X.509 인증서에는 주체(subject), 공개키, 유효기간, 발급자(issuer) 정보와 발급자의 서명이 들어 있다. 인증기관(Certificate Authority, CA)의 발급, 인증서 검증, 폐기 절차가 이 체계를 이룬다.
+
+예를 들어 TLS 연결에서 클라이언트가 `api.example.com`의 인증서를 받으면 서버가 보내 온 인증서를 신뢰 저장소의 신뢰 지점까지 연결해 검증한다. 아래 신뢰 체인은 누가 인증서에 서명하고 클라이언트가 어디서 검증을 시작하는지 보여 준다.
 
 ## 동작 원리 / 구조
 
@@ -15,7 +17,7 @@ PKI(Public Key Infrastructure, 공개키 기반구조)는 공개키와 소유자
 
 ```mermaid
 graph TD
-    Root["Root CA<br/>(오프라인 보관, 자체 서명)"] -->|서명| Intermediate["Intermediate CA<br/>(온라인, 실제 발급 담당)"]
+    Root["Root CA<br/>개인키는 예를 들어 오프라인 보관"] -->|서명| Intermediate["Intermediate CA<br/>(온라인, 실제 발급 담당)"]
     Intermediate -->|서명| Leaf["Leaf/서버 인증서<br/>(예: api.example.com)"]
     Client["클라이언트 신뢰 저장소<br/>(OS/JVM/브라우저 trust store)"] -.신뢰.-> Root
 ```
@@ -24,6 +26,8 @@ graph TD
 - **Intermediate CA**: Root의 서명을 받아 실제 리프 인증서 발급 업무를 수행한다. Root가 손상되지 않아도 Intermediate만 폐기하고 재발급할 수 있어 피해 범위를 격리한다.
 - **Leaf 인증서** — 실제 서버나 서비스가 사용하는 인증서다. 검증자는 리프와 중간 CA 인증서로 경로를 구성해 로컬에서 신뢰하도록 등록한 앵커까지 검증한다.
 - 서버는 리프와 클라이언트가 경로를 구성하는 데 필요한 중간 인증서를 TLS `Certificate` 메시지로 제공한다. 상대가 이미 보유한다고 알려진 신뢰 앵커는 생략할 수 있다. 서버가 루트 인증서를 함께 보내는 것만으로 클라이언트의 신뢰 정책이 바뀌지는 않는다.
+
+실선은 발급자가 인증서에 서명하는 방향이다. 점선은 클라이언트의 검증에 필요한 사전 신뢰를 표시한다. `api.example.com`에 연결한 클라이언트는 서버가 제시한 리프·중간 인증서를 신뢰 저장소의 앵커까지 잇고, 그 경로에서 서명과 인증서 제약을 검증한다.
 
 ### 인증서 발급 절차 (예: ACME 프로토콜)
 

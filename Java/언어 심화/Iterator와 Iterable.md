@@ -7,7 +7,9 @@ updated: 2026-12-01
 # Iterator와 Iterable
 
 ## 핵심 정의
-`Iterable<T>`은 "향상된 for문(for-each)으로 순회할 수 있다"는 계약을 나타내는 인터페이스로, `iterator()` 메서드 하나만 요구한다. `Iterator<T>`는 실제 순회 상태(현재 위치)를 들고 있는 반복자(iterator pattern) 구현체로, `hasNext()`/`next()`/`remove()`를 제공한다. `Iterable`은 "순회 가능한 컬렉션 자체"를, `Iterator`는 "그 컬렉션을 훑고 있는 커서(cursor)"를 표현한다는 점에서 역할이 분리되어 있다.
+`Iterable<T>`은 객체가 향상된 for문(for-each) 아래에서 순회할 수 있다는 계약이다. `iterator()`가 반환하는 `Iterator<T>`가 실제 순회 위치를 기억하는 커서(cursor)다.
+
+반복자는 `hasNext()`로 다음 원소가 있는지 확인하고 `next()`로 그 값을 가져온다. 지원하는 구현에서는 `remove()`로 직전에 가져온 원소를 제거할 수 있다.
 
 ## 동작 원리 / 구조
 ```java

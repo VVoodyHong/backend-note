@@ -7,7 +7,9 @@ updated: 2026-12-01
 # JUnit5 심화와 테스트 전략
 
 ## 핵심 정의
-JUnit 5는 Platform·Jupiter·Vintage로 구성되는 테스트 프레임워크이며, Jupiter는 그 위의 프로그래밍 모델과 테스트 엔진(test engine)이다. JUnit 5는 JUnit 4의 단일 모놀리식 구조를 Platform(실행 인프라)·Jupiter(신규 프로그래밍/확장 모델)·Vintage(JUnit 3/4 하위 호환 엔진) 3개 모듈로 분리했다. 확장 모델을 클래스당 하나의 runner를 선택하는 `@RunWith` 중심 구성에서 `Extension` 인터페이스 조합 방식으로 바꿔, 여러 확장을 동시에 조립할 수 있게 한 것이 JUnit 4 대비 가장 큰 구조적 변화다. 이 노트의 Jupiter 계약은 JUnit 5.13.4 User Guide를 기준으로 한다. JUnit 6.1.3(2026-08-07 릴리스)도 실행 Java 버전으로 17 이상을 요구한다. JUnit 6의 Jupiter·Platform·Vintage 구성은 이어지지만 Vintage는 폐기 예정(deprecated)이므로 레거시 테스트의 임시 이행 경로로 사용한다. 프로젝트에서는 Spring Boot·빌드 도구의 실제 BOM과 호환 버전을 확인해 적용한다.
+JUnit 5에서 Platform은 테스트를 발견하는 실행 인프라이고, Jupiter는 `@Test`로 작성한 테스트를 실행하는 모델과 엔진(test engine)이다. Vintage는 같은 Platform에서 JUnit 3과 4의 테스트를 실행하는 호환 엔진이다.
+
+세 역할을 나누어 빌드 도구는 공통 실행 계층을 쓰고, 테스트 코드는 필요한 엔진에 맞춰 작성할 수 있다. 확장 모델을 클래스당 하나의 runner를 선택하는 `@RunWith` 중심 구성에서 `Extension` 인터페이스 조합 방식으로 바꿔, 여러 확장을 동시에 조립할 수 있게 한 것이 JUnit 4 대비 가장 큰 구조적 변화다. 이 노트의 Jupiter 계약은 JUnit 5.13.4 User Guide를 기준으로 한다. JUnit 6.1.3(2026-08-07 릴리스)도 실행 Java 버전으로 17 이상을 요구한다. JUnit 6의 Jupiter·Platform·Vintage 구성은 이어지지만 Vintage는 폐기 예정(deprecated)이므로 레거시 테스트의 임시 이행 경로로 사용한다. 프로젝트에서는 Spring Boot·빌드 도구의 실제 BOM과 호환 버전을 확인해 적용한다.
 
 ## 동작 원리 / 구조
 

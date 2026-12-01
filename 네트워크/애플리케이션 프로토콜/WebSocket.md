@@ -7,21 +7,39 @@ updated: 2026-12-01
 # WebSocket
 
 ## 핵심 정의
-WebSocket(RFC 6455)은 하나의 전송 경로에서 클라이언트와 서버가 양방향으로 메시지를 주고받는 전이중(full-duplex) 통신 프로토콜이다. HTTP/1.1에서는 기존 TCP 연결을 업그레이드하고, HTTP/2와 HTTP/3에서는 지원을 협상해 HTTP 스트림 하나를 사용한다. 연결을 연 뒤에는 서버가 독립적으로 데이터를 보낼 수 있어 채팅, 실시간 알림, 협업 편집에 적합하다.
+WebSocket(RFC 6455)은 클라이언트와 서버가 한 전송 경로에서 서로 독립적으로 메시지를 보내는 전이중(full-duplex) 프로토콜이다. 예를 들어 채팅 연결을 연 뒤 서버는 새 메시지가 생기면 클라이언트의 추가 요청을 기다리지 않고 전달할 수 있다. 알림이나 협업 편집에도 이 방식이 쓰인다.
+
+HTTP/1.1에서는 TCP 연결을 WebSocket으로 업그레이드한다. HTTP/2·HTTP/3에서는 양쪽이 지원을 확인한 뒤 해당 HTTP 스트림을 사용한다. 프록시를 통과한다면 어느 홉에서 어떤 방식으로 연결을 여는지 확인한다.
 
 ## 동작 원리 / 구조
 
 ### 핸드셰이크(handshake)
+
+HTTP/1.1의 요청과 그에 대한 응답이다. `101` 응답 뒤부터 HTTP 요청·응답에서 WebSocket 메시지로 바뀐다.
+
+```http
+GET /chat HTTP/1.1
+Host: server.example.com
+Origin: https://example.com
+Upgrade: websocket
+Connection: Upgrade
+Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==
+Sec-WebSocket-Version: 13
+
+HTTP/1.1 101 Switching Protocols
+Upgrade: websocket
+Connection: Upgrade
+Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+```
 ```mermaid
 sequenceDiagram
-    participant C as Client
-    participant S as Server
-    C->>S: GET /chat HTTP/1.1<br/>Host: server.example.com<br/>Origin: https://example.com<br/>Upgrade: websocket<br/>Connection: Upgrade<br/>Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==<br/>Sec-WebSocket-Version: 13
-    S->>C: HTTP/1.1 101 Switching Protocols<br/>Upgrade: websocket<br/>Connection: Upgrade<br/>Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
-    Note over C,S: 이후 동일 TCP 연결 위에서<br/>WebSocket 프레임으로 양방향 통신
-    C->>S: 프레임(텍스트/바이너리)
-    S->>C: 프레임(텍스트/바이너리)
-    S->>C: 프레임(서버가 임의 시점에 push)
+    participant C as 클라이언트
+    participant S as 서버
+    C->>S: GET /chat, WebSocket 업그레이드 요청
+    S-->>C: 101 Switching Protocols
+    Note over C,S: 같은 TCP 연결에서 WebSocket 메시지 전송 시작
+    C->>S: 채팅 메시지
+    S-->>C: 서버 알림 (별도 요청 없이 전송)
 ```
 - 클라이언트는 HTTP GET 요청에 `Host`, `Upgrade: websocket`, `Connection: Upgrade`, `Sec-WebSocket-Version: 13`, `Sec-WebSocket-Key`(무작위 16바이트를 base64로 인코딩한 값)를 담아 보낸다. 브라우저 클라이언트는 `Origin`도 포함한다. 도식의 키는 명세의 예제이며 실제 연결마다 새 무작위 값을 사용한다.
 - 서버는 `Sec-WebSocket-Key`에 고정 GUID(`258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)를 붙여 SHA-1 해시 후 base64 인코딩한 값을 `Sec-WebSocket-Accept`로 응답한다. 성공 응답에는 `101` 상태와 `Upgrade: websocket`, `Connection: Upgrade`가 필요하다. 클라이언트는 이 헤더들과 Accept 값을 검증하므로 상태 코드만 101이라고 연결이 성립하지 않는다.

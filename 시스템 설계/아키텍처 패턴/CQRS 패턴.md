@@ -8,8 +8,7 @@ updated: 2026-12-01
 # CQRS 패턴
 
 ## 핵심 정의
-
-CQRS(Command Query Responsibility Segregation)는 상태를 변경하는 명령(Command)과 상태를 조회하는 쿼리(Query)의 책임을 서로 다른 모델로 완전히 분리하는 아키텍처 패턴이다. 하나의 도메인 모델이 CRUD를 전부 처리하는 전통적 구조 대신, 쓰기(write) 경로는 비즈니스 규칙 검증과 일관성 보장에 최적화된 모델을, 읽기(read) 경로는 조회 성능에 최적화된 별도의 모델(read model, projection)을 갖는다.
+CQRS(Command Query Responsibility Segregation)는 변경 요청을 처리하는 명령(command) 모델과 화면이나 API에 데이터를 제공하는 조회(query) 모델을 분리하는 방식이다. 쓰기 모델은 업무 규칙을 확인하고 상태를 바꾼다. 읽기 모델(read model, projection)은 조회 조건에 맞게 데이터를 구성한다. 같은 DB 안에서 모델을 나누거나 별도 저장소에 읽기 모델을 구축할 수 있다.
 
 CQRS는 [[이벤트 소싱]]과 자주 함께 언급되지만 독립적인 개념이다. 이벤트 소싱 없이도 "쓰기용 정규화된 테이블 + 읽기용 비정규화된 뷰/테이블"을 나누는 것만으로 CQRS를 구현할 수 있다. 다만 두 패턴을 함께 쓰면, 쓰기 모델이 이벤트를 발행하고 그 이벤트를 구독해 읽기 모델을 갱신하는 구조가 자연스럽게 맞아떨어지기 때문에 실무에서 짝을 이루는 경우가 많다.
 
@@ -18,11 +17,16 @@ CQRS는 [[이벤트 소싱]]과 자주 함께 언급되지만 독립적인 개�
 CQRS는 분리 정도에 따라 스펙트럼이 있다. 가장 단순한 형태는 같은 DB 안에서 쓰기용 리포지토리와 읽기용 조회 전용 쿼리(예: 읽기 전용 뷰, 별도 DTO 프로젝션)만 나누는 것이고, 물리적 분리가 큰 형태는 쓰기 DB와 읽기 DB를 물리적으로 분리하고 그 사이를 비동기 이벤트로 동기화하는 것이다.
 
 ```mermaid
-flowchart LR
+flowchart TD
     Client -->|Command| CmdHandler[Command Handler]
     CmdHandler --> WriteModel[Write Model / Aggregate]
-    WriteModel --> WriteDB[(Write DB)]
-    WriteDB -->|상태와 같은 트랜잭션에 이벤트 기록| Outbox[(Outbox)]
+    WriteModel --> Save[트랜잭션에서 상태와 이벤트 저장]
+    subgraph WriteDB[같은 쓰기 DB]
+        State[(업무 상태)]
+        Outbox[(Outbox)]
+    end
+    Save --> State
+    Save --> Outbox
     Outbox --> Relay[Relay / CDC]
     Relay --> Broker[메시지 브로커 / 이벤트 버스]
     Broker --> Projector[Projector]
@@ -30,6 +34,12 @@ flowchart LR
     Client -->|Query| QueryHandler[Query Handler]
     QueryHandler --> ReadDB
 ```
+
+| 비동기 갱신 예시 | 쓰기 DB | 목록용 읽기 DB |
+|---|---|---|
+| 주문 42 생성 커밋 | 주문 42와 발행할 이벤트가 함께 저장됨 | 아직 주문 42 없음 |
+| 릴레이가 이벤트 전달 | 주문 42 저장됨 | 프로젝터가 처리하기 전에는 주문 42 없음 |
+| 프로젝터가 반영 완료 | 주문 42 저장됨 | 주문 42 조회 가능 |
 
 ### 단계별 구현 수준
 

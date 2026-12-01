@@ -7,7 +7,9 @@ updated: 2026-12-01
 # gRPC
 
 ## 핵심 정의
-gRPC는 Google이 만들고 CNCF 프로젝트인 오픈소스 RPC(Remote Procedure Call) 프레임워크로, 전송 계층으로 HTTP/2를 쓰고 기본 인터페이스 정의 언어(Interface Definition Language, IDL) 및 직렬화 포맷으로 Protocol Buffers(protobuf)를 사용한다. 클라이언트가 원격 서비스의 메서드를 마치 로컬 함수처럼 호출하는 방식(RPC)을 지향하며, 서비스 계약을 `.proto` 파일로 명시하고 이를 컴파일해 클라이언트 스텁(stub)과 서버 스켈레톤(skeleton) 코드를 자동 생성한다. 강타입 스키마와 바이너리 직렬화, HTTP/2 기반 스트리밍을 갖춰 내부 마이크로서비스 간 고성능 통신에 널리 쓰인다.
+gRPC는 Google에서 시작한 CNCF의 오픈소스 원격 프로시저 호출(Remote Procedure Call, RPC) 프레임워크다. Protocol Buffers(protobuf)를 기본 계약과 직렬화 형식으로 사용한다. `.proto` 파일에 서비스 메서드와 메시지 타입을 정의하면 컴파일러가 클라이언트 스텁(stub)과 서버에 연결할 코드를 생성한다.
+
+아래 주문 예에서 클라이언트는 생성된 `GetOrder` 호출에 `OrderRequest`를 전달한다. 실제 요청과 응답은 HTTP/2를 거치므로, 네트워크 지연과 오류를 처리해야 한다. 여러 메시지를 주고받는 작업은 같은 계약에서 스트리밍으로 표현한다.
 
 ## 동작 원리 / 구조
 
@@ -34,13 +36,17 @@ service OrderService {
 ### HTTP/2 매핑
 ```mermaid
 sequenceDiagram
-    participant C as gRPC Client
-    participant S as gRPC Server
-    C->>S: HEADERS (:method=POST, :path=/OrderService/GetOrder,<br/>content-type=application/grpc+proto, grpc-timeout)
-    C->>S: DATA (직렬화된 요청 메시지, length-prefixed)
-    S->>C: HEADERS (:status=200, content-type=application/grpc+proto)
-    S->>C: DATA (직렬화된 응답 메시지)
-    S->>C: HEADERS/Trailers (grpc-status, grpc-message) + END_STREAM
+    participant C as gRPC 클라이언트
+    participant S as gRPC 서버
+    C->>S: HEADERS (POST /OrderService/GetOrder,<br/>application/grpc+proto, 기한 지정 시 grpc-timeout)
+    C->>S: DATA (길이 접두어가 붙은 OrderRequest)
+    alt 주문 조회 성공
+        S-->>C: HEADERS (HTTP 200, application/grpc+proto)
+        S-->>C: DATA (OrderResponse)
+        S-->>C: Trailers (grpc-status=0, END_STREAM)
+    else 메시지 없이 즉시 실패
+        S-->>C: Trailers-Only (HTTP 200, grpc-status=5, END_STREAM)
+    end
 ```
 gRPC는 RPC 호출 하나를 HTTP/2 스트림 하나에 매핑한다. 일반 응답은 초기 HEADERS·메시지 DATA·최종 트레일러 순서로 오며, 트레일러의 `grpc-status`가 업무 성공·실패를 표현한다. 서버가 즉시 오류를 반환하면 메시지 DATA 없이 첫 HEADERS 블록에 상태를 포함한 `Trailers-Only` 응답도 가능하다. 따라서 HTTP가 `200 OK`여도 RPC는 실패일 수 있다. `grpc-timeout`은 호출자의 남은 시간 예산을 하위 서비스에 전달할 때 사용한다.
 
@@ -71,6 +77,8 @@ proto3에서 새 필드를 추가한 메시지를 구버전 코드가 읽으면,
 ProtoJSON은 바이너리와 같은 unknown field 보존 계약이 없다. 기본적으로 모르는 필드를 거부하며, 무시 옵션을 켜도 그 값을 다음 홉에 보존한다는 뜻은 아니다. REST 변환 게이트웨이가 있으면 필드 번호만 유지하는 것으로 호환성 검토를 끝내지 말고, 필드·enum 이름과 구버전 파서의 처리 정책까지 확인한다. 신버전 메시지를 구버전 중계 경로로 왕복시킨 뒤 새 필드가 유지되는지 검증한다.
 
 `oneof`에 새 선택지를 추가하면 구버전 파서는 그 값을 모르는 필드로 보존하면서 `oneof` 자체는 비었다고 보고할 수 있다. 구버전 중계기가 이때 아는 선택지를 기본값으로 채우면 둘 다 바이너리에 포함될 수 있다. 신버전 파서는 전송 순서에서 마지막 선택지를 적용한다. Go protobuf 1.36.12로 두 순서를 대조하면 결과가 달라지므로 구버전 파서의 `not set`만으로 기본 선택지를 채우는 로직을 점검한다. ProtoJSON에서 새 enum 이름은 구버전 파서가 거부하거나 무시할 수 있다. 정수 enum 값을 보내는 계약에서도 구버전 업무 코드가 모르는 값을 어떻게 처리할지 정한다.
+
+그림에서 같은 HTTP 200이어도 `grpc-status=0`은 성공이고 `5`는 `NOT_FOUND`다. gRPC 결과를 확인하는 코드는 최종 상태를 읽는다.
 
 ### 기본값으로 변경하는 요청에는 필드 존재 여부가 필요하다
 
@@ -125,6 +133,7 @@ RPC 결과는 `grpc-status`로 판정한다. 프록시가 만든 응답 등에�
 
 - [gRPC Core Concepts](https://grpc.io/docs/what-is-grpc/core-concepts/) — RPC lifecycle·message ordering·status.
 - [gRPC over HTTP/2 프로토콜](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-HTTP2.md) — 일반 트레일러와 `Trailers-Only` 형식, `grpc-status`.
+- [gRPC Status Codes](https://grpc.io/docs/guides/status-codes/) — `OK`(0)와 `NOT_FOUND`(5) 등 최종 상태 코드.
 - [HTTP to gRPC Status Code Mapping](https://github.com/grpc/grpc/blob/master/doc/http-grpc-status-mapping.md) — `grpc-status` 누락에 한정된 클라이언트 대체 매핑.
 - [gRPC Deadlines](https://grpc.io/docs/guides/deadlines/) — deadline 기본 없음·언어별 전파·취소 처리.
 - [gRPC Keepalive](https://grpc.io/docs/guides/keepalive/) — HTTP/2 PING·server policy.

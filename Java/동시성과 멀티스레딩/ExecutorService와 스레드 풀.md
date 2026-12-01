@@ -8,7 +8,9 @@ updated: 2026-12-01
 # ExecutorService와 스레드 풀
 
 ## 핵심 정의
-`ExecutorService`는 스레드 생성과 작업 실행을 분리해 스레드를 직접 다루지 않고도 비동기 작업을 제출·관리할 수 있게 해주는 상위 추상화다. 대표 구현체인 `ThreadPoolExecutor`는 필요에 따라 생성한 스레드 풀(thread pool)에 작업을 큐잉해 재사용함으로써, 요청마다 스레드를 새로 생성/소멸하는 비용을 없애고 동시 실행 개수를 제어한다.
+`ExecutorService`는 호출자가 작업을 제출하고 실행기가 실행 방식과 종료를 관리하도록 역할을 나눈다. 제출한 작업의 결과나 실패는 반환된 `Future`에서 확인할 수 있다.
+
+`ThreadPoolExecutor`는 스레드 풀(thread pool)의 워커를 재사용하고 대기 작업은 큐에 둔다. 풀 크기와 큐 크기를 정해 동시에 실행할 작업 수와 밀렸을 때 대기할 작업 수를 조절한다.
 
 Java 21부터는 플랫폼 스레드 풀 대신 작업마다 가상 스레드(virtual thread)를 생성하는 `Executors.newVirtualThreadPerTaskExecutor()`도 표준 API로 제공되어, I/O 바운드 워크로드에서는 풀링 자체가 필요 없는 새로운 선택지가 생겼다.
 
@@ -30,16 +32,16 @@ new ThreadPoolExecutor(
 
 작업 제출 시 처리 순서(중요, 흔히 오해하는 부분):
 
-```mermaid
-flowchart TD
-    A[작업 제출] --> B{현재 스레드 수 < corePoolSize?}
-    B -->|Yes| C[새 스레드 생성해서 즉시 실행]
-    B -->|No| D{작업 큐에 여유 있음?}
-    D -->|Yes| E[큐에 적재하고 대기]
-    D -->|No| F{현재 스레드 수 < maximumPoolSize?}
-    F -->|Yes| G[새 스레드 생성해서 즉시 실행]
-    F -->|No| H[RejectedExecutionHandler 실행]
-```
+실행 중인 풀에 순서대로 작업을 제출한다. `corePoolSize = 1`, `maximumPoolSize = 2`, 큐 용량은 1이고 `AbortPolicy`를 쓴다. `A`와 `C`는 네 번째 제출까지 종료되지 않는다고 가정한다.
+
+| 제출 | 워커에 맡긴 작업 | 큐에서 대기 | 판단 |
+|---|---|---|---|
+| `A` | `A` | 비어 있음 | 코어 수까지 워커를 생성해 `A`를 맡김 |
+| `B` | `A` | `B` | 코어 수에 도달했고 큐에 공간이 있어 `B`를 저장 |
+| `C` | `A`, `C` | `B` | 큐가 차서 두 번째 워커를 생성해 `C`를 맡김 |
+| `D` | `A`, `C` | `B` | 큐와 워커가 모두 차서 `RejectedExecutionException` 발생 |
+
+`C`는 이미 큐에서 기다리던 `B`보다 먼저 실행을 시작할 수 있다.
 
 주의할 점은 **큐가 가득 차기 전까지는 `maximumPoolSize`까지 스레드가 늘어나지 않는다**는 것이다. `corePoolSize`만큼 스레드를 채우면 이후 작업은 무조건 큐로 먼저 간다. 무제한 큐(`LinkedBlockingQueue` 기본 생성자)를 쓰면 상한이 Integer.MAX_VALUE라 보통 메모리 고갈 전에는 가득 차지 않으므로 `maximumPoolSize`는 사실상 의미가 없어지고, 부하가 몰릴 때 큐가 무한정 쌓이며 메모리 부족(OOM)으로 이어질 수 있다.
 

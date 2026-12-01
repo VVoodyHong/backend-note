@@ -7,7 +7,9 @@ updated: 2026-12-01
 # Record
 
 ## 핵심 정의
-`record`는 얕은 불변성을 가진 데이터 홀더(data carrier)를 간결하게 선언하기 위한 클래스 종류로, JEP 395로 Java 16에서 정식 기능으로 도입됐다. 필드(컴포넌트, component) 목록만 선언하면 컴파일러가 생성자, `getter`(접근자, accessor), `equals()`, `hashCode()`, `toString()`을 자동으로 생성해줘 DTO(Data Transfer Object), 값 객체(value object)를 작성할 때의 보일러플레이트(boilerplate)를 크게 줄인다.
+데이터를 묶어서 전달할 때는 `record`에 컴포넌트(component) 이름과 타입을 선언할 수 있다. 컴파일러는 이 목록으로 정규 생성자, 컴포넌트 접근자(accessor), `equals()`, `hashCode()`, `toString()`의 기본 구현을 제공한다.
+
+컴포넌트를 담는 필드는 재할당되지 않으므로 얕은 불변성을 가진다. `record`는 JEP 395로 Java 16에서 정식화됐고 DTO(Data Transfer Object)와 값 객체(value object)를 간결하게 선언하는 데 쓰인다.
 
 ## 동작 원리 / 구조
 ```java

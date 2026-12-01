@@ -2,12 +2,16 @@
 .obsidian/
 .trash/
 
-# Local environment and editor files
+# Operating system metadata
 .DS_Store
 Thumbs.db
+
+# Local environment files. Track the shared example.
 .env
 .env.*
 !.env.example
+
+# Editor temporary files
 *.tmp
 *.swp
 *~

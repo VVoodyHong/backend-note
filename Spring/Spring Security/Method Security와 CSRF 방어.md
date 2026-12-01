@@ -1,24 +1,28 @@
 ---
 category: "Spring/Spring Security"
 tags: ["spring", "spring-security", "method-security", "csrf", "authorization"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Method Security와 CSRF 방어
 
 ## 핵심 정의
-Method Security(메서드 보안)는 URL 경로가 아니라 서비스/컨트롤러의 개별 메서드 단위로 인가(authorization) 규칙을 선언하는 방식으로, Spring Security 5.6에 도입된 `@EnableMethodSecurity`가 현행 권장 구성이다. `@PreAuthorize`/`@PostAuthorize`/`@PreFilter`/`@PostFilter`를 사용하며 과거 `@EnableGlobalMethodSecurity`는 deprecated다. CSRF(Cross-Site Request Forgery, 사이트 간 요청 위조)는 메서드 인가와 별도로 방어해야 하는 위협으로, 인증된 사용자의 브라우저가 공격자가 만든 페이지에 의해 의도치 않은 상태 변경 요청을 서버로 보내도록 유도하는 공격이다. Spring Security는 토큰 검증으로 이를 방어하며, 두 주제 모두 [[Security Filter Chain]]에서 다루는 URL 기반 `authorizeHttpRequests`와 상호 보완적으로 동작한다.
+메서드 보안(Method Security)은 서비스나 컨트롤러의 메서드에 인가(authorization) 규칙을 선언한다. 예를 들어 `@PreAuthorize`는 메서드 실행 전에 현재 사용자가 필요한 권한을 가졌는지 검사한다. 반환이나 컬렉션 필터링에는 `@PostAuthorize`, `@PreFilter`, `@PostFilter`를 쓸 수 있다. Spring Security 5.6에서 도입된 `@EnableMethodSecurity`로 활성화한다. 이전의 `@EnableGlobalMethodSecurity`는 폐기 예정이다.
+
+CSRF(Cross-Site Request Forgery, 사이트 간 요청 위조) 방어는 요청이 사용자의 의도에 따라 만들어졌는지 검증한다. 브라우저가 인증 정보를 자동으로 첨부하는 상태 변경 요청에서는 사용자 권한만 검사해도 의도치 않은 요청이 통과할 수 있다. Spring Security의 CSRF 토큰 검증은 이 지점을 다룬다. URL 인가 규칙인 `authorizeHttpRequests`의 위치는 [[Security Filter Chain]]에서 확인한다.
 
 ## 동작 원리 / 구조
 
 ### Method Security
 ```mermaid
-flowchart LR
-    A["Client 호출\nmemberService.delete(id)"] --> B["AOP 프록시\n(AuthorizationManager 기반 인터셉터)"]
+flowchart TD
+    A["호출자<br/>memberService.find(id)"] --> B["AOP 프록시\n(AuthorizationManager 기반 인터셉터)"]
     B --> C["@PreAuthorize SpEL 평가\n예: hasRole('ADMIN')"]
     C -->|허용| D["실제 메서드 실행"]
     C -->|거부| E["AccessDeniedException"]
-    D --> F["@PostAuthorize 평가\n(반환값 기반 검사 가능)"]
+    D --> F["@PostAuthorize 평가<br/>반환값 기반 검사"]
+    F -->|허용| G["결과를 호출자에게 반환"]
+    F -->|거부| H["AccessDeniedException<br/>메서드 실행은 이미 끝난 상태"]
 ```
 - [[프록시 기반 AOP 동작 원리]]와 동일하게, 메서드 보안도 대상 빈을 감싸는 프록시가 호출을 가로채 SpEL 표현식을 평가한 뒤 실제 메서드를 호출하는 구조다.
 - `@PreAuthorize`는 메서드 실행 **전** 파라미터 기반 검사(`hasRole`, `#id == authentication.principal.id` 등), `@PostAuthorize`는 실행 **후** 반환값 기반 검사(`returnObject.ownerId == authentication.principal.id`)에 쓴다. `@PreFilter`/`@PostFilter`는 컬렉션 파라미터/반환값에서 조건에 안 맞는 요소를 걸러낸다.
@@ -26,11 +30,11 @@ flowchart LR
 
 ### CSRF 방어
 ```mermaid
-flowchart LR
+flowchart TD
     A["GET 요청"] --> B["토큰 값이 필요할 때 로딩·생성\n(세션 또는 쿠키 저장소)"]
     B --> C["응답 폼/헤더에 토큰 포함"]
     C --> D["상태 변경 요청 (POST/PUT/DELETE)"]
-    D --> E["CsrfFilter가 요청에 담긴 토큰과\n저장된 토큰 비교"]
+    D --> E["CsrfFilter가 제출된 토큰을 해석해<br/>저장된 토큰과 비교"]
     E -->|일치| F["요청 통과"]
     E -->|불일치/누락| G["403 Forbidden"]
 ```

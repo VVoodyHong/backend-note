@@ -1,20 +1,22 @@
 ---
 category: "보안/애플리케이션 보안"
 tags: ["security", "xss", "csrf", "시큐어코딩", "spring-security"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # XSS와 CSRF 방어
 
 ## 핵심 정의
-XSS(Cross-Site Scripting)는 공격자가 삽입한 악성 스크립트가 다른 사용자의 브라우저에서 실행되는 취약점이고, CSRF(Cross-Site Request Forgery)는 사용자가 이미 인증된 상태를 악용해 사용자의 의지와 무관한 요청을 공격자가 강제로 발생시키는 취약점이다. 두 취약점 모두 "브라우저와 서버 간 신뢰 관계"를 악용하지만, XSS는 클라이언트 측에서 스크립트가 실행되는 문제이고 CSRF는 서버가 요청의 출처를 제대로 검증하지 못하는 문제라는 점에서 근본 원인과 방어 방법이 다르다.
+교차 사이트 스크립팅(Cross-Site Scripting, XSS)은 앱이 받은 데이터를 브라우저가 실행할 스크립트로 해석할 때 발생한다. 방어를 검토할 때는 입력이 HTML 본문, 속성, URL 중 어디에 들어가는지부터 확인한다.
+
+교차 사이트 요청 위조(Cross-Site Request Forgery, CSRF)는 브라우저가 로그인 상태의 자격 증명을 요청에 자동으로 붙일 때, 서버가 사용자의 의도와 무관하게 유도된 요청을 처리하는 문제다. 상태를 바꾸는 요청이라면 서버에서 요청이 의도한 흐름을 통해 왔는지 확인한다.
 
 ## 동작 원리 / 구조
 
 ### XSS 유형과 흐름
 | 유형 | 설명 |
 |---|---|
-| Stored XSS | 악성 스크립트가 DB 등에 저장되어, 조회하는 모든 사용자에게 실행됨(게시판 댓글 등) |
+| Stored XSS | 저장된 입력이 나중에 응답에 포함되고, 브라우저가 실행 가능한 코드로 해석하면 동작함 |
 | Reflected XSS | URL 파라미터 등 요청값이 응답에 그대로 반영되어 즉시 실행됨(검색 결과 페이지 등) |
 | DOM-based XSS | 데이터의 원천과 무관하게 클라이언트 JS가 `innerHTML` 등으로 DOM을 조작할 때 발생 |
 
@@ -38,10 +40,15 @@ sequenceDiagram
     Victim->>Bank: 로그인 (세션 쿠키 발급)
     Victim->>Evil: 악성 페이지 방문
     Evil->>Victim: 자동 제출 폼/이미지 태그 반환\n(계좌이체 요청 포함)
-    Victim->>Bank: 브라우저가 자동으로 쿠키 첨부해 요청 전송
-    Bank->>Bank: 쿠키 유효 → 정상 요청으로 오인 처리
+    alt 쿠키 정책이 첨부를 허용
+        Victim->>Bank: 세션 쿠키가 붙은 요청
+        Bank->>Bank: 세션 확인 후 CSRF 검증이 없으면 처리
+    else 쿠키 정책이 첨부를 금지
+        Victim->>Bank: 세션 쿠키 없이 요청
+        Bank->>Bank: 이 세션으로 인증되지 않음
+    end
 ```
-CSRF는 브라우저가 domain·path·Secure·SameSite 정책에 따라 쿠키 등 자격 증명을 자동으로 첨부하는 특성을 악용한다. 서버 입장에서는 세션이 유효한 정상 사용자의 요청과 구분할 수 없다.
+그림은 쿠키 기반 인증을 가정한다. 브라우저가 자격 증명을 첨부할지는 domain·path·Secure·SameSite 정책에 달려 있다. 세션 쿠키가 도착하면 서버가 별도로 CSRF 토큰이나 요청 출처를 검증해야 의도하지 않은 요청을 걸러낼 수 있다.
 
 ### XSS 방어
 1. **출력 인코딩(Output Encoding)**: 사용자 입력을 HTML에 렌더링할 때 `<`, `>`, `&`, `"` 등을 엔티티로 치환. Thymeleaf `th:text`, JSP의 fn:escapeXml(comment)나 c:out 등은 HTML/XML 문맥에 맞는 이스케이프를 제공한다. JSP EL 자체가 자동으로 이스케이프하는 것은 아니다.

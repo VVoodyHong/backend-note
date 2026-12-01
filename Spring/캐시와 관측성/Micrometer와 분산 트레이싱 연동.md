@@ -1,15 +1,15 @@
 ---
 category: "Spring/캐시와 관측성"
 tags: ["spring", "spring-boot", "micrometer", "observability", "tracing", "opentelemetry"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Micrometer와 분산 트레이싱 연동
 
 ## 핵심 정의
-Micrometer는 애플리케이션 메트릭(metric)을 수집해 Prometheus, Datadog 등 다양한 모니터링 백엔드로 내보내는 벤더 중립 계측(instrumentation) 파사드(facade)다. SLF4J가 로깅 구현체를 추상화하듯, Micrometer는 메트릭 수집 라이브러리를 추상화한다.
+Micrometer는 애플리케이션에서 요청 수와 처리 시간 같은 메트릭(metric)을 계측하고 Prometheus·Datadog 등으로 내보내는 공통 추상화다. Micrometer Tracing은 한 요청이 여러 서비스를 지나는 경로를 스팬(span)으로 기록하고, 관련 스팬을 트레이스(trace)로 묶는다. Brave 또는 OpenTelemetry 브리지를 통해 스팬 생성과 컨텍스트 전파를 처리한다.
 
-Micrometer Tracing은 여기에 더해 분산 트레이싱(distributed tracing) 계측을 담당하는 별도의 파사드로, Brave(Zipkin 계열)나 OpenTelemetry 중 하나를 브리지(bridge)로 선택해 스팬(span)/트레이스(trace) 생성과 컨텍스트 전파를 처리한다. Spring Boot 3부터는 과거의 Spring Cloud Sleuth를 대체해 Micrometer Observation API + Micrometer Tracing 조합이 표준 관측(observability) 계층이 되었다. Sleuth는 수명 종료(EOL)되어 Spring Boot 3를 지원하지 않는다.
+Micrometer Observation API에서는 HTTP 요청 처리처럼 한 번의 작업을 관측으로 표현한다. 등록된 핸들러가 그 관측을 메트릭과 트레이스로 기록할 수 있다. Spring Boot 3부터 이 조합을 사용한다. 이전 Spring Cloud Sleuth는 수명이 종료됐으며 Spring Boot 3를 지원하지 않는다.
 
 ## 동작 원리 / 구조
 
@@ -45,16 +45,19 @@ sequenceDiagram
     participant SvcA as Service A (Controller)
     participant SvcB as Service B
 
-    Client->>SvcA: HTTP 요청 (trace-id 없음)
-    Note over SvcA: 필터가 새 trace-id 생성, root span 시작
-    SvcA->>SvcB: RestClient/WebClient 호출\n(traceparent 헤더 자동 주입)
-    Note over SvcB: 헤더에서 trace-id/span-id 추출\n자식 span 시작
+    Client->>SvcA: HTTP 요청 (traceparent 없음)
+    Note over SvcA: 서버 스팬 A1 시작, 새 트레이스 T
+    Note over SvcA: 외부 호출의 클라이언트 스팬 A2 시작 (부모 A1)
+    SvcA->>SvcB: traceparent로 T와 A2 전달
+    Note over SvcB: 같은 T에서 서버 스팬 B1 시작 (부모 A2)
     SvcB-->>SvcA: 응답
-    Note over SvcA: span 종료, exporter로 전송
+    Note over SvcA: 호출 스팬 A2 종료 후 요청 처리 계속
     SvcA-->>Client: 응답
 ```
 
 Boot의 HTTP 자동 전파를 받으려면 자동 구성된 `WebClient.Builder`나 `RestClient.Builder`로 클라이언트를 만든다. 기존 `RestTemplateBuilder` 지원은 Boot 4.2에서 deprecated다. Feign도 관측 capability와 registry가 연결돼야 한다. 전파 헤더(W3C/B3)는 트레이서 구현체와 별개의 설정이다. Kafka 등 메시징은 해당 클라이언트·리스너의 observation 옵션을 켜야 하며, MDC의 `traceId`/`spanId`는 로그 패턴에 포함해 로그와 트레이스를 연결한다.
+
+T·A1·A2·B1은 관계를 보여 주는 설명용 이름이다. W3C `traceparent`에서 받는 쪽이 읽는 `parent-id`는 보내는 쪽 스팬 A2의 ID다.
 
 ### 설정 예시 (Spring Boot 3.5, OTLP HTTP 기준)
 
@@ -147,6 +150,7 @@ Sleuth의 마지막 마이너 계열은 3.1이며 Boot 3을 지원하지 않는�
 - [DefaultGauge 1.17.1](https://raw.githubusercontent.com/micrometer-metrics/micrometer/v1.17.1/micrometer-core/src/main/java/io/micrometer/core/instrument/internal/DefaultGauge.java) — 약한 참조와 대상 소멸 시 값.
 - [Context Propagation Purpose](https://docs.micrometer.io/context-propagation/reference/purpose.html) — accessor·캡처·scope의 역할.
 - [Examples](https://docs.micrometer.io/context-propagation/reference/usage.html) — ContextSnapshot 캡처와 scope 복원.
+- [W3C Trace Context §3.2.2](https://www.w3.org/TR/trace-context/#traceparent-header-field-values) — trace-id와 호출자가 보낸 parent-id의 의미.
 - [Boot Tracing](https://docs.spring.io/spring-boot/reference/actuator/tracing.html) — 자동 구성 builder·sampling·OTLP와 Boot 4.2의 W3C/B3 부가 데이터 전파·MDC 설정.
 - [Boot 3.5 Tracing](https://docs.spring.io/spring-boot/3.5/reference/actuator/tracing.html) — 3.5 OTLP 설정 키.
 - [Boot Observability](https://docs.spring.io/spring-boot/reference/actuator/observability.html) — 애너테이션 계측·컨텍스트 전파.

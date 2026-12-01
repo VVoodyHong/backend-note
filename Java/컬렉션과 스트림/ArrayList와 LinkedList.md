@@ -7,7 +7,9 @@ updated: 2026-12-01
 # ArrayList와 LinkedList
 
 ## 핵심 정의
-`ArrayList`와 `LinkedList`는 모두 `List` 인터페이스를 구현하는 순서가 있는 컬렉션이지만 내부 자료구조가 근본적으로 다르다. `ArrayList`는 크기가 가변적으로 늘어나는 배열(dynamic array)을 기반으로 하고, `LinkedList`는 각 요소가 이전/다음 노드를 참조하는 이중 연결 리스트(doubly linked list)를 기반으로 한다. 이 차이가 인덱스 접근, 삽입/삭제, 메모리 사용 패턴 전반의 성능 특성을 결정한다.
+`ArrayList`와 `LinkedList`는 모두 원소의 순서를 유지하는 `List`다. `get(i)`를 호출하면 `ArrayList`는 내부 배열의 인덱스로 바로 접근하고, `LinkedList`는 앞이나 뒤에서 시작해 노드의 참조를 따라간다.
+
+`ArrayList`는 공간이 모자라면 내부 배열을 늘린다. `LinkedList`는 원소마다 앞뒤 노드를 가리키는 참조를 저장한다. 인덱스 조회 비용, 삽입·삭제 비용, 메모리 사용량은 이 저장 방식에서 달라진다.
 
 ## 동작 원리 / 구조
 

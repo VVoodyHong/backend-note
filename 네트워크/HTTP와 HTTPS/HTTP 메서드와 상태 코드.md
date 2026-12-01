@@ -7,9 +7,9 @@ updated: 2026-12-01
 # HTTP 메서드와 상태 코드
 
 ## 핵심 정의
-HTTP 메서드(method)는 클라이언트가 서버의 리소스에 대해 수행하려는 동작의 종류를 나타내는 동사(verb)이다. GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS 등이 있으며, 각 메서드는 안전성(safety), 멱등성(idempotency), 캐시 가능 여부(cacheability)라는 세 가지 속성으로 구분된다. HTTP 상태 코드(status code)는 서버가 요청을 처리한 결과를 3자리 숫자로 표현한 것으로, 첫째 자리 숫자에 따라 1xx(정보), 2xx(성공), 3xx(리다이렉션), 4xx(클라이언트 오류), 5xx(서버 오류)로 분류된다.
+HTTP 메서드(method)는 클라이언트가 리소스에 대해 어떤 동작을 요청하는지 표현한다. `GET`, `HEAD`, `OPTIONS`처럼 상태 변경을 요청하지 않는지, 같은 요청을 반복해도 효과가 같은지, 응답을 캐시에 저장할 수 있는지 등의 계약이 메서드마다 다르다.
 
-메서드와 상태 코드는 REST(Representational State Transfer) API 설계의 기본 어휘를 이룬다. 이 둘을 의미에 맞게 정확히 사용하는 것이 API의 예측 가능성과 캐시 효율성을 좌우한다.
+HTTP 상태 코드(status code)는 서버가 그 요청을 처리한 결과다. 앞자리로 정보(1xx), 성공(2xx), 리다이렉션(3xx), 클라이언트 오류(4xx), 서버 오류(5xx)를 구별한다. REST(Representational State Transfer) API에서 메서드는 요청 의도를, 상태 코드는 처리 결과를 전달한다. 예를 들어 안전한 메서드라도 대상 리소스가 없으면 오류 응답을 받을 수 있다.
 
 ## 동작 원리 / 구조
 
@@ -43,8 +43,11 @@ sequenceDiagram
     participant S as Server
     C->>S: POST /orders (재고 부족)
     S-->>C: 409 Conflict
+    Note over C,S: 이미 존재하는 주문 123을 별도로 조회
     C->>S: GET /orders/123
-    S-->>C: 304 Not Modified (If-None-Match 일치)
+    S-->>C: 200 OK, 본문과 ETag "v3"
+    C->>S: GET /orders/123, If-None-Match "v3"
+    S-->>C: 304 Not Modified, 응답 본문 없음
     C->>S: PUT /orders/123 (인증 만료)
     S-->>C: 401 Unauthorized
     C->>S: DELETE /orders/999 (존재하지 않음)

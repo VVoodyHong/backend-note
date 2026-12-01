@@ -7,23 +7,13 @@ updated: 2026-12-01
 # Fork-Join 프레임워크
 
 ## 핵심 정의
-Fork-Join 프레임워크(`java.util.concurrent.ForkJoinPool`, Java 7 도입)는 하나의 큰 작업을 재귀적으로 작은 단위로 쪼개고(fork), 각 조각을 병렬로 실행한 뒤 결과를 다시 합치는(join) 분할 정복(divide and conquer) 방식의 병렬 처리를 위한 실행 프레임워크다. 일반 `ThreadPoolExecutor`와 달리 작업 훔치기(work-stealing) 알고리즘을 사용해, 유휴 상태인 스레드가 다른 바쁜 스레드의 작업 큐에서 일을 가져가 실행함으로써 부하를 자동으로 분산시킨다.
+Fork-Join 프레임워크는 큰 작업을 쪼개 병렬로 계산하고 결과를 합치는 분할 정복(divide and conquer) 작업에 쓰인다. Java 7부터 `ForkJoinPool`이 이런 작업을 실행한다. 작업이 하위 작업을 제출하는 것을 포크(fork), 그 결과를 기다려 합치는 것을 조인(join)이라고 한다.
+
+일을 끝낸 워커는 다른 워커의 큐에서 대기 중인 작업을 가져올 수 있다. 이 작업 훔치기(work stealing)가 여유가 생긴 워커에도 작업을 분산한다.
 
 `CompletableFuture`의 기본 비동기 실행과 일반 호출 스레드에서 시작하는 `Stream.parallel()`·`Arrays.parallelSort()` 등은 공용 풀(common pool)인 `ForkJoinPool.commonPool()`을 공유한다. OpenJDK 25·27에서는 별도의 ForkJoinPool 워커에서 시작한 객체 배열의 병렬 정렬이 그 풀의 워커에서도 실행될 수 있다. `Arrays.parallelSort`에 실행기를 지정하는 인자는 없다.
 
 ## 동작 원리 / 구조
-
-```mermaid
-flowchart TD
-    A["큰 작업 (예: 배열 1~1000만 합산)"] --> B{임계값보다 큰가?}
-    B -->|Yes| C[절반으로 분할: fork]
-    C --> D[왼쪽 절반 작업]
-    C --> E[오른쪽 절반 작업]
-    D --> B
-    E --> B
-    B -->|No, 임계값 이하| F[직접 계산]
-    F --> G[join: 결과 합산]
-```
 
 핵심 구성 요소:
 - **RecursiveTask\<V\>**: 결과값을 반환하는 작업. `compute()`를 오버라이드.
@@ -58,6 +48,15 @@ class SumTask extends RecursiveTask<Long> {
 }
 
 long total = ForkJoinPool.commonPool().invoke(new SumTask(data, 0, data.length));
+```
+
+예를 들어 모든 원소가 `1`인 길이 10,002 배열을 위 `SumTask`에 주면, 루트 작업이 두 구간으로 나뉜다.
+
+```text
+[0, 10002) → 가운데 인덱스 5001
+  왼쪽 [0, 5001)     left.fork()로 예약      → 합 5001
+  오른쪽 [5001, 10002) right.compute()로 계산 → 합 5001
+  루트가 left.join()으로 왼쪽 결과를 받아     → 합 10002 반환
 ```
 
 `fork()` 후 바로 `join()`하지 않고 오른쪽을 먼저 `compute()`하는 패턴이 중요하다. 한쪽을 직접 계산하면 불필요한 큐 연산을 줄인다. 양쪽을 fork해도 join 중 워커가 작업을 도울 수 있으므로 병렬성이 절반으로 줄어드는 것은 아니다.

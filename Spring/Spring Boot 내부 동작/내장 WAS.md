@@ -1,32 +1,34 @@
 ---
 category: "Spring/Spring Boot 내부 동작"
 tags: ["spring", "spring-boot", "tomcat", "내장서버", "was"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # 내장 WAS
 
 ## 핵심 정의
-내장 WAS(embedded Web Application Server)는 별도의 외부 WAS(Tomcat, Jetty 등) 설치 없이 애플리케이션 JVM 프로세스 안에서 서버를 함께 기동하는 방식이다. 실행 가능한 JAR뿐 아니라 Boot의 실행 가능한 WAR로도 구성할 수 있다. Spring Boot는 서블릿 스택에서 기본으로 Tomcat을, `spring-boot-starter-webflux`(리액티브 스택)에서는 기본으로 Netty를 내장 컨테이너로 사용하며, Jetty로 교체할 수도 있다. Spring Boot 4.1.x 기준 기본 Tomcat 버전은 11.0.x 계열이다(Servlet 6.1 스펙). 서블릿 스택 스타터는 Spring Boot 4부터 `spring-boot-starter-web`이 `spring-boot-starter-webmvc`로 대체(구 이름은 deprecated)되었으며, 내부적으로 `spring-boot-starter-tomcat`을 포함해 Tomcat을 기본 제공한다는 점은 동일하다.
+내장 WAS(Embedded Web Application Server)는 애플리케이션 JVM이 웹 서버를 함께 시작하는 배포 방식이다. 실행 가능한 JAR 또는 WAR에 서버를 포함하면 배포 단위에 애플리케이션 코드와 서버 버전이 함께 들어간다. 외부 WAS에 WAR를 배포할 때는 외부에서 관리하는 서버 프로세스가 애플리케이션을 로드한다.
 
-"WAR로 배포해 외부 WAS에 올리는 방식"과 반대되는 개념으로, 배포 단위와 실행 환경을 애플리케이션 안으로 가져와 실행 환경 일관성과 배포 단순성을 확보하는 것이 핵심 목적이다.
+Spring Boot의 기본 서버는 서블릿 스택에서 Tomcat, `spring-boot-starter-webflux`를 쓰는 리액티브 스택에서 Netty다. 서버를 Jetty로 바꿀 수도 있다. Spring Boot 4.1.x의 기본 Tomcat은 11.0.x(Servlet 6.1)다. Spring Boot 4의 `spring-boot-starter-webmvc`는 폐기 예정인 `spring-boot-starter-web`을 대체하며 `spring-boot-starter-tomcat`을 포함한다.
 
 ## 동작 원리 / 구조
 
 ```mermaid
 sequenceDiagram
     participant Main as main()
-    participant SB as SpringApplication.run()
+    participant SB as SpringApplication
     participant CTX as ApplicationContext
-    participant SF as ServletWebServerFactory
+    participant SF as 웹 서버 팩토리
     participant WS as WebServer(Tomcat)
     Main->>SB: run(Application.class, args)
     SB->>CTX: refresh()
-    CTX->>SF: ServletWebServerFactory 빈 조회
-    SF->>WS: getWebServer() 호출로 Tomcat 인스턴스 생성
-    WS-->>CTX: WebServer 반환
-    CTX->>WS: start() 호출, 커넥터/포트 바인딩
-    WS-->>Main: 요청 수신 대기 상태
+    CTX->>SF: onRefresh에서 getWebServer() 호출
+    SF->>WS: Tomcat 인스턴스 생성
+    SF-->>CTX: WebServer 반환
+    CTX->>WS: refresh 과정에서 start() 호출
+    Note right of WS: 커넥터와 포트에서 요청 수신
+    CTX-->>SB: refresh 완료
+    SB-->>Main: ApplicationContext 반환
 ```
 
 핵심 구성 요소:

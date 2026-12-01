@@ -8,7 +8,9 @@ updated: 2026-12-01
 # Java Memory Model과 happens-before
 
 ## 핵심 정의
-자바 메모리 모델(Java Memory Model, JMM)은 여러 스레드가 힙(heap)의 변수를 동시에 읽고 쓸 때 "어떤 스레드의 쓰기가 다른 스레드의 읽기에 언제 보여야 하는가"를 정의하는 명세다. JSR-133(Java 5, 2004)에서 정식화되었고, 컴파일러/JIT의 명령어 재정렬(instruction reordering)과 CPU의 캐시 구조를 그대로 노출하지 않으면서도 프로그래머가 예측 가능한 동시성 프로그램을 작성할 수 있도록 최소한의 순서 보장 규칙을 제공한다.
+한 스레드가 공유 값을 바꿨을 때 다른 스레드가 어떤 값을 읽을 수 있는지 정하는 것이 자바 메모리 모델(Java Memory Model, JMM)이다. 예를 들어 값을 준비한 뒤 준비 완료 신호를 쓴 경우, 상대 스레드가 신호를 확인한 다음 준비한 값까지 읽을 수 있는 조건을 정한다.
+
+JMM은 Java 5의 JSR-133에서 정식화됐다. 컴파일러와 CPU는 명세가 허용하는 관찰 결과를 지키는 범위에서 명령어를 재정렬(instruction reordering)할 수 있다.
 
 happens-before는 JMM이 이 보장을 표현하는 핵심 관계다. "액션 A가 액션 B보다 happens-before 관계에 있다"는 것은 B가 읽을 수 있는 값을 가시성·순서 제약으로 제한한다는 뜻이며, 이는 물리적 시간 순서와는 다른 개념이다. happens-before가 성립하지 않으면 두 액션의 순서는 재정렬될 수 있고 서로의 결과가 보이지 않을 수 있다.
 
@@ -27,11 +29,17 @@ JMM이 보장하는 대표적인 happens-before 규칙:
 | 전이성(transitivity) | A happens-before B이고 B happens-before C이면 A happens-before C |
 
 ```mermaid
-flowchart LR
-    A["Thread A: data = 42 (일반 쓰기)"] --> B["Thread A: ready = true (volatile 쓰기)"]
-    B -->|happens-before| C["Thread B: ready 읽기 (volatile 읽기, true 확인)"]
-    C --> D["Thread B: data 읽기 → 42 보장"]
+flowchart TB
+    subgraph W["작성 스레드"]
+        A["① data = 42"] -->|프로그램 순서| B["② ready = true"]
+    end
+    subgraph R["읽는 스레드"]
+        C["③ ready를 읽어 true 확인"] -->|프로그램 순서| D["④ data 읽기: 42"]
+    end
+    B -->|같은 volatile 변수의 쓰기와 후속 읽기| C
 ```
+
+`data`를 쓰는 곳이 위 작성 스레드 한 곳일 때, ①에서 ④까지 세 관계가 이어져 `42`를 읽는다. ③에서 `false`를 읽으면 아래 코드는 ④로 들어가지 않는다.
 
 핵심은 `volatile` 쓰기 자체가 만드는 happens-before가 그 변수 하나에 국한되지 않는다는 점이다. `ready = true` 이전에 실행된 `data = 42`라는 일반 변수 쓰기까지, 전이성에 의해 `ready`를 읽은 이후의 코드에 함께 보이게 된다. 이 성질을 안전한 공개(safe publication)라고 부르며, 안전한 공개에는 락·volatile 외에도 클래스 초기화, 스레드 시작, 동시성 컬렉션 등 각 API의 보장을 사용할 수 있다. 예제는 writer가 data를 42로 설정한 후 변경하지 않는 일회성 공개를 가정한다.
 

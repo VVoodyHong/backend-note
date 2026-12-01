@@ -9,7 +9,9 @@ updated: 2026-12-01
 
 ## 핵심 정의
 
-DLQ(Dead Letter Queue)는 정상적으로 처리할 수 없는 메시지를 원래 큐/토픽에서 분리해 별도로 보관하는 저장소다. 컨슈머(consumer)가 메시지 처리에 반복적으로 실패하거나, 메시지 자체가 처리 불가능한 형식(역직렬화 실패 등)일 때 해당 메시지를 무한 재시도하거나 그냥 버리는 대신 DLQ로 옮겨, 원래 큐의 처리 흐름을 막지 않으면서도 나중에 원인을 분석하고 재처리(redrive)할 수 있게 한다.
+DLQ(Dead Letter Queue)는 정상적으로 처리할 수 없는 메시지를 원래 큐나 토픽에서 분리해 보관하는 곳이다. 예를 들어 필수 필드가 빠진 주문은 같은 데이터로 계속 재시도해도 처리되지 않는다. 이 메시지를 격리하면 다른 주문 처리를 이어가면서 나중에 원인을 수정하고 재처리(redrive)할 수 있다.
+
+격리 조건과 실제 이동 주체는 브로커·소비 방식에 따라 다르다. DLQ에 도착했다는 것은 원본 업무가 성공했다는 뜻이 아니므로, 격리 이후의 모니터링과 재처리 경로까지 정한다.
 
 RabbitMQ는 큐에 Dead Letter Exchange(DLX)를 설정하고, AWS SQS는 재구동 정책(redrive policy)을 사용한다. Kafka 일반 컨슈머 그룹은 Spring Kafka 등의 처리 계층이 Dead Letter Topic(DLT)으로 발행하며, Kafka 4.4 공유 그룹은 개별 확인 상태를 바탕으로 브로커 DLQ를 설정할 수 있다. RabbitMQ의 DLX·ACK 흐름은 [[메시지 확인 ACK]]에서 이어서 다룬다.
 
@@ -22,15 +24,16 @@ RabbitMQ는 큐에 Dead Letter Exchange(DLX)를 설정하고, AWS SQS는 재구�
 3. **메시지 TTL(Time-To-Live) 만료**: 큐에서 일정 시간 이상 대기한 메시지. 큐 자체의 만료·삭제와 구분한다.
 
 ```mermaid
-flowchart LR
-    P[Producer] --> Q[원본 큐/토픽]
-    Q --> C[Consumer]
-    C -->|처리 성공| Done[ACK/Commit]
-    C -->|처리 실패, 재시도 한도 초과| DLQ[Dead Letter Queue/Topic]
-    C -->|역직렬화 실패 등 즉시 실패| DLQ
-    DLQ --> Analyze[모니터링/알림]
-    Analyze -->|원인 수정 후| Redrive[재구동: 원본 큐로 재발행]
-    Redrive --> Q
+flowchart TD
+    Q["원본 큐 또는 토픽"] --> C["Consumer 처리"]
+    C -->|성공| OK["ACK 또는 offset 커밋"]
+    C -->|실패| R{"재시도로 회복 가능한가?"}
+    R -->|가능, 횟수 남음| B["제한된 재시도"] --> C
+    R -->|불가능 또는 한도 초과| K["Kafka 사례: 앱이 DLQ 토픽으로 발행 후 원본 offset 처리"]
+    R -->|RabbitMQ에서 DLX 구성| D["재큐잉 없이 거부하면 브로커가 DLX로 라우팅"]
+    K --> H["격리된 레코드·오류 원인 확인"]
+    D --> H
+    H -->|원인 수정·중복 영향 확인 후 재발행| Q
 ```
 
 ### 브로커별 구현

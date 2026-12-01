@@ -7,19 +7,20 @@ updated: 2026-12-01
 # Actuator와 헬스체크
 
 ## 핵심 정의
-Spring Boot Actuator는 운영 중인 애플리케이션의 상태를 확인하고 관리하기 위한 프로덕션 준비(production-ready) 기능 모음이다. `/actuator/health`, `/actuator/metrics`, `/actuator/env` 같은 HTTP 엔드포인트를 통해 헬스 상태, 메트릭, 설정값, 스레드 덤프 등을 조회할 수 있다. 그중 헬스체크(`health` 엔드포인트)는 애플리케이션과 그 의존 자원(DB, 메시지 브로커, 디스크 등)의 상태를 `HealthIndicator` 구현체들이 취합해 `UP`/`DOWN`/`OUT_OF_SERVICE`/`UNKNOWN` 상태로 노출하는 기능으로, 로드밸런서·쿠버네티스 등 외부 오케스트레이션 도구가 인스턴스의 생존/트래픽 수신 가능 여부를 판단하는 근거로 쓰인다.
+Spring Boot Actuator는 실행 중인 애플리케이션을 관찰하고 관리하는 기능 모음이다. HTTP로 노출한 `/actuator/health`, `/actuator/metrics`, `/actuator/env` 같은 엔드포인트는 각각 헬스 상태, 메트릭, 환경 설정을 보여 준다. 스레드 덤프도 별도 엔드포인트에서 볼 수 있다.
+
+헬스체크에서 `HealthIndicator`는 DB·메시지 브로커·디스크 같은 각 구성 요소의 상태를 제공한다. `health` 엔드포인트는 이를 취합해 `UP`·`DOWN`·`OUT_OF_SERVICE`·`UNKNOWN` 등으로 응답한다. 쿠버네티스나 로드밸런서는 필요한 검사 결과를 보고 프로세스를 재시작할지, 해당 인스턴스에 요청을 보낼지 결정한다.
 
 ## 동작 원리 / 구조
 
+프로브 그룹은 아래 YAML의 `include` 설정을 예로 든다.
+
 ```mermaid
 flowchart LR
-    A[HealthIndicator: DB] --> D[HealthContributorRegistry]
-    B[HealthIndicator: Redis] --> D
-    C[HealthIndicator: DiskSpace] --> D
-    D --> E[HealthEndpoint]
-    E --> F["/actuator/health (전체 집계 상태)"]
-    E --> G["/actuator/health/liveness"]
-    E --> H["/actuator/health/readiness"]
+    R["HealthContributorRegistry<br/>DB·Redis·DiskSpace·프로브 상태 등"] --> H["HealthEndpoint"]
+    H --> A["/actuator/health<br/>전체 상태 집계"]
+    H -->|liveness 그룹| L["/actuator/health/liveness<br/>livenessState"]
+    H -->|readiness 그룹| D["/actuator/health/readiness<br/>readinessState + DB + Redis"]
 ```
 
 - 각 `HealthIndicator`는 `health()` 메서드에서 `Health.up()`/`Health.down()` 등으로 상태와 세부 정보(details)를 반환한다.

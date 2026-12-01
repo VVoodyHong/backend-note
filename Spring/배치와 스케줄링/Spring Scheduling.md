@@ -7,12 +7,14 @@ updated: 2026-12-01
 # Spring Scheduling
 
 ## 핵심 정의
-Spring Scheduling은 `@Scheduled` 어노테이션과 `TaskScheduler` 추상화를 통해 애플리케이션 내부에서 주기적/시각 기반 작업(배치 집계, 만료 데이터 정리, 외부 폴링 등)을 별도의 외부 스케줄러(cron, Quartz 서버) 없이 실행하는 기능이다. `@EnableScheduling`으로 활성화하며, 고정 주기(`fixedRate`), 고정 지연(`fixedDelay`), cron 표현식 세 가지 트리거 방식을 지원한다.
+Spring Scheduling은 집계, 만료 데이터 정리, 외부 폴링처럼 시각에 따라 실행할 일을 애플리케이션 내부에 등록하는 기능이다. `@EnableScheduling`으로 활성화하고 `@Scheduled`로 실행 기준을 선언하면 `TaskScheduler`가 일정을 처리한다. 별도 외부 스케줄러 없이 실행할 수 있다.
+
+`fixedRate`는 정해진 주기로 실행을 예약하고, `fixedDelay`는 이전 실행이 끝난 뒤부터 지연을 센다. cron 표현식은 달력상의 시각을 표현한다. 작업이 예상보다 오래 걸릴 때 다음 시점이 어떻게 밀리는지 알려면 어떤 기준으로 등록했는지부터 확인한다.
 
 ## 동작 원리 / 구조
 
 ```mermaid
-flowchart LR
+flowchart TD
     A["@Scheduled 메서드"] --> B[ScheduledAnnotationBeanPostProcessor]
     B --> C{트리거 타입}
     C -->|fixedRate| D[예약 시각 = 초기 기준 + n × rate]
@@ -28,6 +30,13 @@ flowchart LR
 - **cron**: Spring은 초 필드를 포함한 6필드 표현식을 사용하므로 일반 Unix의 5필드 표현식을 그대로 복사하지 않는다. 요일은 0·7=일요일이며 Quartz의 1=일요일과도 다르다. `MON-FRI`처럼 이름을 쓰면 혼동을 줄일 수 있다.
 - Boot 4.1.1에서 가상 스레드가 비활성화된 자동 구성 `ThreadPoolTaskScheduler`는 기본 풀 크기가 1이다. 여러 동기 작업이 서로 대기할 수 있으므로 실행 시간과 `spring.task.scheduling.pool.size`를 함께 확인한다. 사용자 정의 스케줄러나 가상 스레드 자동 구성을 사용하면 같은 기본값을 전제하지 않는다.
 - Spring Framework 6.1부터 가상 스레드(virtual thread, JDK 21+)에 정렬된 `SimpleAsyncTaskScheduler`가 추가되었다. Spring Boot에서 `spring.threads.virtual.enabled=true`(Java 21+ 전제)로 설정하면 자동 구성된 스케줄러가 풀링 없이 실행마다 새 가상 스레드를 띄우는 방식으로 전환된다. 다만 `fixedDelay`는 단일 스케줄러 스레드에서 작업을 직접 실행한다. Framework 7.0.9 구현은 이 실행기와 `fixedRate`·cron·단발 예약의 트리거 실행기를 분리하므로, 오래 걸리는 고정 지연 작업이 같은 인스턴스의 모든 예약을 막는다고 일반화하지 않는다. Spring Framework 6.2부터는 `ThreadPoolTaskScheduler`/`ThreadPoolTaskExecutor`에도 `setVirtualThreads()`로 가상 스레드를 직접 지정할 수 있게 확장됐다(단, Spring Boot의 자동 구성 프로퍼티로는 아직 노출되지 않아 커스텀 빈 등록이 필요).
+
+같은 동기 작업이 매번 3초 걸리고 첫 실행을 0초에 시작한다고 가정한다. 다른 작업으로 인한 지연이 없을 때 간격 10초는 다음처럼 적용된다.
+
+| 선언 | 첫 실행 | 두 번째 시작 | 세 번째 시작 |
+|---|---|---|---|
+| `fixedRate = 10_000` | 0~3초 | 10초 | 20초 |
+| `fixedDelay = 10_000` | 0~3초 | 13초 | 26초 |
 
 ```java
 @Scheduled(cron = "0 0 * * * *", zone = "Asia/Seoul")

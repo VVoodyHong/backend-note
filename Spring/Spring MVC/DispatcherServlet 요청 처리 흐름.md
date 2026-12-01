@@ -7,13 +7,13 @@ updated: 2026-12-01
 # DispatcherServlet 요청 처리 흐름
 
 ## 핵심 정의
-`DispatcherServlet`은 Spring MVC의 프론트 컨트롤러(Front Controller)로, 자신에게 매핑되어 도달한 HTTP 요청을 받아 적절한 컨트롤러(Controller)로 위임하고 그 결과를 뷰(View)나 응답 본문으로 변환해 반환하는 역할을 한다. 서블릿 컨테이너(Servlet Container) 관점에서는 하나의 `HttpServlet` 구현체일 뿐이지만, 내부적으로 `HandlerMapping`, `HandlerAdapter`, `ViewResolver`, `HandlerExceptionResolver` 등 여러 전략 인터페이스(Strategy Interface)를 조합해 요청 처리 파이프라인을 구성한다.
+`DispatcherServlet`은 자신에게 매핑된 HTTP 요청을 받아 Spring MVC의 처리 흐름을 시작하는 프론트 컨트롤러(Front Controller)다. `HandlerMapping`이 요청을 처리할 핸들러를 찾고, `HandlerAdapter`가 그 핸들러를 호출한다. 결과는 뷰(View)로 렌더링하거나 응답 본문으로 작성한다. `ViewResolver`는 뷰 이름을 실제 뷰로 찾고, `HandlerExceptionResolver`는 처리 중 예외를 해석한다.
 
-Spring Boot 환경에서는 `DispatcherServletAutoConfiguration`이 자동으로 `DispatcherServlet`을 등록하고 `/` 경로에 매핑하므로, 개발자가 직접 `web.xml`이나 서블릿 등록 코드를 작성할 필요가 없다.
+서블릿 컨테이너(Servlet Container)는 `DispatcherServlet`을 `HttpServlet`로 실행한다. Spring Boot에서는 `DispatcherServletAutoConfiguration`이 이 서블릿을 등록하고 기본 경로 `/`에 매핑한다.
 
 ## 동작 원리 / 구조
 
-요청이 들어오면 다음 순서로 처리된다.
+아래는 동기 요청이 정상 처리될 때 MVC 내부에서 호출되는 순서다. 응답 본문을 서블릿 응답에 쓰는 단계와 네트워크를 통해 전달되는 시점은 각각의 처리 경계를 따른다.
 
 ```mermaid
 sequenceDiagram
@@ -21,23 +21,30 @@ sequenceDiagram
     participant DS as DispatcherServlet
     participant HM as HandlerMapping
     participant HA as HandlerAdapter
-    participant IC as Interceptor
+    participant IC as HandlerInterceptor
     participant C as Controller
     participant VR as ViewResolver
 
-    Client->>DS: HTTP Request
+    Client->>DS: HTTP 요청
     DS->>HM: 핸들러 조회
-    HM-->>DS: HandlerExecutionChain (핸들러 + 인터셉터 목록)
-    DS->>IC: preHandle()
+    HM-->>DS: HandlerExecutionChain
+    DS->>IC: preHandle() 허용
     DS->>HA: 핸들러 실행 위임
-    HA->>C: 컨트롤러 메서드 호출
-    C-->>HA: ModelAndView / 응답 바디
-    HA-->>DS: ModelAndView 반환
-    DS->>IC: postHandle()
-    DS->>VR: 뷰 이름 해석 (필요 시)
-    VR-->>DS: View 객체
-    DS->>Client: 렌더링된 응답
+    HA->>C: 컨트롤러 호출
+    C-->>HA: 모델과 뷰 이름 또는 응답 본문 값
+    alt 응답 본문
+        HA->>HA: 메시지 컨버터로 HTTP 응답에 본문 쓰기
+        HA-->>DS: 렌더링할 뷰 없음
+        DS->>IC: postHandle()
+    else 뷰 렌더링
+        HA-->>DS: ModelAndView
+        DS->>IC: postHandle()
+        DS->>VR: 뷰 이름 해석
+        VR-->>DS: View
+        DS->>DS: 모델로 뷰 렌더링
+    end
     DS->>IC: afterCompletion()
+    DS-->>Client: HTTP 응답
 ```
 
 세부 단계:

@@ -7,15 +7,17 @@ updated: 2026-12-01
 # Bean Validation
 
 ## 핵심 정의
-Bean Validation(Jakarta Validation)은 객체 속성·메서드 인자·반환값 등에 선언한 제약을 검증하는 명세다. Spring MVC의 객체 인자 검증과 메서드 수준 검증은 적용 조건과 예외가 다르다. @Valid 자체는 제약이 아니라 중첩 객체 검증 표시이므로 단순 RequestParam에 붙이는 것만으로 값 제한이 생기지 않는다.
+빈 검증(Bean Validation, Jakarta Validation)은 객체의 필드, 메서드 인자, 반환값에 선언한 제약을 검사하는 명세다. Spring MVC에서 요청 본문 DTO의 필드를 검증하는 경로와 메서드 인자나 반환값에 직접 붙인 제약을 검증하는 경로는 진입 조건과 예외 타입이 다르다.
 
-Spring Boot에서는 `spring-boot-starter-validation` 의존성을 추가해야 Hibernate Validator가 클래스패스에 포함되며, 이 스타터는 기본 스타터에 포함되어 있지 않으므로 명시적으로 추가해야 한다.
+예를 들어 `@Valid`를 붙인 요청 DTO는 그 객체의 제약을 검사한다. 단순 `@RequestParam`에는 `@Valid`만 붙여도 값의 범위가 생기지 않으므로 필요한 제약을 선언한다. 아래 예제는 `spring-boot-starter-validation`을 명시적으로 추가해 Hibernate Validator를 사용한다.
 
 ## 동작 원리 / 구조
 
+그림은 본문 변환에 성공한 뒤 `CreateUserRequest` 객체를 검증하는 경로다. 컨트롤러에 별도 `BindingResult`가 없는 아래 예제의 조건을 따른다.
+
 ```mermaid
 flowchart TD
-    A["@RequestBody DTO 요청"] --> B["HandlerMethodArgumentResolver"]
+    A["POST /users 본문"] --> B["HandlerMethodArgumentResolver<br/>본문을 DTO로 변환"]
     B --> C["@Valid / @Validated 감지"]
     C --> D["LocalValidatorFactoryBean"]
     D --> E["Hibernate Validator 실행"]

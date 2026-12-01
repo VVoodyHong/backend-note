@@ -7,7 +7,9 @@ updated: 2026-12-01
 # Mockito 활용법
 
 ## 핵심 정의
-이 노트는 Mockito 5.20.0 공식 소스를 기준으로 확인했다. Mockito는 협력 객체(collaborator)를 대체할 가짜 객체(mock/spy)를 런타임에 생성해, 의존성을 격리한 상태로 단위 테스트를 작성할 수 있게 해주는 자바 목킹 프레임워크다. 바이트코드 조작(Byte Buddy 기반)으로 인터페이스뿐 아니라 클래스, 최종(final) 클래스/메서드까지 목킹할 수 있는 inline mock maker가 Mockito 5부터 기본 동작으로 통합되어, 과거 별도 의존성이던 `mockito-inline` 아티팩트는 더 이상 필요 없다.
+Mockito는 테스트하는 코드가 외부 API나 저장소 같은 협력 객체(collaborator)에 어떻게 의존하는지 확인할 수 있게 해준다. 테스트에서 실제 호출을 대신할 객체를 만들어 반환값이나 예외를 설정하고, 어떤 인자로 호출됐는지 검증할 수 있다.
+
+이 노트는 Mockito 5.20.0 공식 소스를 기준으로 한다. Mockito 5의 기본 inline mock maker는 Byte Buddy를 사용해 인터페이스뿐 아니라 클래스와 `final` 클래스·메서드도 목킹(mocking)할 수 있다. 기존 `mockito-inline` 아티팩트의 기능은 기본 구현에 포함된다.
 
 ## 동작 원리 / 구조
 

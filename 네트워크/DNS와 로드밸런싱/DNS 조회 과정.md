@@ -7,33 +7,40 @@ updated: 2026-12-01
 # DNS 조회 과정
 
 ## 핵심 정의
-DNS(Domain Name System)는 계층적 이름 공간에 자원 레코드(Resource Record, RR)를 저장하고 조회하는 분산 데이터베이스이자 프로토콜이다. 클라이언트는 `api.example.com`의 IP 주소를 얻기 위해 A·AAAA를, 메일 서버를 찾기 위해 MX를 질의한다. 재귀 리졸버가 답이나 캐시된 결과를 갖고 있지 않으면 루트·TLD·해당 존의 권한 서버를 따라가며 답을 찾는다.
+DNS(Domain Name System)는 도메인 이름의 자원 레코드(Resource Record, RR)를 계층적으로 관리하고 조회하는 분산 시스템이다. 예를 들어 `api.example.com`의 IPv4 주소는 A, IPv6 주소는 AAAA로 질의한다. 메일 서버를 찾을 때는 MX를 질의한다.
 
-DNS 조회(resolution)는 단순히 "이름을 IP로 바꾸는 것"을 넘어, 로드밸런싱(GSLB), 장애 조치(failover), CDN 라우팅 등 인프라 트래픽 제어의 첫 관문 역할을 한다.
+클라이언트의 재귀 리졸버가 캐시에서 답을 찾지 못하면 위임을 따라간다. 루트 서버에서 TLD 서버를, TLD 서버에서 해당 존의 권한 서버를 알아낸 뒤 답을 구한다. 서비스가 어떤 주소로 연결되는지에 관여하므로 로드밸런싱, 장애 조치, CDN 경로에 영향을 준다.
 
 ## 동작 원리 / 구조
 
 ### 조회 흐름
+
+캐시가 적중하면 그 위치에서 답이 돌아온다. 그림의 리졸버가 루트부터 묻는 경로는 위임 캐시도 비어 있다고 가정한다. IPv6 주소가 필요할 때는 AAAA를 조회한다.
 ```mermaid
 sequenceDiagram
-    participant C as 클라이언트(브라우저)
-    participant OS as OS 리졸버 캐시
-    participant R as 재귀 리졸버(ISP/공용 DNS)
-    participant Root as 루트 네임서버
-    participant TLD as TLD 네임서버(.com)
-    participant Auth as 권한 있는(Authoritative) 네임서버
+    participant C as 브라우저
+    participant O as 운영체제 리졸버
+    participant R as 재귀 리졸버
+    participant X as 루트
+    participant T as .com TLD
+    participant A as example.com 권한 서버
 
-    C->>OS: api.example.com 조회
-    OS-->>C: 캐시 있으면 즉시 반환
-    OS->>R: 캐시 없으면 재귀 질의 요청
-    R->>Root: .com 담당 서버는?
-    Root-->>R: TLD 네임서버 주소
-    R->>TLD: example.com 담당 서버는?
-    TLD-->>R: Authoritative 서버 주소
-    R->>Auth: api.example.com의 A/AAAA 레코드는?
-    Auth-->>R: IP 주소 + TTL
-    R-->>OS: 결과 반환(캐시 저장)
-    OS-->>C: IP 반환
+    C->>O: api.example.com의 IPv4 주소 조회
+    alt OS 캐시에 답이 있음
+        O-->>C: 캐시의 주소
+    else OS 캐시에 답이 없음
+        O->>R: A 레코드 재귀 질의
+        alt 재귀 리졸버 캐시에 답이 없음
+            R->>X: 조회
+            X-->>R: .com 권한 서버로 위임
+            R->>T: 조회
+            T-->>R: example.com 권한 서버로 위임
+            R->>A: api.example.com의 A 레코드 조회
+            A-->>R: 주소와 TTL
+        end
+        R-->>O: 찾았거나 캐시한 답
+        O-->>C: IP 반환
+    end
 ```
 
 - **재귀 질의(recursive query)**: 클라이언트 → 재귀 리졸버 구간. 리졸버가 최종 답을 찾을 때까지 대신 여러 서버를 순회한다.

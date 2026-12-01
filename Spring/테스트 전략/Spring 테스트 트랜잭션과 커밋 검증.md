@@ -2,16 +2,15 @@
 category: Spring/테스트 전략
 tags: [spring, testing, transaction]
 aliases: [TestTransaction, 테스트 관리 트랜잭션]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Spring 테스트 트랜잭션과 커밋 검증
 
 ## 핵심 정의
+테스트 관리 트랜잭션(Test-managed Transaction)은 Spring TestContext가 테스트 메서드 실행 전후에 만들고 종료하는 트랜잭션이다. `@Transactional` 테스트는 기본적으로 끝날 때 롤백한다. 서비스 프록시가 여는 [[Transactional 동작 원리|애플리케이션 트랜잭션]]은 서비스 호출의 전파 규칙을 따른다.
 
-테스트 관리 트랜잭션(Test-managed Transaction)은 Spring TestContext가 테스트 메서드 전후에 시작하고 종료하는 트랜잭션이다. 테스트의 `@Transactional`은 기본적으로 종료 시 롤백하여 데이터를 정리한다. 서비스 프록시가 시작하는 [[Transactional 동작 원리|애플리케이션 트랜잭션]]과 관리 주체가 다르다.
-
-자동 롤백으로 통과한 테스트가 실제 커밋, 별도 스레드, 외부 시스템까지 검증한 것은 아니다. 저장 SQL 검증, 커밋 검증, 격리·경합 검증을 나눠 설계한다. 아래 API 설명은 Spring Framework 7.0.9, 웹 테스트 경계는 Spring Boot 4.1.1 기준이다.
+같은 컨텍스트에서 객체를 읽는 것, DB로 SQL을 보내는 것, 커밋 뒤 새 트랜잭션에서 저장 결과를 읽는 것은 각기 다른 검증 지점이다. 별도 스레드나 외부 시스템에는 실제 경계를 확인할 구성이 필요하다. 아래 테스트 API는 Spring Framework 7.0.9, 웹 테스트 경계는 Spring Boot 4.1.1을 기준으로 설명한다.
 
 ## 동작 원리 / 구조
 
@@ -53,7 +52,14 @@ void committedOrderCanBeRead() {
 }
 ```
 
-위 코드는 JPA 서비스·엔티티가 있는 테스트의 경계 예시다. `flagForCommit()`만 호출해서는 즉시 커밋되지 않는다. `start()`는 이전 트랜잭션 종료 후 호출하며 롤백 여부를 테스트의 기본 정책으로 다시 초기화한다.
+같은 주문 ID를 추적하면 코드의 검증 지점이 드러난다.
+
+| 호출이 끝난 시점 | 확인한 사실 |
+|---|---|
+| `entityManager.flush()` | 저장 SQL을 실행했다. 테스트 트랜잭션은 열려 있다. |
+| `flagForCommit()` | 종료 시 커밋하라고 표시했다. |
+| `TestTransaction.end()` 성공 | 첫 테스트 트랜잭션의 변경을 커밋했다. |
+| `start()` 후 `find(Order.class, id)` | 새 트랜잭션에서 같은 ID로 저장 결과를 읽는다. | `flagForCommit()`만 호출해서는 즉시 커밋되지 않는다. `start()`는 이전 트랜잭션 종료 후 호출하며 롤백 여부를 테스트의 기본 정책으로 다시 초기화한다.
 
 ### 문서의 지원 계약과 관찰된 구현을 구분
 

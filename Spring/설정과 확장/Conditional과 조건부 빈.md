@@ -1,24 +1,25 @@
 ---
 category: "Spring/설정과 확장"
 tags: ["spring", "conditional", "bean", "configuration"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Conditional과 조건부 빈
 
 ## 핵심 정의
+`@Conditional`은 Spring Framework 4부터 설정 클래스, `@Bean` 메서드, `@Component` 클래스의 등록에 조건을 붙이는 기능이다. 구현한 `Condition`이 메타데이터와 환경을 평가해 `true`를 반환하면 등록을 계속한다. 어떤 빈이 빠졌다면 조건의 결과와 함께 설정 파싱 또는 빈 등록 중 어느 단계에서 평가했는지 본다.
 
-`@Conditional`은 Spring Framework 4부터 제공되는 메커니즘으로, 특정 조건(`Condition` 인터페이스 구현체의 판정 결과)이 참일 때만 `@Configuration` 클래스나 `@Bean` 메서드, `@Component` 클래스를 컨테이너 등록 대상으로 처리하도록 제어한다. `@Profile`도 내부적으로 `@Conditional(ProfileCondition.class)`로 구현된 메타 애노테이션이며, Spring Boot의 자동 구성(auto-configuration)이 광범위하게 의존하는 `@ConditionalOnClass`, `@ConditionalOnMissingBean` 같은 애노테이션들도 모두 이 메커니즘 위에 만들어진 확장이다. 자동 구성 맥락에서의 구체적인 조건 애노테이션 목록과 활용은 [[자동 구성 원리]]에서 다루고, 이 노트는 `@Conditional`의 일반적인 동작 원리와 직접 커스텀 조건을 만드는 방법에 집중한다.
+`@Profile`은 내부에서 `@Conditional(ProfileCondition.class)`를 사용한다. Spring Boot의 `@ConditionalOnClass`·`@ConditionalOnMissingBean`도 이 메커니즘을 확장한다. Boot의 조건 목록과 사용 시점은 [[자동 구성 원리]]에서 다룬다.
 
 ## 동작 원리 / 구조
 
 ```mermaid
 flowchart TD
-    A["설정 클래스 파싱<br/>ConfigurationClassParser"] --> B{"@Conditional 존재?"}
-    B -->|없음| E[정상 등록]
+    A["조건 대상 처리<br/>아래의 파싱 또는 등록 단계"] --> B{"@Conditional 존재?"}
+    B -->|없음| E[현재 단계 계속 진행]
     B -->|있음| C["Condition.matches(context, metadata) 호출"]
     C -->|true| E
-    C -->|false| D["BeanDefinition 등록 자체를 스킵"]
+    C -->|false| D["조건 대상 제외"]
 ```
 
 `Condition` 인터페이스는 단일 메서드로 구성된다.

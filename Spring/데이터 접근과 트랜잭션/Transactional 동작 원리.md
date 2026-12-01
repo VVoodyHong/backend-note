@@ -8,7 +8,9 @@ updated: 2026-12-01
 # Transactional 동작 원리
 
 ## 핵심 정의
-`@Transactional`은 메서드 실행 전후로 트랜잭션을 시작/커밋/롤백하는 코드를 개발자가 직접 작성하지 않아도 되게 해주는 선언적 트랜잭션 관리(Declarative Transaction Management) 기능이다. Spring은 이를 AOP(Aspect-Oriented Programming) 기반 프록시로 구현한다. 즉 `@Transactional`이 붙은 빈은 실제로는 원본 객체가 아니라, 트랜잭션 처리 로직을 감싼 프록시 객체로 컨테이너에 등록되어 호출된다.
+`@Transactional`은 메서드 호출 주위의 트랜잭션 관리를 선언하는 애노테이션이다. Spring의 기본 프록시 방식에서는 프록시가 전파 규칙에 따라 트랜잭션을 시작하거나 기존 트랜잭션에 참여한다. 대상 메서드 호출이 끝나면 반환값이나 예외와 롤백 규칙을 보고 완료 절차를 진행한다.
+
+같은 객체 안에서 `this`로 다른 메서드를 부르면 프록시의 트랜잭션 처리에 다시 들어가지 않는다. 메서드에 표시된 경계가 실제로 적용되는지는 호출하는 코드가 받은 참조부터 확인한다.
 
 ## 동작 원리 / 구조
 
@@ -65,6 +67,13 @@ sequenceDiagram
 @Transactional(rollbackFor = Exception.class) // 체크 예외에서도 롤백하도록 확장
 public void process() throws IOException { ... }
 ```
+
+새 트랜잭션에서 `process()`를 실행했고, DB에는 쓰기가 있었으며 `IOException`이 메서드 밖으로 나오는 예다. rollback-only 표시나 커밋 오류는 없다고 가정한다.
+
+| 선언 | 쓰기 트랜잭션 결과 | 호출자에게 전달되는 결과 |
+|---|---|---|
+| 기본 `@Transactional` | 커밋 | `IOException` 전파 |
+| 예제의 `rollbackFor = Exception.class` | 롤백 | `IOException` 전파 |
 
 ### Future 반환과 롤백 시점
 

@@ -1,7 +1,7 @@
 ---
 category: "메시지 큐/RabbitMQ"
 tags: ["messaging", "rabbitmq", "exchange", "binding", "routing-key", "amqp"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Exchange와 Queue 바인딩
@@ -14,6 +14,8 @@ RabbitMQ 4.3의 AMQP 0-9-1에서 프로듀서(producer)는 익스체인지(excha
 ## 동작 원리 / 구조
 
 ### 익스체인지 타입별 라우팅 규칙
+
+예를 들어 `order.created` 하나를 발행했을 때 주문 처리 큐와 감사 큐 양쪽에 사본을 보낼 수 있다. 프로듀서는 이벤트의 라우팅 키를 정하고, 각 큐가 그 키를 받을지는 익스체인지의 타입과 바인딩 조건이 결정한다.
 
 | 타입 | 라우팅 기준 | 특징 |
 |---|---|---|
@@ -30,6 +32,12 @@ flowchart LR
     Q1 --> C1[Consumer A]
     Q2 --> C2[Consumer B]
 ```
+
+| 발행한 routing key | `order.*` → order-queue | `order.created.#` → audit-queue |
+|---|---|---|
+| `order.created` | 전달 | 전달 (`#`가 0단어와 일치) |
+| `order.cancelled` | 전달 | 미전달 |
+| `order.created.eu` | 미전달 (`*`는 한 단어) | 전달 |
 
 ### 바인딩의 내구성(durability)
 바인딩은 소스와 대상의 내구성을 따른다. durable 익스체인지와 durable 큐 사이의 바인딩은 fully durable이다. RabbitMQ 문서에서 semi-durable의 대표적인 예는 durable 익스체인지와 transient 큐 사이의 바인딩이다. 양쪽이 transient이면 fully transient다. 재시작 후에도 유지할 익스체인지와 큐를 durable로 선언하고, 큐에 저장된 메시지의 재시작 보존은 발행의 영속성·큐 타입까지 함께 확인한다. RabbitMQ 문서는 semi-durable·transient 바인딩의 향후 지원 제거를 예고한다.

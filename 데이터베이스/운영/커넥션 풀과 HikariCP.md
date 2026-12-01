@@ -2,7 +2,7 @@
 category: "데이터베이스/운영"
 tags: ["database", "connection-pool", "hikaricp", "spring-boot", "jdbc"]
 aliases: ["HikariCP", "Connection Pool"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # 커넥션 풀과 HikariCP
@@ -17,24 +17,21 @@ updated: 2026-11-30
 
 ```mermaid
 sequenceDiagram
-    participant App as 애플리케이션 스레드
-    participant Pool as HikariPool
-    participant DB as Database
-
-    App->>Pool: getConnection()
-    alt 유휴 연결 존재
-        Pool-->>App: 즉시 반환
-    else 풀이 가득 참 (maxPoolSize 도달)
-        Pool->>Pool: connectionTimeout까지 대기
-        alt 타임아웃 내 반납 발생
-            Pool-->>App: 연결 반환
-        else 타임아웃 초과
-            Pool-->>App: SQLTransientConnectionException
-        end
+    participant A as 애플리케이션 스레드
+    participant P as HikariPool
+    participant D as Database
+    A->>P: getConnection()
+    alt 유휴 연결 또는 제한 시간 안에 확보한 연결
+        P-->>A: 연결 프록시 반환
+        A->>D: SQL 실행
+        A->>P: close(), 연결 반납
+    else 풀이 가득 찬 채 connectionTimeout 경과
+        P-->>A: SQLTransientConnectionException
+        Note over A,D: 연결을 얻지 못해 DB에는 SQL이 도달하지 않음
     end
-    App->>DB: 쿼리 실행
-    App->>Pool: close() 호출 (실제 연결은 끊지 않고 풀에 반납)
 ```
+
+대기 시간을 잴 때는 `getConnection()`을 호출한 시점과 실제로 연결을 받은 시점을 구분한다. 그 사이에는 SQL이 아직 시작되지 않았다. 연결을 받은 뒤 오래 점유하는 요청이 많아도 다음 요청은 이 앞 단계에서 기다린다.
 
 정상적인 `Connection.close()`는 실제 TCP 연결을 유지하고 풀에 반납한다. 다만 만료·오류 등으로 폐기 대상이면 물리 연결도 닫힐 수 있다. HikariCP가 프록시로 감싼 커넥션 객체가 `close()` 호출을 가로채 풀에 반납하는 형태로 동작한다. 직접 JDBC 연결을 빌린 코드에서는 `try-with-resources`로 커넥션/스테이트먼트를 닫아야 하며(Spring/JPA가 관리하는 연결은 프레임워크 생명주기를 따른다), 닫지 않으면 풀 고갈(pool exhaustion)로 이어진다.
 

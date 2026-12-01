@@ -7,25 +7,31 @@ updated: 2026-12-01
 # JWT 인증
 
 ## 핵심 정의
-JWT(JSON Web Token)는 JSON 클레임을 전달하는 토큰 형식이다. API에서 흔히 쓰는 서명된 JWS 토큰은 무결성을 검증하지만 암호화된 JWE 형태도 존재한다. 인증에는 서명뿐 아니라 신뢰할 발급자(iss), 대상 API(aud), 만료·사용 시작 시간(exp/nbf), 토큰 용도와 권한을 확인해야 한다. JWT 형식 자체가 세션을 금지하거나 자동 인증을 제공하지는 않는다.
+JWT(JSON Web Token)는 JSON 형식의 클레임을 전달하는 토큰이다. 이 노트의 예는 `header.payload.signature`로 이루어진 서명된 JWS compact 형식이다. API는 서명으로 데이터 변조 여부를 확인한다. 헤더와 페이로드는 Base64URL로 인코딩되므로 읽을 수 있다. 내용을 암호화하는 JWE 형식도 있다.
 
-이 노트는 서명된 JWS compact 형식인 header.payload.signature의 JWT를 다룬다. Base64URL 인코딩은 암호화가 아니므로 header와 payload의 민감 정보는 읽힐 수 있다.
+API가 토큰을 받아들일 때는 신뢰하는 발급자(`iss`), 대상 API(`aud`), 만료와 사용 시작 시간(`exp`·`nbf`), 토큰 용도와 권한을 함께 확인한다. 사용자를 인증하는 절차와 세션 사용 여부는 애플리케이션이 별도로 정한다.
 
 ## 동작 원리 / 구조
 
 ```mermaid
 sequenceDiagram
-    participant C as Client
-    participant S as Auth Server / API
-    C->>S: 로그인 요청 (id/pw)
-    S->>S: 인증 성공, Access Token(JWT) + Refresh Token 발급
-    S-->>C: Access Token, Refresh Token 응답
-    C->>S: API 요청 + Authorization: Bearer {AccessToken}
-    S->>S: BearerTokenAuthenticationFilter가 디코더 검증 후 SecurityContext에 인증 정보 설정
-    S-->>C: 응답
-    Note over C,S: Access Token 만료 시
-    C->>S: Refresh Token으로 재발급 요청
-    S-->>C: 새 Access Token 발급
+    participant C as 클라이언트
+    participant I as 인가 서버
+    participant R as API 리소스 서버
+    C->>I: 로그인·인가 절차
+    I-->>C: Access Token과 Refresh Token 발급
+    C->>R: 요청 + Authorization Bearer Access Token
+    R->>R: 서명·iss·aud·시간 등 검증
+    alt 토큰 검증 성공
+        R->>R: SecurityContext에 인증 정보 설정
+        R-->>C: 인가 정책과 업무 처리에 따른 응답
+    else 토큰 검증 실패
+        R-->>C: 인증 실패 401
+    end
+    opt 토큰을 갱신할 때
+        C->>I: Refresh Token으로 갱신 요청
+        I-->>C: 새 Access Token
+    end
 ```
 
 Spring Security Resource Server의 기본 BearerTokenAuthenticationFilter → AuthenticationManager → JwtAuthenticationProvider → JwtDecoder 경로를 사용할 수 있다. 아래는 Bearer 헤더만으로 인증하는 API 예제다. 지원되는 Boot의 Resource Server 스타터와 issuer/audience 설정이 필요하다.

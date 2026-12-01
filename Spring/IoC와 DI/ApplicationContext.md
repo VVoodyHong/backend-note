@@ -1,28 +1,26 @@
 ---
 category: "Spring/IoC와 DI"
 tags: ["spring", "applicationcontext", "ioc", "container"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # ApplicationContext
 
 ## 핵심 정의
+`ApplicationContext`는 Spring의 IoC(Inversion of Control, 제어의 역전) 컨테이너를 사용하는 기본 인터페이스다. `BeanFactory`가 제공하는 빈 생성·의존성 조립·생명주기 관리에 더해 메시지 국제화, 이벤트 발행·구독, 리소스 로딩, AOP 연동, 프로파일과 속성 조회를 제공한다.
 
-`ApplicationContext`는 Spring IoC 컨테이너의 핵심 인터페이스로, Bean의 생성/조립/생명주기 관리라는 `BeanFactory`의 기본 기능에 더해 국제화(i18n) 메시지 처리, 이벤트 발행/구독, 리소스 로딩, AOP 통합, 환경(profile/property) 추상화 같은 애플리케이션 수준 기능을 통합 제공하는 컨테이너다. Spring Boot 애플리케이션에서 `SpringApplication.run()`이 반환하는 객체가 바로 이 `ApplicationContext`의 구현체이며, 사실상 Spring 애플리케이션 전체의 런타임 실체라고 볼 수 있다.
+Spring Boot에서 `SpringApplication.run()`은 애플리케이션에 맞는 `ApplicationContext` 구현체를 생성해 반환한다. 이 객체가 빈 조회와 이벤트 발행에 쓰이는 진입점이다. 일반 싱글톤 생성 실패가 기동 시점에 드러나는 이유는 아래 초기화 흐름에서 확인한다.
 
 ## 동작 원리 / 구조
 
-`BeanFactory`와 `ApplicationContext`는 상속 관계이며, `ApplicationContext`가 상위 확장이다.
-
-```mermaid
-flowchart TD
-    BF[BeanFactory<br/>Bean 조회/생성 최소 기능] --> AC[ApplicationContext]
-    AC --> AC1[MessageSource<br/>국제화]
-    AC --> AC2[ApplicationEventPublisher<br/>이벤트 발행]
-    AC --> AC3[ResourcePatternResolver<br/>리소스 로딩]
-    AC --> AC4[EnvironmentCapable<br/>프로파일/프로퍼티]
-    AC -. getAutowireCapableBeanFactory .-> AC5[AutowireCapableBeanFactory<br/>내부 BeanFactory 접근]
-```
+| `ApplicationContext`에서 필요한 일 | 관련 계약 |
+|---|---|
+| 빈을 조회하고 컨테이너의 생성 규칙을 활용하기 | `BeanFactory` 계열 |
+| 메시지 코드로 해당 언어의 문구를 읽기 | `MessageSource` |
+| 리스너에 애플리케이션 이벤트 전달하기 | `ApplicationEventPublisher` |
+| 위치 패턴에 맞는 리소스 읽기 | `ResourcePatternResolver` |
+| 활성 프로파일과 설정값을 조회하기 | `EnvironmentCapable` |
+| 내부의 자동 주입 가능 팩토리에 접근하기 | `getAutowireCapableBeanFactory()` |
 
 대표 구현체:
 

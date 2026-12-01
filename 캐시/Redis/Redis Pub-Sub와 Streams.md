@@ -8,7 +8,9 @@ updated: 2026-12-01
 
 ## 핵심 정의
 
-Redis Pub-Sub(`PUBLISH`/`SUBSCRIBE`)는 발행된 메시지를 저장하지 않고 그 순간 구독 중인 클라이언트에게만 즉시 전달하는 fire-and-forget 방식의 메시징 기능이다. Redis Streams(`XADD` 등 `X`로 시작하는 명령군)는 메시지를 메모리의 로그(log) 자료구조에 저장하고 영속화 설정에 따라 디스크에도 보존하며, 컨슈머 그룹(consumer group)을 통해 오프셋(offset) 기반으로 재생(replay)과 처리 확인(acknowledgement)까지 지원하는, Kafka와 유사한 철학의 자료구조다. 둘 다 Redis 안에서 메시징을 구현하는 수단이지만 안정성과 기능 수준이 근본적으로 다르며, Redis Streams가 나중에(Redis 5.0) 도입된 이유 자체가 Pub-Sub의 한계(구독 시점 이전 메시지 유실, 재처리 불가)를 보완하기 위해서다.
+구독자가 잠깐 끊긴 동안 메시지가 하나 발행됐다고 하자. Redis Pub-Sub는 발행 시점에 구독 중인 클라이언트에 전달하므로, 재연결한 구독자는 그 메시지를 되돌려 받을 수 없다.
+
+Redis 5.0에서 도입된 Streams는 `XADD`로 항목을 로그에 저장한다. 항목이 보존돼 있으면 ID를 기준으로 다시 읽을 수 있고, 컨슈머 그룹(consumer group)은 전달했지만 아직 처리 확인(acknowledgement)을 받지 못한 항목을 추적한다. 재시작 뒤의 보존 범위는 Redis 영속화 설정에도 달려 있다.
 
 ## 동작 원리 / 구조
 
@@ -16,15 +18,17 @@ Redis Pub-Sub(`PUBLISH`/`SUBSCRIBE`)는 발행된 메시지를 저장하지 않�
 
 ```mermaid
 sequenceDiagram
-    participant Pub as Publisher
-    participant Redis
-    participant Sub1 as Subscriber A (구독 중)
-    participant Sub2 as Subscriber B (구독 전 종료 상태)
-
-    Sub1->>Redis: SUBSCRIBE channel
-    Pub->>Redis: PUBLISH channel "msg1"
-    Redis-->>Sub1: msg1 전달
-    Note over Sub2: 구독하지 않았으므로 msg1을 영영 받지 못함
+    participant P as Publisher
+    participant R as Redis
+    participant A as 구독자 A
+    participant B as 구독자 B
+    A->>R: SUBSCRIBE orders
+    P->>R: PUBLISH orders msg1
+    R-->>A: msg1
+    B->>R: 연결 복구 후 SUBSCRIBE orders
+    P->>R: PUBLISH orders msg2
+    R-->>A: msg2
+    R-->>B: msg2 (오프라인 중 발행된 msg1은 재생되지 않음)
 ```
 
 - 메시지는 재생 가능한 로그에 저장되지 않는다(전송 대기 출력 버퍼는 존재한다). `PUBLISH` 시점에 채널을 구독 중인 클라이언트에게만 인메모리로 즉시 전달되고 끝난다.
@@ -34,13 +38,19 @@ sequenceDiagram
 ### Streams
 
 ```mermaid
-flowchart LR
-  P[Producer] -->|XADD stream *| S[("Stream (로그, ID 순서로 append-only)")]
-  S -->|XREADGROUP| CG["Consumer Group: order-processing"]
-  CG --> C1[Consumer 1]
-  CG --> C2[Consumer 2]
-  C1 -->|처리 후 XACK로 pending 제거| PEL["PEL (Pending Entries List)"]
-  C2 -->|미처리 시 idle 누적| PEL
+sequenceDiagram
+    participant P as 발행자
+    participant R as Redis Stream과 그룹 G
+    participant A as Consumer A
+    participant B as Consumer B
+    P->>R: XADD orders 1-0 status paid
+    A->>R: XREADGROUP GROUP G A, 새 엔트리 요청
+    R-->>A: 1-0 전달 (G의 PEL 소유자 A)
+    Note over A,R: A가 ACK 전에 종료. 1-0은 pending 상태로 남음.
+    B->>R: 최소 idle 시간 경과 후 XAUTOCLAIM
+    R-->>B: 1-0 회수 (PEL 소유자 B)
+    B->>R: 처리 완료 후 XACK orders G 1-0
+    Note over R: 그룹 G의 PEL에서 제거. 엔트리 자체는 Stream에 남음.
 ```
 
 - 각 엔트리는 `<milliseconds>-<sequence>` 형태의 증가 ID로 추가되며(자동 ID의 앞부분은 서버 시간을 바탕으로 하지만 업무 이벤트 시각과 같다고 보장하지 않음), `XADD`로 추가하고 `XRANGE`/`XREAD`로 구간 조회, 재생이 가능하다.

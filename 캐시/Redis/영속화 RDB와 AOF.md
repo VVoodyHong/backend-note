@@ -8,7 +8,9 @@ updated: 2026-12-01
 
 ## 핵심 정의
 
-Redis는 인메모리 저장소지만 프로세스 재시작이나 장애 후 데이터를 복구할 수 있도록 두 가지 영속화(persistence) 방식을 제공한다. RDB(Redis Database)는 특정 시점의 전체 데이터셋을 바이너리 스냅샷(snapshot)으로 디스크에 저장하는 방식이고, AOF(Append Only File)는 데이터를 변경하는 모든 쓰기 명령을 로그처럼 순차 기록해 재실행(replay)으로 상태를 복원하는 방식이다. 둘은 성능, 복구 정밀도, 파일 크기 측면에서 트레이드오프가 명확히 갈리며, 필요한 손실 허용 범위와 복구 시간에 맞게 단독 또는 함께 사용한다.
+재시작 후 Redis가 어떤 상태로 돌아올지는 디스크에 남긴 기록에 달려 있다. RDB(Redis Database)는 특정 시점의 데이터셋을 스냅샷(snapshot)으로 남긴다. 완료된 스냅샷 이후의 변경은 그 파일만으로 복구할 수 없다.
+
+AOF(Append Only File)는 쓰기로 발생한 변경을 로그에 기록하고, 복구 때 그 기록을 이용해 상태를 재구성한다. 허용할 유실 범위와 복구 시간, 파일 크기·쓰기 비용을 비교해 두 방식을 단독 또는 함께 사용한다.
 
 ## 동작 원리 / 구조
 
@@ -36,14 +38,11 @@ RDB는 키의 TTL을 절대 만료 시각으로 저장한다. Redis 8.12.0에서
 - Redis 7.0부터는 Multi-Part AOF 구조를 사용한다. base 파일(RDB 또는 AOF 포맷의 스냅샷)과 이후의 incremental 파일들을 manifest 파일이 추적하며, rewrite 시 새 incremental 파일로 원자적으로 전환한다.
 
 ```mermaid
-flowchart TD
-  subgraph AOF["Multi-Part AOF 디렉터리"]
-    M[manifest 파일] --> B[base 파일: 스냅샷]
-    M --> I1[incremental 파일 1]
-    M --> I2[incremental 파일 2 -- rewrite 이후]
-  end
-  W[쓰기 명령] -->|append| I2
-  R[BGREWRITEAOF] -->|새 base 생성 + 새 incremental 전환| AOF
+flowchart LR
+    M["manifest가 복구에 사용할 파일과 순서를 지정"] --> B["먼저 base로 기본 상태 복원<br/>RDB 또는 AOF 형식"]
+    B --> I["이어서 manifest에 기록된<br/>incremental 파일을 순서대로 재생"]
+    I --> S["마지막 기록 시점의 상태"]
+    W["새 쓰기 명령"] --> A["현재 활성 incremental에 추가"]
 ```
 
 **RDB + AOF 혼합**

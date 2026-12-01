@@ -7,8 +7,9 @@ updated: 2026-12-01
 # Bean 정의 방법 비교
 
 ## 핵심 정의
+빈 정의(`BeanDefinition`)는 Spring이 어떤 빈을 어떻게 만들지 `BeanFactory`에 전달하는 메타데이터다. XML의 `<bean>`, `@Component`를 찾는 컴포넌트 스캔(component scan), `@Configuration`의 `@Bean` 메서드는 각각 다른 입력에서 이 정의를 만든다.
 
-Spring 컨테이너에 Bean을 등록하는 방법은 XML 설정, `@Component` 계열 애노테이션 + 컴포넌트 스캔(component scan), `@Configuration` + `@Bean`(자바 기반 설정, JavaConfig), `BeanDefinitionRegistryPostProcessor`/`ImportBeanDefinitionRegistrar`를 이용한 프로그래밍적 등록, 그리고 함수형 빈 등록(functional bean registration)까지 여러 가지가 있다. 방식은 다르지만 여기 열거한 정의 기반 방식은 `BeanDefinition`으로 표현되어 `BeanFactory`에 등록된다는 공통 메커니즘 위에서 동작하며, 차이는 "언제, 어떻게 이 메타데이터를 만드는가"에 있다.
+코드로 등록할 때는 `BeanDefinitionRegistryPostProcessor`, `ImportBeanDefinitionRegistrar` 또는 함수형 빈 등록(functional bean registration)을 쓸 수 있다. 이미 작성한 클래스에서 빈 후보를 찾는 경우와 외부 라이브러리 객체의 생성 방법을 지정하는 경우처럼, 어디서 정의를 만들고 언제 등록해야 하는지에 따라 선택이 달라진다.
 
 ## 동작 원리 / 구조
 
@@ -20,7 +21,8 @@ flowchart LR
     D["BeanDefinitionRegistryPostProcessor"] --> M
     E["함수형 등록<br/>GenericApplicationContext.registerBean"] --> M
     M --> F[BeanFactory에 등록]
-    F --> G[싱글톤 인스턴스 생성/캐싱]
+    F -->|지연이 아닌 일반 싱글톤| G[기동 중 인스턴스 생성 및 캐싱]
+    F -->|lazy singleton 또는 prototype 예| H[조회할 때 인스턴스 생성]
 ```
 
 | 방식 | 등록 시점 | 리플렉션 의존 | 조건부 등록 | 특징 |

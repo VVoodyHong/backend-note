@@ -7,8 +7,9 @@ updated: 2026-12-01
 # Bean 생명주기
 
 ## 핵심 정의
+빈 생명주기(lifecycle)는 Spring이 빈을 생성하고 의존성을 주입한 뒤 초기화하고, 관리 범위가 끝나면 소멸을 처리하는 흐름이다. Spring이 호출 시점을 결정하는 방식이 IoC(Inversion of Control, 제어의 역전)이며, 애플리케이션 코드는 콜백을 등록해 그 시점에 필요한 작업을 실행한다.
 
-Bean 생명주기(lifecycle)란 Spring IoC 컨테이너가 Bean 객체를 생성하고, 의존성을 주입하고, 초기화 콜백을 호출한 뒤, 컨테이너 종료 시점에 소멸 콜백을 호출하기까지의 전체 흐름을 말한다. 개발자가 객체 생성/소멸 시점을 직접 제어하지 않고 컨테이너에 위임한다는 점이 IoC(Inversion of Control, 제어의 역전)의 핵심이며, 생명주기 콜백은 이 흐름 중간에 커스텀 로직을 끼워 넣는 확장 지점이다.
+생성자에서는 생성자로 받은 의존성을 사용한다. 그다음 설정되는 필드나 setter 주입 값까지 필요한 초기화는 의존성 주입 후 콜백에서 실행한다. 소멸 콜백의 실행 여부는 빈의 스코프에 따른다.
 
 ## 동작 원리 / 구조
 
@@ -22,9 +23,10 @@ flowchart TD
     D --> E[BeanPostProcessor<br/>초기화 전 처리와 PostConstruct]
     E --> F[초기화 콜백<br/>InitializingBean.afterPropertiesSet → 커스텀 init-method]
     F --> G[BeanPostProcessor<br/>postProcessAfterInitialization]
-    G --> H[Bean 사용 가능 상태]
-    H --> I[컨테이너 종료 신호]
-    I --> J[소멸 콜백<br/>@PreDestroy → DisposableBean.destroy → 커스텀 destroy-method]
+    G --> H[초기화 완료]
+    H -->|관리 싱글톤| I[컨테이너 종료]
+    I --> J["소멸 콜백<br/>@PreDestroy → DisposableBean.destroy → destroy-method"]
+    H -->|프로토타입 반환| P[호출자가 사용 및 정리]
 ```
 
 초기화/소멸 콜백을 여러 방식으로 등록하면 서로 다른 메서드는 어노테이션 → 인터페이스 → 설정 지정 메서드 순서로 호출된다. 같은 메서드를 여러 메커니즘으로 지정했다면 중복 호출하지 않는다. `@PostConstruct` 자체도 초기화 전 BeanPostProcessor 처리 중 실행되고, `ApplicationContextAware` 등 일부 Aware 콜백 역시 후처리기로 실행되므로 위 그림은 일반적인 단계의 요약이다.

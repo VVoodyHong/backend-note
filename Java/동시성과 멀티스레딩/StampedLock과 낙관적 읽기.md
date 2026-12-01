@@ -1,13 +1,15 @@
 ---
 category: "Java/동시성과 멀티스레딩"
 tags: ["java", "stampedlock", "optimistic-read", "concurrency", "lock"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # StampedLock과 낙관적 읽기
 
 ## 핵심 정의
-`StampedLock`(Java 8 도입, `java.util.concurrent.locks`)은 획득·변환에서 받은 스탬프(stamp, `long` 토큰)를 해제·검증에 사용하는 락으로, 쓰기 락(write lock)과 비관적 읽기 락(pessimistic read lock)에 더해 낙관적 읽기(optimistic read)라는 세 번째 모드를 제공한다. 낙관적 읽기는 락을 아예 획득하지 않고 스탬프만 받아 데이터를 읽은 뒤, 그 사이 쓰기가 있었는지를 스탬프 검증(`validate()`)으로 사후 확인하는 방식이라 읽기 작업이 다른 스레드를 블로킹하지 않는다.
+`StampedLock`의 낙관적 읽기(optimistic read)는 읽기 락을 잡지 않고 상태를 읽은 뒤, 그 사이에 쓰기 락이 개입하지 않았음을 확인하고 결과를 쓰는 방식이다. 호출자는 스탬프(stamp)를 받은 뒤 필요한 값을 로컬 변수에 담고 `validate()`로 검사한다. 검증에 실패하면 그 값을 버리고 다시 읽는다.
+
+이 락은 Java 8부터 제공된다. 쓰기 락(write lock)과 읽기 락(pessimistic read lock)도 제공하며, 락을 풀거나 모드를 바꿀 때는 획득 시 받은 `long` 스탬프를 사용한다.
 
 `ReentrantReadWriteLock`과 목적은 비슷하지만(읽기 다수/쓰기 소수 상황에서 처리량 향상), `StampedLock`은 재진입(reentrant)을 지원하지 않고 `Condition`도 없는 대신, 락 자체를 잡지 않는 낙관적 읽기 모드로 더 높은 처리량을 낼 수 있다.
 
@@ -55,16 +57,22 @@ void move(double deltaX, double deltaY) {
 
 ```mermaid
 sequenceDiagram
-    participant R as Reader
+    participant R as 읽는 스레드
     participant L as StampedLock
-    participant W as Writer
-    R->>L: tryOptimisticRead() → stamp
-    R->>R: x, y 읽기 (락 없음)
-    W->>L: writeLock() → 획득, x 변경
+    participant W as 쓰는 스레드
+    R->>L: tryOptimisticRead()로 스탬프 받음
+    R->>R: x와 y를 지역 변수에 복사
+    W->>L: writeLock() 획득
+    W->>W: x와 y 변경
+    W->>L: unlockWrite()
     R->>L: validate(stamp)
-    L-->>R: false (쓰기가 끼어듦)
-    R->>L: readLock()으로 재시도 (폴백)
+    L-->>R: false
+    R->>L: readLock() 획득
+    R->>R: x와 y를 다시 복사
+    R->>L: unlockRead()
 ```
+
+이 예에서는 `validate()` 시점에 쓰기 락이 이미 풀려 있다. 검증은 스탬프를 받은 이후 쓰기 락을 획득한 적이 있는지 확인하므로 읽는 스레드는 이전 복사본을 버린다.
 
 `validate()`는 스탬프 발급 이후 쓰기 락이 한 번이라도 획득되었는지를 확인한다. 쓰기가 있었다면 `false`를 반환하며, 이때 읽은 값은 신뢰할 수 없으므로 결과를 버리고 다시 읽어야 한다. 비관적 읽기로 폴백하거나 횟수를 제한해 낙관적 읽기를 재시도할 수 있다. 이 특성 때문에 낙관적 읽기 구간에서 읽은 필드 값으로 즉시 부수 효과(다른 배열 인덱싱, 외부 호출 등)를 일으키면 안 되고, 로컬 변수에 복사해 `validate()` 통과 후에만 사용해야 한다.
 

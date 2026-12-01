@@ -8,9 +8,9 @@ updated: 2026-12-01
 # JPA 영속성 컨텍스트
 
 ## 핵심 정의
-영속성 컨텍스트(Persistence Context)는 엔티티의 영속 상태와 동일성을 관리하는 단위다. 같은 컨텍스트에서는 같은 엔티티 타입·식별자에 대응하는 관리 인스턴스를 공유한다. EntityManager로 접근하지만 Spring에서 주입받는 EntityManager 참조는 현재 트랜잭션 등에 맞는 실제 EntityManager로 위임하는 프록시일 수 있으므로, 주입 객체 하나가 컨텍스트 하나를 전역 공유한다고 해석하면 안 된다.
+영속성 컨텍스트(Persistence Context)는 어떤 엔티티가 관리 중인지 추적한다. 같은 컨텍스트에서 같은 타입과 ID의 재고를 다시 조회하면 관리 중인 Java 객체를 돌려준다. 이 동일성은 컨텍스트 내부에서 성립한다.
 
-Spring의 일반적인 JpaTransactionManager 구성은 실제 EntityManager를 트랜잭션에 연결한다. OSIV는 요청 범위까지 컨텍스트를 유지할 수 있고 extended 컨텍스트도 있으므로, 영속성 컨텍스트의 생명주기가 언제나 트랜잭션과 일치하는 것은 아니다.
+코드는 `EntityManager`로 컨텍스트에 접근한다. Spring에서 주입받는 `EntityManager`는 현재 트랜잭션 등에 맞는 실제 객체로 연결하는 프록시일 수 있다. `JpaTransactionManager`는 실제 `EntityManager`를 트랜잭션에 연결한다. OSIV(Open Session In View)로 요청 범위까지 열어 두거나 확장 컨텍스트(extended persistence context)를 쓰는 경우에는 컨텍스트와 트랜잭션의 수명이 달라질 수 있다.
 
 ## 동작 원리 / 구조
 
@@ -23,12 +23,13 @@ Spring의 일반적인 JpaTransactionManager 구성은 실제 EntityManager를 �
 ```mermaid
 stateDiagram-v2
     [*] --> 비영속: new Entity()
-    비영속 --> 영속: persist() / find()
+    [*] --> 영속: find() 결과로 받은 객체
+    비영속 --> 영속: persist()
     영속 --> 준영속: detach() / clear() / close()
     영속 --> 삭제: remove()
-    준영속 --> 영속: merge()가 반환하는 관리 복사본
     note right of 준영속
-        merge 원본은 준영속 상태 유지
+        merge()는 다른 관리 객체를 반환
+        원본은 준영속 상태 유지
     end note
     삭제 --> [*]
     준영속 --> [*]
@@ -40,6 +41,20 @@ stateDiagram-v2
 3. **쓰기 지연(Write-Behind)** — 변경을 모아 flush 시 동기화할 수 있다. 진행 중인 트랜잭션에서 Hibernate는 `IDENTITY` 식별자를 얻기 위해 `persist()` 시 INSERT를 실행할 수 있다. `SEQUENCE`는 식별자를 먼저 확보하고 INSERT를 flush까지 미룰 수 있다.
 4. **변경 감지(Dirty Checking)**: Hibernate는 스냅샷 비교 또는 바이트코드 강화에 의한 변경 추적 등으로 관리 엔티티의 변경을 감지해 flush에서 UPDATE를 실행할 수 있다. 실제 방식과 UPDATE 컬럼 구성은 매핑·설정에 따라 다르다.
 5. **지연 로딩(Lazy Loading)의 기반**: 프록시 객체가 실제 데이터를 필요로 하는 시점에 영속성 컨텍스트(정확히는 `EntityManager`)를 통해 초기화된다.
+
+### 같은 재고 ID를 읽고 다시 관리할 때
+
+DB에 `id=1`, `quantity=10`인 `Stock`이 있다. 연관관계 없이 ID를 직접 지정하는 매핑에서, 한 쓰기 트랜잭션과 같은 `EntityManager`로 아래 순서대로 호출한다. 객체가 같은지는 Java 참조 비교인 `==`로 확인한다.
+
+| 호출 순서 | 관리 객체와 필드의 변화 |
+|---|---|
+| `first = em.find(Stock.class, 1L)` 후 같은 ID로 `find()` | 다시 조회해도 `first`가 반환된다. |
+| `em.persist(first)` 후 `em.merge(first)` | `first`는 계속 관리된다. `persist()`는 반환값이 없고, `merge()`는 `first`를 반환한다. |
+| `em.detach(first)` 후 `first.quantity = 8` | `first`는 준영속 상태다. 이 필드 변경은 아직 컨텍스트에 반영되지 않았다. |
+| `current = em.find(Stock.class, 1L)` | `current`는 수량이 10인 새 관리 객체다. 같은 ID를 가진 `first`와 Java 참조가 다르다. |
+| `merged = em.merge(first)` | `merged == current`이고 수량은 8이다. `em.contains(first)`는 여전히 `false`다. |
+
+새 재고를 생성하는 경우에는 `created = new Stock(2L, 5)`를 `em.persist(created)`에 전달한 뒤 `em.find(Stock.class, 2L) == created`가 성립한다. 이 비교는 컨텍스트에서 어떤 객체를 관리하는지 보여 준다. DB 반영과 커밋은 아래에서 구분한다.
 
 ### Flush 시점
 - `commit()` 직전
@@ -53,7 +68,7 @@ Flush는 영속성 컨텍스트를 비우는 것이 아니라 변경 내용을 D
 public void updateName(Long id, String newName) {
     Member member = em.find(Member.class, id); // 영속 상태로 관리 시작, 스냅샷 저장
     member.setName(newName);                   // 필드만 변경, SQL 없음
-    // 메서드 종료 시 트랜잭션 커밋 -> flush -> dirty checking -> UPDATE 실행
+    // 새 쓰기 트랜잭션의 완료 경계에서 flush → 변경 감지 → UPDATE → COMMIT
 }
 ```
 
@@ -112,7 +127,7 @@ AUTO 모드의 쿼리가 변경된 데이터의 영향을 받으면 provider가 
 
 적용 범위: Jakarta Persistence 3.2 및 Hibernate ORM 7.1.36.Final·7.4.5.Final의 flush. INSERT 및 제약 검사 시점은 Spring Data JPA 4.1.1·4.2.0과 H2 2.5.252, 벌크 연산은 Data JPA 4.1.1 기준. JDBC savepoint 예시는 Spring Framework 7.0.9·Hibernate ORM 7.4.5.Final.
 
-- [Jakarta Persistence 3.2](https://jakarta.ee/specifications/persistence/3.2/jakarta-persistence-spec-3.2.html) — 영속 상태·merge·flush·EntityManager 범위, §3.4.3의 롤백 후 상태, §3.10의 2차 캐시 읽기 우회.
+- [Jakarta Persistence 3.2](https://jakarta.ee/specifications/persistence/3.2/jakarta-persistence-spec-3.2.html) — 영속 상태와 EntityManager 범위, §3.3.2의 persist, §3.3.7.1의 merge, flush와 롤백 후 상태, §3.10의 2차 캐시 읽기 우회.
 - [Hibernate ORM User Guide](https://docs.hibernate.org/orm/7.1/userguide/html_single/) — 영속 상태·flushing·식별자 생성과 배치.
 - [Flushing — Hibernate ORM 7.4.5](https://raw.githubusercontent.com/hibernate/hibernate-orm/7.4.5/documentation/src/main/asciidoc/userguide/chapters/flushing/Flushing.adoc) — IDENTITY와 SEQUENCE의 INSERT 시점.
 - [JpaTransactionManager API](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/orm/jpa/JpaTransactionManager.html) — EntityManager 바인딩과 트랜잭션 통합.

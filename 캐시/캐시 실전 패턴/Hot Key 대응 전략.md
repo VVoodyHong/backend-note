@@ -1,13 +1,15 @@
 ---
 category: "캐시/캐시 실전 패턴"
 tags: ["cache", "hot-key", "redis", "redis-cluster", "load-balancing"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Hot Key 대응 전략
 
 ## 핵심 정의
-핫키(hot key)는 특정 캐시 키 하나에 요청이 비정상적으로 집중되는 현상, 또는 그 대상이 되는 키 자체를 가리킨다. 인기 상품 상세, 실시간 랭킹, 유명인의 게시물, 이벤트 쿠폰처럼 특정 데이터에 트래픽이 몰리는 경우 흔히 발생한다. Redis 같은 분산 캐시는 일반적으로 키를 해시 슬롯(hash slot)에 분산해 여러 노드가 부하를 나눠 갖지만, 하나의 키는 항상 하나의 슬롯 프라이머리에 쓰기가 모이므로(복제본에는 사본이 존재) 핫키 트래픽은 클러스터 규모와 무관하게 특정 노드 하나에 집중된다. 이 때문에 클러스터 전체 처리량에는 여유가 있어도 그 노드만 CPU/네트워크 포화로 병목이 되는 것이 핫키 문제의 핵심이다.
+핫키(hot key)는 요청이 집중되는 캐시 키다. 실시간 랭킹 하나를 모두가 조회하면 Redis Cluster 전체의 평균 CPU에는 여유가 있어도 랭킹 키를 읽는 노드의 CPU나 네트워크가 먼저 포화될 수 있다.
+
+클러스터는 키를 해시 슬롯(hash slot)에 분배한다. 한 키의 쓰기는 해당 슬롯의 프라이머리에 모인다. 읽기는 요청을 받는 노드와 복제본 사용 정책에 달려 있으므로, 병목을 찾을 때는 키별 접근 빈도와 노드별 부하를 함께 본다.
 
 ## 동작 원리 / 구조
 
@@ -21,7 +23,7 @@ flowchart TB
         N3["Node C<br/>slot 10923-16383<br/>(hot:ranking 위치: slot 12046)"]
     end
     Req["대량 요청 (전체 트래픽의 30%)"] -->|"모두 동일 키 hot:ranking"| N3
-    Note["Node A, B는 한가한데<br/>Node C만 CPU/네트워크 포화"]
+    N3 --> Note["Node A, B는 한가한데<br/>Node C만 CPU/네트워크 포화"]
 ```
 
 키 단위 샤딩은 "서로 다른 키"들의 부하를 분산할 뿐, "같은 키에 대한 반복 요청"은 절대 분산시키지 못한다. 이것이 일반적인 부하 분산과 핫키 문제가 근본적으로 다른 지점이다.
@@ -35,11 +37,12 @@ flowchart TB
 ### 대응 기법
 
 ```mermaid
-flowchart LR
-    A[핫키 탐지] --> B["로컬 캐시(L1)로 흡수"]
-    A --> C["키 복제(replication)로 여러 노드에 분산"]
-    A --> D["읽기 전용 복제본(read replica)으로 읽기 분산"]
-    A --> E["클라이언트 사이드 캐싱"]
+flowchart TD
+    H["hot:ranking 읽기 집중"] --> Q{"어디에서 읽기 부하를 흡수할까?"}
+    Q -->|앱 프로세스| L["L1 또는 클라이언트 캐시<br/>히트는 Redis에 가지 않음"]
+    Q -->|Redis 서버| R{"같은 물리 키를 읽을까?"}
+    R -->|예| S["그 슬롯을 가진 샤드의 read replica<br/>복제 지연 허용 여부 확인"]
+    R -->|아니오| K["앱이 관리하는 여러 사본 키 중 하나 선택<br/>실제 슬롯 분산과 사본 갱신 확인"]
 ```
 
 **1. 로컬 캐시(L1)로 흡수**
@@ -70,6 +73,18 @@ Redis 복제본(replica)에 읽기 트래픽을 분산해 프라이머리(primar
 
 **4. 클라이언트 사이드 캐싱(client-side caching)**
 Redis 클라이언트가 자체적으로 응답을 캐싱하고, 서버가 무효화가 필요한 키를 클라이언트에 알려주는 방식(Redis의 클라이언트 사이드 캐싱, RESP3 프로토콜의 invalidation push 기능 활용). 애플리케이션 코드 변경 없이 클라이언트 라이브러리 차원에서 핫키 부하를 흡수할 수 있지만, 클라이언트 라이브러리와 Redis 버전의 지원 여부를 사전에 확인해야 한다.
+
+### GEO 인덱스와 검색 결과 캐시
+
+`GEOSEARCH chargers:fra`에 넘기는 중심이나 반경을 바꿔도 클러스터가 해싱하는 키는 `chargers:fra` 하나다. 인덱스 읽기를 여러 노드로 보내려면 **어떤 노드에 같은 데이터가 있는지**를 먼저 구분한다.
+
+| 구성 | 검색 하나를 보낼 곳 | 갱신과 제약 |
+|---|---|---|
+| 샤드의 읽기 복제본 | 해당 슬롯의 프라이머리 또는 그 복제본. 복제본으로 읽는 클라이언트는 연결에 `READONLY`를 설정한다. | 프라이머리에 한 번 쓰면 Redis가 복제한다. 복제본에서 읽은 위치는 갱신보다 늦을 수 있다. |
+| 앱이 전체 인덱스를 여러 키로 복제 | `chargers:fra:0`, `chargers:fra:1` 중 **한 키**를 선택한다. 서로 다른 노드로 나뉘는지는 현재 슬롯 배치로 확인한다. | 충전기를 추가·이동·삭제할 때 앱이 모든 사본을 갱신한다. 일부만 성공하면 같은 검색이라도 선택한 키에 따라 결과가 달라진다. |
+| 앱이 지역별로 데이터를 분할 | 검색 원과 겹치는 **모든 지역 키**를 조회한 뒤 결과를 병합하고 거리순으로 정렬한다. | 각 키에는 해당 지역의 충전기만 있다. 중심이 속한 한 지역에서만 찾으면 경계 너머의 충전기를 놓친다. |
+
+**검색 결과**를 캐싱할 때는 기준이 달라진다. [[Redis 자료구조#GEO 반경 검색에서 후보와 거리 판정|충전기 세 곳 예제]]의 같은 중심에서 반경 1 km 결과는 `[A, B]`, 0.5 km 결과는 `[A]`다. 최종 목록을 그대로 재사용할 키에는 인덱스·중심 좌표·반경과 결과를 바꾸는 필터·정렬·개수 제한을 반영한다. 위치 갱신의 허용 지연에 맞춰 결과를 만료하거나 무효화한다. 주변 사용자를 한 격자로 묶어 재사용하려면 검색 원을 모두 덮는 후보 목록을 캐싱하고, 응답 시 실제 중심과 반경으로 다시 걸러낸다.
 
 ## 실무 관점
 - **탐지가 선행되어야 한다**: 핫키 대응은 "어떤 키가 핫키인지"를 먼저 알아야 시작된다. 사후 장애 대응으로 `--hotkeys`나 `HOTKEYS` 명령을 그때 처음 돌리기보다, 평상시 모니터링 대시보드에 노드별 CPU/네트워크 불균형 지표를 두고 특정 노드만 튀는 패턴을 조기에 감지하는 것이 이상적이다.
@@ -116,5 +131,6 @@ Redis 클라이언트가 자체적으로 응답을 캐싱하고, 서버가 무�
 - [HOTKEYS STOP](https://redis.io/docs/latest/commands/hotkeys-stop/) · [Redis 8.10.2 hotkeys.c](https://github.com/redis/redis/blob/8.10.2/src/hotkeys.c#L466-L507) — 종료 후 결과 보존, 인스턴스별 세션의 조회.
 - [Client-side Caching Reference](https://redis.io/docs/latest/develop/reference/client-side-caching/) — Redis 6.0+: tracking·무효화·연결 단절 시 캐시 처리.
 - [Redis Cluster Specification](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/) — 슬롯과 노드 분배, 단일 키의 확장 제약, Hash tags 절의 같은 슬롯 배치와 다중 키 제약.
+- [READONLY](https://redis.io/docs/latest/commands/readonly/) · [GEOSEARCH](https://redis.io/docs/latest/commands/geosearch/) — Redis Cluster 3.0+ 복제본 연결의 읽기·지연 허용 범위, Redis 6.2+ 단일 GEO 키의 검색 조건.
 - [Scaling Memcache at Facebook](https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf) — NSDI 원 논문, hot key·클라이언트 부하 및 복제 설계.
 - [Redis 8.10.2 cluster.h](https://github.com/redis/redis/blob/8.10.2/src/cluster.h) — keyHashSlot의 중괄호 내부 해싱 규칙.

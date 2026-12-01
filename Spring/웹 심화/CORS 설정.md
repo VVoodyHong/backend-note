@@ -8,8 +8,9 @@ updated: 2026-12-01
 # CORS 설정
 
 ## 핵심 정의
+교차 출처 리소스 공유(Cross-Origin Resource Sharing, CORS)는 브라우저에서 다른 출처의 응답을 스크립트에 공개할지 정한다. 출처(origin)는 스킴·호스트·포트로 비교한다. 브라우저는 응답 헤더를 검사하고, 사전 요청(preflight)이 필요한 경우 실제 요청 전에 전송 허용 여부도 확인한다.
 
-CORS(Cross-Origin Resource Sharing)는 다른 출처(origin: scheme·host·port)의 응답을 브라우저 스크립트가 읽을 수 있는지 HTTP 헤더로 제어한다. 일부 요청은 사전 요청(preflight)으로 실제 전송 허용 여부도 검사하지만, 단순 요청은 서버에 먼저 도달할 수 있다. 따라서 CORS는 인증·인가나 CSRF 방어를 대체하지 않는다. Spring MVC는 CrossOrigin·addCorsMappings·CorsFilter로 구성한다.
+사전 요청이 필요 없는 요청은 서버에 도달한 뒤 브라우저가 응답을 차단할 수 있다. 서버의 인증·인가와 CSRF 방어는 실제 요청에서 따로 적용한다. Spring MVC에서는 `@CrossOrigin`, `addCorsMappings()`, `CorsFilter`로 적용 범위를 설정한다.
 
 ## 동작 원리 / 구조
 
@@ -17,12 +18,17 @@ CORS(Cross-Origin Resource Sharing)는 다른 출처(origin: scheme·host·port)
 
 ```mermaid
 sequenceDiagram
-    participant Browser
-    participant Server
-    Browser->>Server: OPTIONS /api/users (Preflight)<br/>Origin, Access-Control-Request-Method,<br/>Access-Control-Request-Headers
-    Server-->>Browser: 200 OK<br/>Access-Control-Allow-Origin,<br/>Access-Control-Allow-Methods,<br/>Access-Control-Allow-Headers,<br/>Access-Control-Max-Age
-    Browser->>Server: 실제 요청 (POST /api/users)<br/>Origin
-    Server-->>Browser: 200 OK<br/>Access-Control-Allow-Origin
+    participant B as app.example.com의 브라우저
+    participant S as API 서버
+    B->>S: OPTIONS /api/users<br/>Origin: https://app.example.com<br/>Access-Control-Request-Method: POST<br/>Access-Control-Request-Headers: content-type
+    S-->>B: 프리플라이트 응답<br/>Access-Control-Allow-* 헤더 검사
+    alt 출처·메서드·헤더 검사를 통과
+        B->>S: POST /api/users<br/>Origin https://app.example.com<br/>Content-Type application/json
+        S-->>B: 실제 HTTP 응답
+        B->>B: 응답의 CORS 헤더를 검사해 스크립트 공개 여부 결정
+    else 프리플라이트 검사를 통과하지 못함
+        Note over B,S: 브라우저가 POST를 보내지 않음
+    end
 ```
 
 단순 요청(Simple Request, GET/HEAD/POST 중 표준 헤더·`Content-Type: application/x-www-form-urlencoded`/`multipart/form-data`/`text/plain` 조합)은 프리플라이트 없이 바로 전송되지만, `application/json` 바디를 쓰는 대부분의 REST API 호출이나 커스텀 헤더(예: `Authorization`)를 포함한 요청은 프리플라이트 대상이다. 프리플라이트는 `OPTIONS` 메서드로 먼저 서버에 허용 여부를 묻고, 서버가 허용 헤더를 응답해야 브라우저가 실제 요청을 전송한다.

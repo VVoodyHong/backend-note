@@ -7,19 +7,24 @@ updated: 2026-12-01
 # QueryDSL과 동적 쿼리
 
 ## 핵심 정의
-Querydsl은 자바 코드로 타입 안전(type-safe)하게 쿼리를 작성하는 도구다. 애노테이션 프로세서가 엔티티의 Q타입 소스를 생성하고 컴파일하며, 애플리케이션은 이 클래스로 실행 시점에 조건을 조립한다. 문자열 속성명 대신 생성된 필드를 참조해 리팩터링 오류를 컴파일 단계에서 발견할 수 있다.
+Querydsl은 Java 코드로 타입 안전(type-safe)한 쿼리를 작성하는 도구다. 애노테이션 프로세서는 빌드 중 엔티티에서 `QMember` 같은 Q타입 소스를 만든다. 실행 시에는 코드가 이 클래스의 필드를 써서 조회 조건을 조립한다. 엔티티 속성 이름이 바뀌면 해당 필드를 쓰던 곳을 컴파일 단계에서 찾을 수 있다.
 
-Spring Data JPA 4.1.1 공식 문서는 원본 com.querydsl과 OpenFeign 포크 io.github.openfeign.querydsl의 설정을 모두 안내하며 포크 연동을 best-effort로 지원한다. 원본의 Jakarta 대응 classifier와 포크의 classifier가 다르므로 groupId만 바꾸면 안 된다. 선택한 배포판의 릴리스·Java/JPA 호환성을 확인하고 버전을 고정한다.
+Spring Data JPA 4.1.1 공식 문서는 원본 `com.querydsl`과 OpenFeign 포크 `io.github.openfeign.querydsl` 설정을 함께 다루며 포크 연동을 best-effort 범위로 지원한다. 배포판을 고를 때는 groupId와 Jakarta 대응 classifier, Java와 JPA 호환 버전을 함께 확인한다.
 
 ## 동작 원리 / 구조
 
 ### Q타입 생성 과정
 ```mermaid
-flowchart LR
-    A["@Entity 클래스"] --> B["APT/annotationProcessor\n(querydsl-apt)"]
-    B --> C["QMember, QTeam 등\nQ타입 소스 생성 (build 시점)"]
-    C --> D["JPAQueryFactory로\n쿼리 조립"]
-    D --> E["JPQL 생성 → Hibernate가\nSQL로 변환·실행"]
+flowchart TD
+    subgraph Build["빌드 시점"]
+        A["@Entity 클래스"] --> B["annotationProcessor<br/>querydsl-apt"]
+        B --> C["QMember·QTeam 생성 및 컴파일"]
+    end
+    subgraph Runtime["요청 실행 시점"]
+        D["JPAQueryFactory<br/>입력에 맞는 조건 조립"] --> E["JPQL"]
+        E --> F["Hibernate가 SQL로 변환 및 실행"]
+    end
+    C -->|생성된 타입을 코드에서 참조| D
 ```
 
 Gradle 기준 설정 예시(OpenFeign 포크, querydslVersion은 프로젝트에서 호환성을 검증한 버전으로 정의):

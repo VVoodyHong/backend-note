@@ -7,7 +7,9 @@ updated: 2026-12-01
 # String 연산과 StringBuilder 최적화
 
 ## 핵심 정의
-`String`은 불변(immutable) 객체이므로 런타임 문자열 연결(concatenation)은 새 결과를 만들지만, 상수 표현식은 컴파일 시점에 접힐 수 있고 JIT이 중간 할당을 제거할 수도 있다. `StringBuilder`(비동기화 버전, 즉 스레드 안전을 보장하지 않는 버전)와 `StringBuffer`(동기화 버전)는 내부에 가변(mutable) 문자 배열(`byte[]`, 컴팩트 스트링 기준)을 유지하며 `append()`로 값을 누적한 뒤 마지막에 한 번만 `String`으로 변환하는 방식으로 불필요한 중간 객체 생성을 없앤다. (여기서 "비동기화"는 락을 걸지 않는다는 뜻으로, 논블로킹 I/O 등에서 말하는 "비동기(asynchronous)" 실행 모델과는 무관하다.)
+런타임에 `String`을 연결(concatenation)하면 새 문자열 결과가 생긴다. `String`이 불변(immutable)이기 때문이다. 컴파일러는 상수 표현식을 미리 계산할 수 있고, JIT는 실행 중 필요 없는 중간 할당을 제거할 수 있다.
+
+반복해서 조각을 붙일 때는 `StringBuilder`의 가변(mutable) 내부 배열에 `append()`로 누적하고 마지막에 `String`을 만든다. `StringBuffer`는 동기화를 제공한다. 컴팩트 스트링을 사용하는 구현에서 내부 배열은 `byte[]`다.
 
 자바 9부터는 컴파일러가 `+` 연산자 기반 문자열 연결을 `invokedynamic`과 `StringConcatFactory`를 이용한 방식으로 번역하기 때문에(JEP 280), 단순 반복이 없는 한 줄짜리 `+` 연결은 더 이상 수동으로 `StringBuilder`로 바꿀 필요가 없다. 다만 반복문 내부의 문자열 누적은 여전히 명시적인 `StringBuilder` 사용이 유리하다.
 

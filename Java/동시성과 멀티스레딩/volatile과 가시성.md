@@ -7,21 +7,24 @@ updated: 2026-12-01
 # volatile과 가시성
 
 ## 핵심 정의
-`volatile`은 같은 변수의 쓰기와 이후 읽기 사이에 가시성·순서를 보장하는 키워드다. CPU 캐시를 우회해 매번 DRAM에 접근하거나 물리적으로 즉시 전파하라는 명령은 아니다. 자바 메모리 모델(Java Memory Model, JMM) 관점에서는 `volatile` 쓰기가 happens-before 관계를 형성해 가시성(visibility)과 명령어 재정렬(instruction reordering)에 제약을 주고, 단일 volatile 읽기·쓰기의 원자성(atomicity)은 보장하지만 `++` 같은 복합 연산은 원자적으로 만들지 않는다.
+`volatile`은 한 스레드의 쓰기를 같은 변수를 이후에 읽는 다른 스레드에 보이게 하는 데 쓴다. 예를 들어 데이터를 저장한 뒤 `volatile` 완료 플래그를 `true`로 바꾸면, 다른 스레드는 그 `true` 값을 관찰한 뒤 먼저 저장한 데이터도 볼 수 있다.
 
-즉 `volatile`은 "값을 최신으로 보이게" 하는 도구이지 "동시에 하나만 접근하게" 하는 도구가 아니다. 이 차이를 혼동하면 여전히 경쟁 상태(race condition)가 발생한다.
+가시성(visibility)과 명령어 순서는 자바 메모리 모델(Java Memory Model, JMM)의 happens-before 규칙을 따른다. JVM과 CPU는 정해진 관찰 결과를 만족하도록 구현한다. 단일 읽기와 쓰기는 원자적이지만, `count++`는 읽기·계산·쓰기가 이어지는 복합 연산이다.
+
+두 스레드가 `count++`의 첫 단계에서 같은 값을 읽으면 한쪽 갱신이 사라지는 경쟁 상태(race condition)가 생길 수 있다.
 
 ## 동작 원리 / 구조
 
+아래 `running` 예시에서 작업 스레드가 중단 신호를 확인하는 순서다.
+
 ```mermaid
 sequenceDiagram
-    participant T1 as Thread A
-    participant MM as volatile 동기화 순서
-    participant T2 as Thread B
-    T1->>MM: flag = true (volatile write)
-    Note over MM: happens-before 관계 성립
-    T2->>MM: flag 읽기 (volatile read)
-    MM-->>T2: true (해당 쓰기 이후 읽기, 재쓰기 없음)
+    participant S as 중단을 요청하는 스레드
+    participant W as 작업 스레드
+    W->>W: running 읽기, true라면 계속 작업
+    S->>S: stop()에서 running = false 쓰기
+    Note over S,W: 이후 같은 volatile 변수에서 중단 신호를 확인
+    W->>W: running에서 false를 읽고 반복 종료
 ```
 
 동기화 없이 공유 변수를 읽을 때는 JIT가 값을 레지스터에 유지하거나 명령을 재배치할 수 있다. 다른 스레드의 쓰기를 언제 관찰하는지는 JMM의 동기화 관계로 판단한다. `volatile`은 다음을 강제한다.

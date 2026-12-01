@@ -1,23 +1,25 @@
 ---
 category: "Spring/API 설계와 문서화"
 tags: ["spring", "hateoas", "rest", "hypermedia", "spring-mvc"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Spring HATEOAS
 
 ## 핵심 정의
-HATEOAS(Hypermedia As The Engine Of Application State)는 REST 아키텍처 제약 중 하나로, 클라이언트가 리소스 URL을 미리 하드코딩하지 않고 서버가 응답에 포함한 링크(`_links`)를 따라가며 다음 가능한 동작을 발견하도록 하는 설계 원칙이다. Spring HATEOAS는 이 원칙을 직접 작성하는 `@RestController` 위에서 구현할 수 있도록 `RepresentationModel`, `EntityModel`, `CollectionModel`, `Link`, `WebMvcLinkBuilder` 같은 빌더 API를 제공하는 독립 라이브러리다. 자동으로 리포지토리를 노출하는 [[Spring Data REST]]와 달리, 개발자가 직접 만든 컨트롤러/서비스 계층 응답에 하이퍼미디어 링크를 수동으로 붙이는 방식이라는 점이 핵심 차이다.
+HATEOAS(Hypermedia As The Engine Of Application State)는 REST 응답에 다음에 사용할 수 있는 리소스와 동작의 링크를 포함하는 제약이다. 예를 들어 회원 응답에 자기 주소인 `self`와 주문 목록인 `orders`의 링크가 있으면, 클라이언트는 다음 URL을 조립할 필요 없이 관계 이름을 보고 링크를 따른다.
+
+직접 작성한 `@RestController`에서는 Spring HATEOAS의 `EntityModel`·`CollectionModel`로 응답 데이터를 감싸고, `Link`·`WebMvcLinkBuilder`로 링크를 붙인다. 공통 타입은 `RepresentationModel`이다. 저장소 자체를 HTTP로 노출하는 경로는 [[Spring Data REST]]에서 다룬다.
 
 ## 동작 원리 / 구조
 
 ```mermaid
 flowchart LR
-    A["Service 결과 (Member 도메인 객체)"] --> B["RepresentationModelAssembler\n.toModel()"]
-    B --> C["EntityModel<MemberDto>\n+ Link(self, orders 등)"]
-    C --> D["CollectionModel 또는 PagedModel\n(페이징 메타데이터와 링크 별도 조립)"]
-    D --> E["HAL/HAL-FORMS/Collection+JSON\nJSON 직렬화"]
-    E --> F["클라이언트: _links 파싱 후\n다음 요청 URL 결정"]
+    A["Service 결과<br/>MemberDto"] --> B["EntityModel&lt;MemberDto&gt;<br/>self, orders 링크"]
+    B -->|단건 요청| Hal["HAL 응답"]
+    B -->|목록의 각 항목| C["CollectionModel 또는 PagedModel<br/>목록·페이지의 링크 조립"]
+    C --> Hal
+    Hal --> D["클라이언트가 orders 관계를 찾아<br/>href로 다음 요청"]
 ```
 
 - `WebMvcLinkBuilder.linkTo(methodOn(MemberController.class).getMember(id)).withSelfRel()`처럼 실제 컨트롤러 메서드 시그니처를 참조해 링크를 만들기 때문에, 컨트롤러 매핑 경로가 바뀌면 링크도 자동으로 따라 바뀐다. 문자열로 URL을 직접 조립하지 않아도 된다.

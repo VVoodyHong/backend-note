@@ -2,13 +2,15 @@
 category: "데이터베이스/트랜잭션과 동시성 제어"
 tags: ["database", "mvcc", "동시성제어", "transaction", "스냅샷격리"]
 aliases: ["Multi-Version Concurrency Control", "다중 버전 동시성 제어"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # MVCC
 
 ## 핵심 정의
-MVCC(Multi-Version Concurrency Control, 다중 버전 동시성 제어)는 하나의 데이터 행에 대해 여러 버전을 동시에 유지함으로써, 읽기 트랜잭션이 쓰기 트랜잭션을 기다리지 않고(또는 그 반대도) 각자 자신에게 유효한 시점의 스냅샷을 읽을 수 있게 하는 동시성 제어 기법이다. "읽기는 쓰기를 블로킹하지 않고, 쓰기는 읽기를 블로킹하지 않는다"는 것이 핵심 목표이며, PostgreSQL과 MySQL InnoDB, Oracle 등 대부분의 현대 RDBMS가 채택하고 있다.
+MVCC(Multi-Version Concurrency Control, 다중 버전 동시성 제어)는 같은 행의 여러 버전 중 조회의 스냅샷에서 보이는 버전을 고르는 기법이다. 다른 트랜잭션이 잔액을 100에서 80으로 바꾸는 중이라도 일반 조회는 이전 버전 100을 읽을 수 있다. 어느 버전이 계속 보이는지는 격리 수준과 스냅샷 시점에 달려 있다.
+
+PostgreSQL, MySQL InnoDB, Oracle 등이 이 방식을 사용한다. 조회를 위해 쓰기가 끝날 때까지 기다리는 일을 줄이지만, 같은 행에 대한 동시 쓰기나 잠금 조회는 여전히 대기할 수 있다.
 
 락 기반 동시성 제어가 "충돌 가능성이 있는 접근을 미리 막는" 방식이라면, MVCC는 "각 트랜잭션에게 서로 다른 버전을 보여줘서 애초에 충돌할 필요가 없게 만드는" 방식에 가깝다.
 
@@ -21,16 +23,17 @@ DBMS마다 버전을 저장하는 위치가 다르다.
 
 ```mermaid
 sequenceDiagram
-    participant T1 as 트랜잭션 T1 (읽기, RR)
-    participant Row as 데이터 행
-    participant T2 as 트랜잭션 T2 (쓰기)
-
-    T1->>Row: BEGIN 후 첫 일반 SELECT, 스냅샷 고정
-    T2->>Row: UPDATE 실행, 변경 버전 생성
-    T2->>Row: COMMIT
-    T1->>Row: SELECT 실행
-    Row-->>T1: 고정 스냅샷에 보이는 이전 버전 반환
-    Note over T1,T2: PostgreSQL: 이전 튜플이 heap에 남아있음<br/>MySQL: undo log로 이전 버전 재구성
+    participant T1 as T1 (REPEATABLE READ)
+    participant R as 잔액 행
+    participant T2 as T2
+    T1->>R: 첫 일반 SELECT, 스냅샷 확정
+    R-->>T1: 100
+    T2->>R: 100을 80으로 UPDATE 후 COMMIT
+    T1->>R: 같은 트랜잭션에서 일반 SELECT
+    R-->>T1: 이전 스냅샷에 보이는 100
+    T1->>R: T1 종료 후 새 트랜잭션에서 SELECT
+    R-->>T1: 새 스냅샷에 보이는 80
+    Note over T1,T2: PostgreSQL은 heap의 이전 튜플을 읽고 InnoDB는 필요할 때 undo로 이전 버전을 구성한다.
 ```
 
 스냅샷 가시성(visibility)은 단순히 `생성 ID ≤ 내 ID`로 정해지지 않는다. 생성·삭제 트랜잭션의 커밋 여부, 스냅샷 당시 활성 트랜잭션 집합, 자신의 변경 등을 함께 판단한다. 나보다 먼저 시작했어도 스냅샷 당시 미커밋인 변경은 보이지 않을 수 있다.

@@ -8,10 +8,9 @@ updated: 2026-12-01
 # JPA 낙관적 락과 비관적 락
 
 ## 핵심 정의
+두 트랜잭션이 같은 재고를 읽고 수정할 때, 낙관적 락(Optimistic Locking)은 저장 시점에 읽었던 버전을 검사해 오래된 갱신을 발견한다. 비관적 락(Pessimistic Locking)은 보호할 행의 DB 잠금을 획득해 경쟁 갱신을 기다리게 한다. JPA에서는 `@Version`으로 버전 검사를 표현하고 `LockModeType`으로 잠금 모드를 지정한다. 실제 SQL과 잠금 범위는 구현체와 DB가 결정한다.
 
-낙관적 락(Optimistic Locking)은 엔티티의 버전 등을 비교해 다른 트랜잭션이 먼저 바꾼 데이터를 덮어쓰는 충돌을 검출한다. 비관적 락(Pessimistic Locking)은 DB 잠금을 획득해 경쟁하는 갱신을 조율한다. JPA는 `@Version`과 `LockModeType`으로 이를 표현하고 실제 SQL·잠금 범위는 구현체와 DB에 위임한다.
-
-낙관적 락도 UPDATE 실행 중에는 DB의 쓰기 잠금을 사용할 수 있다. 두 방식은 “DB 잠금을 전혀 쓰는가”보다 충돌을 언제 확인하고 어떻게 처리하는가로 구분한다. DB 잠금 자체는 [[락의 종류]], 격리 수준은 [[트랜잭션 격리 수준]]에서 다룬다.
+낙관적 락을 사용한 UPDATE도 실행 중 DB 쓰기 잠금을 얻을 수 있다. 아래 재고 예시에서는 잠금으로 기다리는 시간과 업데이트 결과가 달라지는 시점을 함께 본다. 잠금과 격리의 기본 동작은 [[락의 종류]], [[트랜잭션 격리 수준]]에서 다룬다.
 
 ## 동작 원리 / 구조
 
@@ -40,7 +39,28 @@ SET quantity = ?, version = ?
 WHERE id = ? AND version = ?;
 ```
 
-두 트랜잭션이 같은 버전을 읽었다면 먼저 반영한 쪽 이후의 오래된 갱신은 충돌한다. 예외는 API 호출·flush·commit 때 드러날 수 있다. 표준 `OptimisticLockException`은 트랜잭션을 rollback-only로 만든다. Spring 경계에서는 예외 변환으로 다른 상위 예외 타입이 보일 수도 있다.
+다른 트랜잭션이 먼저 버전 변경을 커밋하면 이전 버전을 조건으로 실행한 갱신은 0행을 바꾼다. JPA의 버전 검사 실패는 API 호출·flush·commit 때 드러날 수 있다. 표준 `OptimisticLockException`은 트랜잭션을 rollback-only로 만든다. Spring 경계에서는 예외 변환으로 다른 상위 예외 타입이 보일 수도 있다.
+
+#### 같은 재고 행에서 커밋과 롤백
+
+PostgreSQL 18의 `READ COMMITTED`에서 두 트랜잭션 T1과 T2가 재고 1번의 수량 10과 버전 0을 읽었다고 하자. T1이 위 UPDATE로 수량을 9, 버전을 1로 바꾸고 트랜잭션을 열어 두면 행 잠금이 유지된다. T2가 같은 행에 `WHERE id = 1 AND version = 0`으로 UPDATE를 보내면 T1이 끝날 때까지 대기한다.
+
+| T1의 종료 | 대기에서 풀린 T2의 UPDATE |
+|---|---|
+| `COMMIT` | PostgreSQL이 버전 1인 행에서 조건을 다시 검사한다. 조건이 맞지 않아 0행을 바꾸며, JPA 경로에서 낙관적 락 충돌이 발생한다. |
+| `ROLLBACK` | 행은 수량 10과 버전 0으로 돌아온다. T2의 조건이 맞아 1행을 바꾼다. |
+
+#### 재고 두 행에서 교착 상태가 되는 순서
+
+새 트랜잭션을 시작하고 재고 1번과 2번 모두 버전 0에서 출발한다.
+
+| 시점 | T1 | T2 |
+|---|---|---|
+| 각자 첫 UPDATE를 실행 | 재고 1번 잠금을 보유 | 재고 2번 잠금을 보유 |
+| T1이 재고 2번 UPDATE 요청 | 1번을 쥔 채 T2를 기다림 | 2번 계속 보유 |
+| T2가 재고 1번 UPDATE 요청 | T2를 기다림 | 2번을 쥔 채 T1을 기다림 |
+
+두 트랜잭션의 상대 대기가 순환하면 PostgreSQL이 하나를 중단해 교착 상태를 해소한다. 같은 행만 갱신한 앞 사례에는 T2에서 T1으로 향하는 대기 하나만 있었다.
 
 ### 잠금 모드 선택
 
@@ -101,7 +121,7 @@ Jakarta Persistence 3.2의 기본 범위(`PessimisticLockScope.NORMAL`)에서는
 
 ## 참고 자료
 
-적용 범위: Jakarta Persistence 3.2, Spring Data JPA 4.1의 @Lock, Hibernate ORM 7.1.36.Final·7.4.5.Final의 버전 증가·벌크 갱신.
+적용 범위: Jakarta Persistence 3.2, Spring Data JPA 4.1의 @Lock, Hibernate ORM 7.1.36.Final·7.4.5.Final의 버전 증가·벌크 갱신, PostgreSQL 18의 `READ COMMITTED`와 행 잠금.
 
 - [Jakarta Persistence 3.2 §3.5·§4.11](https://jakarta.ee/specifications/persistence/3.2/jakarta-persistence-spec-3.2.html) — 버전 검사·`NORMAL`과 `EXTENDED`의 잠금 범위·예외·timeout 힌트·벌크 갱신.
 - [Spring Data JPA Locking](https://docs.spring.io/spring-data/jpa/reference/jpa/locking.html) — 조회 메서드와 CRUD 재정의의 잠금 모드.
@@ -109,3 +129,5 @@ Jakarta Persistence 3.2의 기본 범위(`PessimisticLockScope.NORMAL`)에서는
 - [Hibernate ORM 7.1 Locking](https://docs.hibernate.org/orm/7.1/userguide/html_single/Hibernate_User_Guide.html#locking) — 낙관적·비관적 잠금과 provider 구현.
 - [OptimisticForceIncrementLockingStrategy 7.4.5 소스](https://raw.githubusercontent.com/hibernate/hibernate-orm/7.4.5/hibernate-core/src/main/java/org/hibernate/dialect/lock/OptimisticForceIncrementLockingStrategy.java), [PessimisticForceIncrementLockingStrategy 7.4.5 소스](https://raw.githubusercontent.com/hibernate/hibernate-orm/7.4.5/hibernate-core/src/main/java/org/hibernate/dialect/lock/PessimisticForceIncrementLockingStrategy.java) — 버전 증가를 실행하는 시점.
 - [DynamicUpdate 7.4.5 소스](https://raw.githubusercontent.com/hibernate/hibernate-orm/7.4.5/hibernate-core/src/main/java/org/hibernate/annotations/DynamicUpdate.java) — 수정한 열을 반영하는 UPDATE 생성.
+- [PostgreSQL 18 — Transaction Isolation](https://www.postgresql.org/docs/18/transaction-iso.html#XACT-READ-COMMITTED) — 대기 중인 UPDATE의 조건 재검사와 선행 트랜잭션 종료에 따른 결과.
+- [PostgreSQL 18 — Explicit Locking](https://www.postgresql.org/docs/18/explicit-locking.html#LOCKING-DEADLOCKS) — 행 갱신 순서와 교착 상태 감지.

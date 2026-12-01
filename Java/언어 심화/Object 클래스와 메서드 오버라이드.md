@@ -7,7 +7,9 @@ updated: 2026-12-01
 # Object 클래스와 메서드 오버라이드
 
 ## 핵심 정의
-`java.lang.Object`는 모든 클래스의 최상위 부모로, `equals()`/`hashCode()` 외에도 `toString()`, `clone()`, `getClass()`, `wait()`/`notify()`/`notifyAll()`, `finalize()`(제거 예정) 등 객체 표현과 동시성 제어의 기본 계약을 정의한다. `equals`/`hashCode`는 [[equals와 hashCode]]에서 다루므로, 이 노트는 나머지 메서드들의 재정의(override) 규칙과 실무 함정에 집중한다.
+`java.lang.Object`는 자바 클래스 계층의 맨 위에서 객체가 공통으로 사용하는 메서드 계약을 정한다. `toString()`은 출력할 표현을, `getClass()`는 실행 중인 객체의 클래스를 제공하며 `clone()`은 객체 복사를 위한 메서드다.
+
+`wait()`·`notify()`·`notifyAll()`은 객체의 모니터에서 대기하는 스레드를 조율한다. 제거가 예정된 `finalize()`와 함께 각 메서드의 적용 범위를 살펴본다. 동등성은 [[equals와 hashCode]]에서 다룬다.
 
 ## 동작 원리 / 구조
 **toString()** — 기본 구현은 `클래스명@해시코드16진수`를 반환한다. 재정의하지 않으면 로그나 디버깅 출력이 무의미해진다.

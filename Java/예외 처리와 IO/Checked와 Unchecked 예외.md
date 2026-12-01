@@ -7,7 +7,9 @@ updated: 2026-12-01
 # Checked와 Unchecked 예외
 
 ## 핵심 정의
-Java의 예외(Exception)는 컴파일 시점에 처리 강제 여부에 따라 checked 예외와 unchecked 예외로 나뉜다. Checked 예외는 `Throwable` 계층에서 `RuntimeException`·`Error`와 그 하위 타입을 제외한 타입이다. 일반적으로 `Exception`의 하위 클래스로 정의하며, 메서드 시그니처에 `throws`로 선언하거나 `try-catch`로 잡지 않으면 컴파일 에러가 발생한다. `IOException`, `SQLException`이 대표적이다. Unchecked 예외는 `RuntimeException`·`Error`와 각각의 하위 클래스로, 컴파일러가 처리를 강제하지 않는다. `NullPointerException`, `IllegalArgumentException`, `IllegalStateException`은 그중 프로그래밍 오류나 계약 위반을 나타내는 대표 사례다.
+Checked 예외가 발생할 수 있는 메서드에서는 컴파일러가 처리 여부를 확인한다. 예를 들어 `IOException`을 처리하려면 `try-catch`로 잡거나 메서드의 `throws`로 호출자에게 전파한다고 선언한다. `SQLException`도 checked 예외다.
+
+`RuntimeException`·`Error`와 각각의 하위 타입은 unchecked여서 컴파일러가 처리를 강제하지 않는다. `NullPointerException`, `IllegalArgumentException`, `IllegalStateException`이 대표적이다. `Throwable` 계층의 나머지 타입은 checked이며, 일반적인 사용자 정의 checked 예외는 `Exception`을 상속한다.
 
 Checked/unchecked 구분만으로 복구·재시도 가능성을 판단하지 않는다. `UncheckedIOException`은 외부 I/O 실패인 `IOException`을 unchecked로 감싸는 표준 사례이며, checked 예외라도 영구적인 권한 문제라면 같은 요청의 반복으로 해결되지 않는다. 예외 계층은 컴파일러의 처리 의무를 정하고, 실제 대응은 실패 원인과 호출자가 가진 대안으로 정한다.
 

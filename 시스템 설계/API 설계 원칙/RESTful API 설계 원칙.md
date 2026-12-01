@@ -1,14 +1,15 @@
 ---
 category: "시스템 설계/API 설계 원칙"
 tags: ["system-design", "api-design", "rest", "http", "spring"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # RESTful API 설계 원칙
 
 ## 핵심 정의
+REST(Representational State Transfer)는 분산 하이퍼미디어 시스템의 아키텍처 스타일이다. HTTP API에 이 스타일을 적용할 때는 주문 같은 리소스(resource)를 URI로 식별하고, 표준 메서드로 주문의 표현(representation)을 주고받는다. 조회 요청이 성공하면 현재 상태의 표현을 돌려주는 식이다.
 
-REST(Representational State Transfer)는 분산 하이퍼미디어 시스템을 위한 아키텍처 스타일이다. HTTP API에서는 리소스(resource)를 URI로 식별하고 표준 메서드로 그 표현을 주고받는 형태로 적용한다. REST 자체가 HTTP에만 종속된 규격은 아니다. 로이 필딩(Roy Fielding)의 논문에서 정의된 원칙(클라이언트-서버 분리, 무상태성(statelessness), 캐시 가능성, 계층화 시스템, 인터페이스 일관성, 코드 온 디맨드)을 얼마나 지키느냐로 성숙도를 구분할 수 있는데, 실무에서 "RESTful API"라고 부르는 대부분은 이 원칙 중 일부만 채택한 실용적 절충안이다. 핵심은 API를 "동작(RPC)"이 아니라 "리소스와 그 표현(representation)"으로 모델링하는 사고방식에 있다.
+Roy Fielding이 정리한 제약에는 클라이언트-서버 분리, 무상태성(statelessness), 캐시 가능성, 계층화 시스템, 일관된 인터페이스, 선택적인 코드 온 디맨드가 있다. REST는 다른 프로토콜에도 적용할 수 있고, 실무의 HTTP API는 이 제약 중 일부를 채택하기도 한다.
 
 ## 동작 원리 / 구조
 

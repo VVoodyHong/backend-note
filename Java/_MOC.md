@@ -4,9 +4,9 @@ Java 언어 자체와 JVM 내부 동작, 동시성, 컬렉션/스트림, 예외�
 
 ## 추천 읽기 순서
 
-- 언어와 컬렉션: [[equals와 hashCode]] → [[불변 객체]] → [[제네릭]] → [[HashMap 내부 구조]] → [[ConcurrentHashMap]] → [[Stream API]]
-- JVM과 진단: [[JVM 구조와 클래스 로더]] → [[런타임 데이터 영역]] → [[가비지 컬렉션 알고리즘]] → [[GC 튜닝]] → [[JFR과 프로파일링]] → [[힙덤프와 스레드덤프 분석]]
-- 동시성: [[스레드 생명주기와 상태]] → [[Java Memory Model과 happens-before]] → [[volatile과 가시성]] → [[synchronized와 Lock]] → [[ExecutorService와 스레드 풀]] → [[인터럽트와 작업 취소]] → [[CompletableFuture]] → [[가상 스레드]] → [[ScopedValue]]
+- **같다고 판단한 키를 컬렉션에서 어떻게 찾을까?** [[equals와 hashCode]] → [[불변 객체]] → [[제네릭]] → [[HashMap 내부 구조]] → [[ConcurrentHashMap]] → [[Stream API]]
+- **메모리가 늘거나 요청이 멈췄을 때 어디부터 볼까?** [[JVM 구조와 클래스 로더]] → [[런타임 데이터 영역]] → [[가비지 컬렉션 알고리즘]] → [[GC 튜닝]] → [[JFR과 프로파일링]] → [[힙덤프와 스레드덤프 분석]]
+- **두 작업이 같은 값을 쓰거나 서로를 기다리면 무슨 일이 생길까?** [[스레드 생명주기와 상태]] → [[Java Memory Model과 happens-before]] → [[volatile과 가시성]] → [[synchronized와 Lock]] → [[ExecutorService와 스레드 풀]] → [[인터럽트와 작업 취소]] → [[CompletableFuture]] → [[가상 스레드]] → [[ScopedValue]]
 
 ## 언어 핵심
 Java 언어 핵심 8개 개념(제네릭, equals/hashCode, String Pool, 불변 객체, Optional, 애노테이션/리플렉션, Record, 함수형 인터페이스와 람다)을 다룬다.

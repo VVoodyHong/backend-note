@@ -7,7 +7,9 @@ updated: 2026-12-01
 # Spring Event와 비동기 처리
 
 ## 핵심 정의
-Spring Event는 애플리케이션 컨텍스트 내부에서 발행자(publisher)와 구독자(listener)를 직접 참조하지 않고 느슨하게 결합(loose coupling)시키는 옵저버 패턴(observer pattern) 구현체다. `ApplicationEventPublisher.publishEvent()`로 이벤트를 발행하면 `@EventListener`가 붙은 메서드가 이를 받아 처리하며, 기본 동작은 같은 스레드에서 동기적으로 실행된다. 여기에 `@Async`를 결합하면 리스너를 별도 스레드에서 비동기로 실행할 수 있고, `@TransactionalEventListener`를 쓰면 리스너 실행 시점을 발행 트랜잭션의 특정 단계(커밋 후 등)에 묶을 수 있다.
+Spring 이벤트는 발행자가 처리할 리스너를 직접 참조하지 않고 일을 알리는 방식이다. `ApplicationEventPublisher.publishEvent()`가 이벤트를 전달하면 등록된 `@EventListener`가 수신한다. 기본 구성에서는 발행한 스레드에서 리스너가 동기적으로 실행된다.
+
+`@Async`는 리스너 작업을 실행기에 위임한다. `@TransactionalEventListener`는 커밋 이후처럼 트랜잭션의 특정 단계까지 실행을 미룬다. 이벤트를 받은 스레드와 실제 리스너가 실행되는 시점은 각각의 설정을 확인한다.
 
 ## 동작 원리 / 구조
 
@@ -16,8 +18,9 @@ flowchart LR
     P[Service.publishEvent] --> M[ApplicationEventMulticaster]
     M --> L1["@EventListener\n(동기, 같은 스레드)"]
     M --> L2["@Async @EventListener\n(실행기에 위임)"]
-    M --> L3["@TransactionalEventListener\n(AFTER_COMMIT 시점까지 보류)"]
-    L3 -.트랜잭션 커밋 성공.-> Exec3[리스너 실행]
+    M --> L3["AFTER_COMMIT 리스너<br/>트랜잭션 동기화 등록"]
+    L3 -->|물리 커밋 성공| Exec3["리스너 호출<br/>@Async가 있으면 실행기에 위임"]
+    L3 -->|롤백| Skip["AFTER_COMMIT 본문 실행 안 함"]
 ```
 
 - 멀티캐스터가 타입에 맞는 리스너에 전달하며 @Order로 상대 순서를 제어할 수 있다. 순서를 지정하지 않은 리스너 간 실행 순서를 업무 규칙으로 의존하지 않는다. 여러 발행 스레드나 비동기 리스너의 완료 순서는 발행 순서와 같지 않을 수 있다.

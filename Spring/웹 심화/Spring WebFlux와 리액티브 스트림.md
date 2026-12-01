@@ -2,15 +2,17 @@
 category: "Spring/웹 심화"
 tags: ["spring", "spring-webflux", "reactive-streams", "project-reactor", "netty"]
 aliases: ["WebFlux", "스프링 웹플럭스"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Spring WebFlux와 리액티브 스트림
 
 ## 핵심 정의
-Spring WebFlux는 Spring Framework 5에서 도입된 리액티브 스택(Reactive Stack) 웹 프레임워크로, 소수의 스레드로 대량의 동시 요청을 논블로킹(Non-blocking) 방식으로 처리하도록 설계됐다. 내부적으로 리액티브 스트림(Reactive Streams) 명세를 구현한 Project Reactor(`Mono`, `Flux`)를 기반으로 동작하며, Boot WebFlux의 기본 서버는 Reactor Netty이며 Framework 7/Boot 4에서는 지원되는 Tomcat·Jetty의 Servlet 비동기 기반으로도 실행할 수 있다. 과거 Undertow 지원 목록을 Boot 4에 그대로 적용하지 않는다.
+Spring WebFlux는 Spring Framework 5에 도입된 리액티브 웹 프레임워크다. 네트워크 I/O를 기다리는 동안 같은 스레드로 다른 요청을 처리하도록 논블로킹(non-blocking) 방식으로 설계됐다. 핸들러의 결과는 Project Reactor의 `Mono`나 `Flux`로 표현한다.
 
-리액티브 스트림은 발행자(Publisher)-구독자(Subscriber) 사이의 비동기 데이터 스트림 처리와 배압(Backpressure) 전달을 표준화한 명세(Java에서는 `java.util.concurrent.Flow`로 JDK 9부터 표준 API에도 반영됨)이며, WebFlux/Reactor는 이 명세의 구현체 역할을 한다.
+리액티브 스트림(Reactive Streams)은 발행자(Publisher)와 구독자(Subscriber) 사이에서 데이터를 주고받는 규칙을 정의한다. 구독자가 처리할 수 있는 양을 알려 주는 것이 배압(backpressure)이다. Java 9부터는 `java.util.concurrent.Flow`에도 이 계약을 반영했다.
+
+Spring Boot WebFlux의 기본 서버는 Reactor Netty다. Framework 7·Boot 4에서 지원하는 Tomcat과 Jetty에서는 Servlet 비동기 I/O를 사용한다. 지원 서버를 선택할 때에는 해당 버전의 서버 목록을 확인한다.
 
 ## 동작 원리 / 구조
 
@@ -24,7 +26,7 @@ flowchart TD
     F --> G[Operator 체인 - map/flatMap/filter]
     G --> H[Subscriber가 onNext 수신]
     H --> I[응답 스트림에 논블로킹 write]
-    I --> J[EventLoop는 대기 중 다른 요청 처리]
+    B -.-> J[외부 I/O 대기 중 다른 요청 처리 가능]
 ```
 
 | 구분 | Spring MVC (서블릿 스택) | Spring WebFlux (리액티브 스택) |
@@ -53,6 +55,14 @@ public interface Subscription {
     void cancel();
 }
 public interface Processor<T, R> extends Subscriber<T>, Publisher<R> {}
+```
+
+아래는 중간 연산자 없이 직접 구독하는 경우다. 수요 `request(n)`은 구독자가 발행자 쪽으로 보내고, 데이터는 반대로 흐른다.
+
+```text
+구독자 → 발행자  request(2)
+발행자 → 구독자  onNext(A), onNext(B)
+추가 데이터 C   다음 request(...)를 기다림
 ```
 
 Mono는 최대 한 요소, Flux는 여러 요소를 표현하며 동기적으로 신호를 전달할 수도 있다. 대부분의 작업은 구독 후 실행되지만 모든 Publisher가 cold인 것은 아니다. Mono.just(expensiveCall())의 인자는 조립 전에 Java가 평가한다. 구독마다 지연 실행하려면 defer/fromCallable 등으로 작업 자체를 감싼다.

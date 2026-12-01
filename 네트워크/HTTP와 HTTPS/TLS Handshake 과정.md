@@ -8,11 +8,19 @@ updated: 2026-12-01
 # TLS Handshake 과정
 
 ## 핵심 정의
-TLS(Transport Layer Security) 핸드셰이크(handshake)는 클라이언트와 서버가 암호화 통신을 시작하기 전에 사용할 프로토콜 버전과 암호 스위트(cipher suite)를 합의하고, 서버(필요시 클라이언트도)를 인증서로 인증하며, 이후 모든 트래픽을 대칭키로 암호화하기 위한 공유 비밀(shared secret)을 네트워크에 노출하지 않고 안전하게 도출하는 과정이다. 이 노트의 적용 범위인 TLS 1.3(RFC 8446)은 HelloRetryRequest가 없는 기본 신규 연결에서 TLS 1.2의 2-RTT를 1-RTT로 줄이고, 재접속 시에는 0-RTT까지 지원한다.
+TLS(Transport Layer Security) 핸드셰이크(handshake)에서 클라이언트와 서버는 프로토콜 버전과 암호 스위트(cipher suite)를 정하고, 사용할 암호화 키의 재료를 교환한다. 기본 신규 연결에서는 서버의 인증서를 검증하고 필요하면 서버도 클라이언트 인증서를 검증한다. 양쪽은 공유 비밀(shared secret)로부터 대칭키를 각각 만들어 이후 데이터를 암호화한다.
+
+아래 예시는 TLS 1.3(RFC 8446) 신규 연결이다. `HelloRetryRequest`가 없으면 애플리케이션 데이터를 보내기까지 기본적으로 한 번 왕복(1-RTT)한다. TLS 1.2의 기본 전체 핸드셰이크는 두 번 왕복하며, TLS 1.3 재접속은 조건을 충족하면 첫 왕복 전에 0-RTT 데이터를 보낼 수 있다.
 
 ## 동작 원리 / 구조
 
 ### TLS 1.3 전체 핸드셰이크 (신규 연결, 1-RTT)
+
+| 그림에서 보는 메시지 | 확인하는 것 |
+|---|---|
+| `ClientHello` → `ServerHello` | 평문으로 버전·암호 스위트와 임시 공개키를 교환해 핸드셰이크 키를 준비한다. |
+| `Certificate` → `CertificateVerify` | 암호화된 메시지로 서버 신원과 인증서 개인키의 소유를 확인한다. |
+| 양쪽의 `Finished` | 그때까지 교환한 핸드셰이크 메시지의 무결성을 확인한다. |
 
 ```mermaid
 sequenceDiagram

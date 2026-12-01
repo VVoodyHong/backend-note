@@ -7,23 +7,35 @@ updated: 2026-12-01
 # CDN 동작 원리
 
 ## 핵심 정의
-CDN(Content Delivery Network)은 오리진(origin) 서버의 콘텐츠 사본을 지리적으로 분산된 엣지 서버(edge server, PoP: Point of Presence)에 캐싱해두고, 사용자의 요청을 라우팅 정책과 지연·부하에 따라 선택된 엣지에서 처리하는 분산 캐싱 인프라다. 목적은 두 가지다. 사용자 체감 지연시간(latency)을 줄이는 것, 그리고 오리진 서버가 모든 요청을 직접 처리하지 않도록 부하를 흡수하는 것.
+CDN(Content Delivery Network)은 사용자 가까이 분산 배치한 거점(Point of Presence, PoP)에서 콘텐츠 요청을 처리한다. 사용자는 라우팅 정책과 지연·부하에 따라 선택된 엣지 서버(edge server)에 연결한다. 엣지에 오리진(origin)의 응답 사본이 있으면 그 자리에서 응답해 왕복 시간과 오리진에 도달하는 요청을 줄인다.
 
-정적 자원(이미지, JS/CSS, 동영상)뿐 아니라, 라우팅 경로 최적화와 커넥션 재사용을 통해 동적 API 응답도 일부 가속할 수 있다는 점은 자주 간과된다.
+이미지·스크립트·동영상은 이 캐시 경로를 활용한다. 동적 API도 캐시 가능 여부와 별개로 엣지와 오리진 사이의 경로 최적화나 연결 재사용 효과를 볼 수 있다.
 
 ## 동작 원리 / 구조
 
 ### 요청 흐름과 캐시 계층
+
+Shield가 구성된 CDN에 정적 파일을 요청하는 예다. DNS나 Anycast로 엣지가 선택된 뒤, 적중 위치에 따라 더 안쪽의 호출이 생략된다.
 ```mermaid
-flowchart LR
-    U[사용자] -->|DNS/Anycast로 최적 PoP 선택| E[엣지 서버]
-    E -->|Cache Hit| U
-    E -->|Cache Miss| OS[Origin Shield]
-    OS -->|Shield Hit| E
-    OS -->|Shield Miss| O[오리진 서버]
-    O --> OS
-    OS --> E
-    E --> U
+sequenceDiagram
+    participant U as 사용자
+    participant E as 가까운 엣지
+    participant H as Origin Shield
+    participant O as 오리진
+    U->>E: GET /assets/app.js
+    alt 엣지 캐시 적중
+        E-->>U: 엣지에서 응답
+    else 엣지 캐시 미스
+        E->>H: 같은 캐시 키의 파일 조회
+        alt Shield 적중
+            H-->>E: Shield에 저장된 응답
+        else Shield 미스
+            H->>O: 파일 요청
+            O-->>H: 응답
+            H-->>E: 응답 전달
+        end
+        E-->>U: 응답 반환
+    end
 ```
 
 - **사용자를 가까운 PoP로 유도**: 크게 두 가지 방식이 쓰인다.

@@ -2,14 +2,16 @@
 category: "메시지 큐/이벤트 기반 아키텍처"
 tags: ["messaging", "saga", "distributed-transaction", "microservices", "event-driven"]
 aliases: ["Saga Pattern", "사가 패턴"]
-updated: 2026-11-09
+updated: 2026-12-01
 ---
 
 # SAGA 패턴
 
 ## 핵심 정의
 
-SAGA 패턴은 마이크로서비스처럼 여러 서비스/데이터베이스에 걸친 작업을 하나의 분산 트랜잭션(distributed transaction, 2PC 등)으로 묶지 않고, 각 서비스의 로컬 트랜잭션(local transaction)을 의존 순서에 따라 실행하고 그 결과를 이벤트나 메시지로 다음 단계에 전달하는 방식으로 데이터 일관성을 맞추는 패턴이다. 중간에 어느 단계가 실패하면, 재시도를 통한 전진 복구 또는 앞선 작업의 효과를 업무적으로 상쇄하는 보상 트랜잭션(compensating transaction)을 실행한다. 보상은 보통 의존 관계의 역순으로 설계하지만 업무 우선순위에 따라 순서를 바꾸거나 병렬화할 수 있으며, 과거 상태를 그대로 복원하는 것은 아니다.
+SAGA는 주문·결제·재고처럼 서로 다른 DB를 쓰는 서비스의 변경을 여러 로컬 트랜잭션(local transaction)으로 나누고, 이벤트나 명령으로 다음 단계를 잇는 패턴이다. 주문을 생성하고 결제까지 승인한 뒤 재고 예약에 실패했다면, 이미 커밋한 결제를 취소하는 별도 업무가 필요하다.
+
+일시적 실패는 재시도해 다음 단계로 진행할 수 있다. 진행할 수 없을 때는 앞선 작업의 효과를 상쇄하는 보상 트랜잭션(compensating transaction)을 실행한다. 보상의 순서는 단계 간 의존성과 업무 우선순위로 정하며, 독립된 보상은 병렬로 실행할 수 있다.
 
 핵심은 서비스 전체를 묶는 원자성(atomicity)과 격리성(isolation)을 로컬 ACID 트랜잭션처럼 제공하지 않는다는 점이다. 원자성과 강한 일관성(strong consistency)은 동의어가 아니다. 각 단계의 중간 상태를 허용하고 복구가 계속 진행된다는 전제 아래 업무적으로 허용되는 최종 상태로 수렴시킨다(eventual consistency). 조율 방식에 따라 코레오그래피(choreography) 방식과 오케스트레이션(orchestration) 방식으로 나뉜다.
 
@@ -56,9 +58,13 @@ sequenceDiagram
     Orchestrator->>Inventory: 재고 차감 명령
     Inventory-->>Orchestrator: 실패
     Orchestrator->>Payment: 결제 취소 명령 (보상)
-    Payment-->>Orchestrator: 보상 완료
-    Orchestrator->>Order: 주문 취소 명령 (보상)
-    Order-->>Orchestrator: 보상 완료
+    alt 결제 취소 확인
+        Payment-->>Orchestrator: 보상 완료
+        Orchestrator->>Order: 주문 취소 명령 (보상)
+        Order-->>Orchestrator: 보상 완료
+    else 결제 취소 결과 불명 또는 실패
+        Note over Orchestrator,Payment: 보상 진행 중 상태 보관. 같은 멱등키로 조회·재시도하고 한도 초과 시 알림.
+    end
 ```
 
 | 구분 | 코레오그래피 | 오케스트레이션 |

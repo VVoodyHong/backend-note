@@ -1,14 +1,16 @@
 ---
 category: "데이터베이스/NoSQL"
 tags: ["database", "mongodb", "document-db", "wiredtiger", "복제셋"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # MongoDB 기본 구조
 
 ## 핵심 정의
 
-MongoDB는 BSON(Binary JSON) 형식의 문서(document)를 저장 단위로 하는 문서 지향(document-oriented) 데이터베이스다. 관계형 DB의 테이블-행-열 구조 대신 컬렉션(collection)-문서(document)-필드(field) 구조를 쓰며, 같은 컬렉션 안에서도 문서마다 필드 구성이 다를 수 있다. 저장 엔진(storage engine)으로는 WiredTiger를 기본 저장 엔진으로 사용하며(Enterprise에는 특수 목적의 in-memory 엔진도 있다), 문서 단위 동시성 제어(document-level concurrency control)를 통해 컬렉션 내 여러 문서를 동시에 갱신할 수 있게 한다.
+MongoDB의 저장 단위는 BSON(Binary JSON) 문서다. 상품 카탈로그라면 노트북 문서에는 메모리 용량을, 셔츠 문서에는 사이즈를 넣을 수 있다. 두 상품은 같은 컬렉션(collection)에 있으면서 서로 다른 필드(field)를 갖는다.
+
+기본 저장 엔진 WiredTiger는 문서 단위 동시성 제어를 제공해 서로 다른 문서를 동시에 갱신할 수 있다. Enterprise에는 특수 목적의 인메모리 엔진도 있다.
 
 고가용성은 레플리카 셋(replica set), 수평 확장은 샤딩(sharding)으로 처리하며, 검색·벡터 검색(Vector Search)은 별도 `mongot` 프로세스가 담당한다. Atlas와 self-managed 배포는 설치·운영 조건이 다르므로 DB 버전만으로 검색 기능 지원을 판단하지 않는다.
 
@@ -45,10 +47,12 @@ Database
 
 ```mermaid
 flowchart TB
-  P[Primary] -->|oplog 복제| S1[Secondary]
-  P -->|oplog 복제| S2[Secondary]
-  S1 -. 장애 시 선출 .-> P
-  S2 -. 장애 시 선출 .-> P
+  P["정상 시 A = Primary"] -->|oplog 복제| B["B = Secondary"]
+  P -->|oplog 복제| C["C = Secondary"]
+  B -->|"A 장애 후 B가 선거 시작"| E{"B가 투표권 있는 멤버 과반의 표를 얻었나?"}
+  C -. 투표 가능 .-> E
+  E -->|예| N["B가 새 Primary로 승격"]
+  E -->|아니오| W["Primary 없는 상태로 재선거 대기"]
 ```
 
 - 쓰기는 Primary 노드 하나만 받아들이고, oplog(operation log)를 통해 Secondary로 비동기 복제된다.

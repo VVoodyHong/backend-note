@@ -2,13 +2,15 @@
 category: "Java/동시성과 멀티스레딩"
 tags: ["java", "동시성", "scopedvalue", "가상스레드", "threadlocal"]
 aliases: ["범위 지정 값"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # ScopedValue
 
 ## 핵심 정의
-`ScopedValue`는 메서드 실행의 동적 범위(dynamic scope) 동안 값을 바인딩해, 중간 메서드마다 인자를 넘기지 않고 아래 호출 계층에서 읽게 하는 API다. Java 25에서 정식화되었으며 이 노트는 Java SE 27 계약을 기준으로 한다. 플랫폼 스레드와 가상 스레드 모두에서 사용할 수 있다.
+요청을 받는 메서드에서 요청 식별자를 한 번 정하고, 이 호출 아래의 여러 메서드에서 읽게 할 때 `ScopedValue`를 사용할 수 있다. 값을 사용할 수 있는 동적 범위(dynamic scope)는 바인딩을 열어 실행하는 동안이다.
+
+Java 25에서 정식화됐고, 이 노트는 Java SE 27 계약을 기준으로 한다. 플랫폼 스레드와 가상 스레드에서 모두 사용할 수 있다.
 
 값 객체 전체를 불변으로 바꾸는 기능은 아니다. 스코프 동안 **키와 값의 바인딩**을 유지하고 실행이 정상·예외로 끝나면 이전 바인딩을 복원한다. 요청 식별자·인증된 사용자·테넌트처럼 호출자가 정하고 하위 계층이 읽는 문맥(context)에 적합하다.
 
@@ -29,6 +31,16 @@ final class RequestContext {
 ```
 
 `where()`가 만든 carrier에 바인딩 후보를 담고, `run()` 또는 `call()`이 실제 실행 범위를 연다. 키는 정적 필드여도 바인딩은 스레드별이므로 두 요청이 같은 키를 다른 값에 바인딩할 수 있다. 범위 밖의 `get()`은 `NoSuchElementException`을 던진다. 값이 선택적이면 `isBound()`나 `orElse()`로 처리한다.
+
+같은 스레드에서 처음 바인딩이 없는 상태로 바깥 요청 `R1`을 열고 하위 호출에서 `R2`를 잠시 바인딩한 경우다.
+
+| 살펴보는 시점 | `REQUEST_ID.isBound()` | 서비스가 읽는 값 |
+|---|---|---|
+| `R1`의 `call()` 시작 전 | `false` | `get()`은 `NoSuchElementException` |
+| 바깥 `R1`의 서비스 | `true` | `R1` |
+| 안쪽 `R2`의 서비스 | `true` | `R2` |
+| 안쪽 실행이 끝나 바깥 서비스로 복귀 | `true` | 복원된 `R1` |
+| 바깥 `call()` 종료 후 | `false` | `get()`은 `NoSuchElementException` |
 
 ### Carrier 구성과 수명
 `Carrier`는 명시적으로 담은 키·값 매핑이며 현재 스레드의 전체 문맥을 자동 캡처하는 객체가 아니다. `carrier.where(KEY, value)`는 새 Carrier를 반환하므로 조건부로 키를 추가할 때 반환값을 버리면 기존 매핑은 바뀌지 않는다. `carrier = carrier.where(KEY, value)`처럼 새 객체를 사용한다(Java SE 25·27).

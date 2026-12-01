@@ -15,6 +15,8 @@ CPU 스케줄링(CPU scheduling)은 실행 준비가 된 여러 프로세스/스
 
 ### 주요 스케줄링 알고리즘
 
+같은 시각에 긴 작업 A와 짧은 작업 B가 준비됐다고 하자. A를 끝까지 먼저 실행하면 B는 A가 끝날 때까지 첫 응답을 주지 못한다. 짧은 시간 단위로 번갈아 실행하면 B는 일찍 응답할 수 있지만 실행 흐름을 전환하는 비용이 든다. 아래 정책은 첫 응답과 완료까지의 대기, 공정성 중 어디에 무게를 두는지 비교해 읽는다.
+
 | 알고리즘 | 방식 | 특징 |
 |---|---|---|
 | FCFS (First-Come First-Served) | 도착 순서대로 처리 | 구현 단순, convoy effect(짧은 작업이 긴 작업 뒤에서 대기) 발생 |
@@ -26,14 +28,18 @@ CPU 스케줄링(CPU scheduling)은 실행 준비가 된 여러 프로세스/스
 
 ### Linux CFS와 EEVDF
 
-```mermaid
-flowchart LR
-    A[실행 대기 프로세스들] --> B[vruntime 기준 red-black tree]
-    B --> C{"가장 왼쪽 노드<br/>= vruntime 최소"}
-    C --> D[해당 프로세스에 CPU 할당]
-    D --> E[실행 시간만큼 vruntime 증가]
-    E --> B
-```
+이전 CFS와 EEVDF는 다음 실행 대상을 고르는 기준이 다르다. Linux 6.6부터 fair class에 EEVDF(Earliest Eligible Virtual Deadline First) 기반 선택이 도입되었고 이후 세부 정책이 발전하고 있다. EEVDF는 CPU 몫을 덜 받은 eligible task 중 virtual deadline이 빠른 task를 선택해 공정성과 지연을 함께 다룬다. nice 가중치·per-CPU runqueue·bandwidth 제어 개념은 계속 쓰이며 CFS 설명을 최신 task 선택 규칙과 혼동하지 않는다. Linux에는 fair 외에도 FIFO/RR/DEADLINE 등 정책이 있어 nice만으로 모든 task의 실행 순서를 설명할 수 없다.
+
+아래는 같은 CPU의 fair 실행 큐에 작업 A·B·C가 있다고 놓고 두 선택 규칙을 비교하는 예시다. 수치는 규칙을 설명하기 위한 가상 시간 단위다.
+
+| 실행 가능 작업 | 가상 실행 시간 `vruntime` | 공정한 CPU 몫과의 차이 `lag` | 가상 마감 `virtual deadline` |
+|---|---:|---:|---:|
+| A | 7 | +1 | 15 |
+| B | 8 | 0 | 12 |
+| C | 9 | -1 | 11 |
+
+- 이전 CFS는 `vruntime`이 가장 작은 **A**를 먼저 고른다.
+- EEVDF는 `lag`가 0 이상인 **A와 B**만 후보로 삼는다. 이 중 가상 마감이 빠른 **B**를 고른다. C의 가상 마감 11은 전체에서 가장 빠르지만 C는 이미 자기 몫보다 더 실행됐다.
 
 CFS는 nice 값(우선순위, -20~19)에 따라 가중치를 부여해 vruntime 증가 속도를 조절한다. nice 값이 낮을수록(우선순위 높음) vruntime이 천천히 증가해 더 자주 선택된다.
 
@@ -41,8 +47,6 @@ CFS는 nice 값(우선순위, -20~19)에 따라 가중치를 부여해 vruntime 
 - Turnaround time = 완료 시각 − 도착 시각
 - Waiting time = Turnaround time − CPU 실행 시간 − I/O 등 blocked 시간(단일 CPU burst·I/O 없음 모델이면 burst만 뺌)
 - Response time = 첫 실행 시작 시각 − 도착 시각
-
-위 그림은 이전 CFS 선택 모델이다. Linux 6.6부터 fair class에 EEVDF(Earliest Eligible Virtual Deadline First) 기반 선택이 도입되었고 이후 세부 정책이 발전하고 있다. EEVDF는 CPU 몫을 덜 받은 eligible task 중 virtual deadline이 빠른 task를 선택해 공정성과 지연을 함께 다룬다. nice 가중치·per-CPU runqueue·bandwidth 제어 개념은 계속 쓰이며 CFS 설명을 최신 task 선택 규칙과 혼동하지 않는다. Linux에는 fair 외에도 FIFO/RR/DEADLINE 등 정책이 있어 nice만으로 모든 task의 실행 순서를 설명할 수 없다.
 
 ## 실무 관점
 - 애플리케이션 개발자가 OS 스케줄러 알고리즘을 직접 바꿀 일은 거의 없지만, **스레드 우선순위 설정, 컨테이너 CPU 쿼터(cgroup) 설정, 스레드 풀 크기**를 통해 사실상 스케줄링에 영향을 준다.

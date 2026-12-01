@@ -7,7 +7,7 @@ updated: 2026-12-01
 # Docker 이미지와 레이어 구조
 
 ## 핵심 정의
-Docker 이미지(image)는 컨테이너 실행에 필요한 파일시스템과 실행 설정(entrypoint, 환경변수, 포트 등 메타데이터)을 담은 읽기 전용 템플릿이다. 내부적으로는 여러 개의 레이어(layer)가 쌓인 구조로 되어 있으며, 파일시스템 레이어는 RUN/COPY/ADD 등 작업이 남긴 변경분(diff)이다. ENTRYPOINT/ENV 같은 설정 명령은 이미지 메타데이터를 바꾸며 반드시 파일시스템 레이어를 추가하는 것은 아니다. 이 레이어들은 유니온 파일시스템(union filesystem, Linux의 OverlayFS 등) 방식으로 겹쳐져 하나의 통합된 파일시스템처럼 보이게 된다.
+Docker 이미지(image)는 컨테이너를 실행할 파일시스템과 실행 설정을 함께 담는 읽기 전용 템플릿이다. `COPY`로 파일을 추가하거나 `RUN`으로 파일을 바꾸면 그 작업의 변경분이 레이어(layer)에 쌓인다. `ENTRYPOINT`나 `ENV`는 실행 메타데이터를 설정하며 파일시스템에 변경분을 만들 필요가 없다. 실행 환경에서는 OverlayFS 같은 유니온 파일시스템(union filesystem)이 레이어를 겹쳐 하나의 파일 트리처럼 보여 준다.
 
 이미지 자체는 OCI(Open Container Initiative) 이미지 스펙을 따르며, config와 layer blob을 가리키는 descriptor를 담은 매니페스트(manifest), 별도 실행 config JSON, 파일 변경분 layer blob으로 구성된다. 컨테이너를 실행하면 이 읽기 전용 레이어들 위에 컨테이너 전용의 얇은 쓰기 가능 레이어(writable layer)가 하나 추가된다.
 
@@ -40,6 +40,15 @@ OCI 이미지 명세 1.1.1에서 매니페스트의 레이어 다이제스트는
 
 ### Copy-on-Write와 스토리지 드라이버
 컨테이너가 하위 레이어에 존재하는 파일을 처음 수정하면 하위 읽기 전용 레이어는 건드리지 않고, 해당 파일을 쓰기 가능 레이어로 복사한 뒤 수정하는 copy-on-write(CoW) 방식을 사용한다. 이 동작을 관리하는 것이 스토리지 드라이버(storage driver)이며, Docker Engine29.0+ 신규 설치의 기본은 containerd image store와 snapshotter다. 이전 버전에서 업그레이드한 설치는 명시적으로 바꾸기 전 overlay2 같은 기존 graph driver를 유지할 수 있다. 여러 이미지가 같은 base 레이어(예: 동일한 JRE 이미지)를 공유하면 디스크에는 해당 레이어가 한 번만 저장되고, 여러 컨테이너가 참조만 한다.
+
+```text
+같은 이미지의 읽기 전용 레이어     /app/settings = 기본값
+                                   ├─ A의 쓰기 레이어: /app/settings = 새 값
+                                   └─ B의 쓰기 레이어: 변경 없음
+컨테이너에서 읽은 값               A → 새 값   B → 기본값
+```
+
+볼륨을 따로 마운트하지 않은 파일을 A에서 수정한 예다. A의 쓰기 레이어에만 복사본이 생기고, B는 계속 이미지 레이어의 값을 읽는다.
 
 ### 이미지 삭제와 레이어 잔존
 `docker rmi`로 이미지를 지워도 다른 이미지가 참조 중인 레이어는 실제로 삭제되지 않고 참조 카운트만 줄어든다. image prune은 기본적으로 dangling 이미지를 지우고 -a는 컨테이너가 참조하지 않는 미사용 이미지까지 대상으로 한다. build cache는 builder/buildx prune으로 관리하며 이미지 삭제 때 참조 없는 blob이 자동 정리될 수도 있다.

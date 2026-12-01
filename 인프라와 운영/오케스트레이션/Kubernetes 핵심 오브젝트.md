@@ -8,7 +8,7 @@ updated: 2026-12-01
 # Kubernetes 핵심 오브젝트
 
 ## 핵심 정의
-Kubernetes 오브젝트(Object)는 클러스터에 존재하는 상태를 나타내는 영속적 엔티티로, YAML/JSON 스펙(`spec`)으로 원하는 상태(desired state)를 선언하면 컨트롤러(controller)가 현재 상태(status)를 그 값에 맞추도록 지속적으로 조정(reconcile)한다. Pod, Deployment, StatefulSet, DaemonSet, Service, ConfigMap/Secret 등이 대표적인 핵심 오브젝트이며, 각각 워크로드 실행 단위, 배포 전략, 네트워킹, 설정 주입이라는 서로 다른 관심사를 담당한다.
+Kubernetes 오브젝트(Object)는 클러스터가 관리하는 대상을 API에 기록한 것이다. 예를 들어 Deployment의 `spec`에 복제본을 두 개 두겠다고 적으면, 컨트롤러(controller)가 현재 상태를 살펴 부족한 수만큼 실행 상태를 맞춰 간다. 이 반복 조정을 조정 루프(reconciliation loop)라고 한다. 아래 그림에서는 Deployment와 ReplicaSet이 실행 단위인 Pod에 어떻게 이어지는지, Service나 설정 오브젝트가 그 주위에서 어떤 역할을 맡는지 확인할 수 있다.
 
 오브젝트는 apiVersion/kind/metadata를 사용하지만 ConfigMap·Secret처럼 spec 대신 data 등의 필드를 사용하는 유형도 있다. 일반적으로, etcd에 저장된 원하는 상태를 각종 컨트롤러가 watch하여 실제 상태로 수렴시키는 것이 Kubernetes 전체의 동작 원리다.
 
@@ -41,6 +41,12 @@ graph TD
 
 ### 컨트롤 루프
 모든 컨트롤러는 "관찰(Observe) → 비교(Diff) → 조정(Act)"의 무한 루프로 동작한다. API Server가 etcd 변경을 이벤트로 전파하면 각 컨트롤러의 informer가 이를 캐싱하고, 워크큐에 넣어 조정(reconcile) 함수를 호출하는 구조다. 이 패턴이 커스텀 컨트롤러/오퍼레이터(Operator) 설계의 기반이 된다.
+
+| 복제본 두 개를 유지하는 경우 | 원하는 수 | 관찰한 수 | 다음 동작 |
+|---|---:|---:|---|
+| 두 Pod가 실행 중 | 2 | 2 | 현재 구성을 유지 |
+| 한 Pod가 삭제되어 활성 Pod가 한 개 | 2 | 1 | ReplicaSet이 대체 Pod 생성 |
+| 새 Pod는 생성됐지만 아직 준비 중 | 2 | 2 | Pod 수가 맞아도 서비스 요청을 받을 준비는 별도로 확인 |
 
 컬렉션을 감시할 때는 먼저 LIST의 컬렉션 `metadata.resourceVersion`을 얻고, 같은 값을 WATCH에 넣어 그 이후의 변경을 받는다. 과거 리비전이 보관 범위를 벗어나 `410 Gone`이 오면 목록을 새로 읽어 로컬 상태를 다시 맞춘다. Kubernetes 1.37.2에서 기본 활성화된 베타 서버 기능 `WatchList`를 쓰면 `watch=true`, `sendInitialEvents=true`, `resourceVersionMatch=NotOlderThan`으로 기존 상태를 합성 `ADDED` 이벤트로 받을 수 있다. `allowWatchBookmarks=true`도 지정하면 `k8s.io/initial-events-end`가 붙은 `BOOKMARK`로 초기 상태의 끝을 확인한다. 일반 WATCH의 진행 `BOOKMARK`는 도착 여부와 주기가 보장되지 않는다. `client-go` 1.37 계열(모듈 버전 `v0.37.x`)의 Reflector는 서버가 이 기능을 지원하지 않으면 일반 LIST/WATCH로 되돌아간다.
 

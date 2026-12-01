@@ -2,13 +2,13 @@
 category: "보안/인증과 인가"
 tags: ["security", "sso", "saml", "oidc", "federation", "identity"]
 aliases: ["Single Sign-On", "SSO", "SAML", "OIDC"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # SSO와 SAML과 OIDC
 
 ## 핵심 정의
-SSO(Single Sign-On, 싱글 사인온)는 사용자가 하나의 자격 증명으로 한 번만 로그인하면 신뢰 관계로 연결된 여러 애플리케이션(서비스 제공자, Service Provider/SP)에 별도 로그인 없이 접근할 수 있게 하는 인증 모델이다. 이를 실제로 구현하는 표준 프로토콜이 SAML과 OIDC이며, 둘 다 하나의 신원 제공자(Identity Provider, IdP)가 여러 서비스 제공자에게 인증 결과를 전달하는 연합 인증(federated authentication) 구조를 취한다.
+싱글 사인온(Single Sign-On, SSO)은 사용자가 한 번 로그인한 뒤 신뢰 관계를 맺은 여러 앱에 접근할 수 있게 하는 인증 모델이다. 새 앱을 열면 서비스 제공자(Service Provider, SP)가 로그인 여부를 직접 관리하는 대신 신원 제공자(Identity Provider, IdP)의 인증 결과를 신뢰할 수 있는지 확인한다. 이 구조를 연합 인증(federated authentication)이라 한다. SAML과 OIDC는 두 주체가 인증 결과를 교환하는 방법을 정의한다.
 
 SAML(Security Assertion Markup Language) 2.0은 2005년 확정된 XML 기반 표준으로, IdP가 서명된 XML 문서(Assertion)를 브라우저를 통해 SP에 전달하는 방식이다. OIDC(OpenID Connect)는 OAuth 2.0 위에 얹은 JSON 기반 인증 표준으로, IdP가 서명된 JWT 형태의 `id_token`을 발급한다. OAuth2/OIDC의 위임 인가 관점 세부 동작은 [[OAuth2와 소셜 로그인]]을 참고하고, 이 노트는 기업 환경의 SSO 연합 인증 관점에 집중한다.
 
@@ -89,6 +89,14 @@ UserInfo를 추가로 조회했다면 응답의 `sub`가 이미 검증한 ID Tok
 ### 최근에 발급한 토큰과 최근의 사용자 인증은 다르다
 
 민감한 작업에서 최근 재인증을 요구한다면 ID Token의 발급 시각인 `iat`만 보지 않는다. OIDC Core 1.0 errata set 2의 `auth_time`은 사용자가 실제 인증한 시각이다. Refresh Token으로 새 ID Token을 받으면 `iat`는 새 발급 시각이지만, 포함된 `auth_time`은 원래 인증 시각이어야 한다. 토큰 갱신 성공을 사용자가 방금 재인증했다는 증거로 취급하지 않는다.
+
+```text
+09:00  로그인            auth_time = 09:00
+09:40  ID Token 재발급    auth_time = 09:00   iat = 09:40
+09:42  민감 작업 요청     마지막 인증으로부터 42분 경과
+```
+
+최근 10분 이내 인증을 요구하는 서비스라면 이 예에서 재인증이 필요하다. 토큰은 2분 전에 발급됐다.
 
 허용 인증 경과 시간을 `max_age`로 요청하면 반환 ID Token에 `auth_time`이 포함되어야 한다. 클라이언트는 기존 ID Token 검증에 더해 이 값을 자신의 재인증 정책과 대조한다. 로그인 화면을 거쳤다는 UI 흐름이나 로컬 세션 생성 시각만으로 최근 인증 조건을 충족했다고 판단하지 않는다. 재인증의 신선도와 MFA 등 인증 강도는 별도 조건이므로, 후자가 필요하면 IdP와 합의한 인증 컨텍스트도 검증한다.
 

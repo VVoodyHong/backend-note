@@ -7,7 +7,7 @@ updated: 2026-12-01
 # ELK와 Prometheus Grafana
 
 ## 핵심 정의
-ELK 스택(ELK Stack)은 Elasticsearch(검색·저장), Logstash(수집·가공), Kibana(시각화)로 구성된 로그 중심 관측 플랫폼이다. Elastic Stack은 여기에 Beats·Elastic Agent 등 수집 구성요소를 포함하는 더 넓은 제품군이다. 반면 Prometheus + Grafana 조합은 메트릭(metrics) 중심 모니터링 스택으로, Prometheus가 시계열 데이터를 수집·저장하고 Grafana가 이를 대시보드로 시각화한다.
+장애 당시 어떤 이벤트가 발생했는지 찾을 때는 로그를, 시간대별 오류율이나 지연이 어떻게 변했는지 볼 때는 메트릭(metrics)을 사용한다. ELK 스택은 Logstash로 로그를 가공하고 Elasticsearch에 저장해 Kibana에서 검색·시각화하는 구성이다. Elastic Stack은 여기에 Beats·Elastic Agent 같은 수집 구성 요소까지 포함한다. Prometheus는 메트릭을 시계열로 수집·저장하고 Grafana는 그 값을 대시보드로 보여준다.
 
 두 스택은 기능이 일부 겹치지만 로그와 메트릭 수집을 나누어 상호 보완적으로 구성할 수 있다. ELK는 비정형/반정형 로그 텍스트를 전문 검색(full-text search) 가능한 형태로 저장하는 데 강하고, Prometheus는 숫자형 시계열을 저비용으로 수집해 임계치 기반 알림(alerting)을 걸기에 적합하다. 실무에서는 로그는 ELK(또는 Loki), 메트릭은 Prometheus+Grafana, 두 데이터를 한 화면에서 보기 위해 Grafana가 Elasticsearch를 데이터 소스로 추가하는 구조를 흔히 쓴다.
 
@@ -32,11 +32,11 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    Prom[(Prometheus TSDB)] -->|scrape 요청, 예: 15s| App2[애플리케이션 /actuator/prometheus]
+    Prom[Prometheus: 수집 · 저장 · 규칙 평가] -->|scrape 요청, 예: 15s| App2[애플리케이션 /actuator/prometheus]
     App2 -->|메트릭 응답| Prom
     Graf[Grafana] -->|PromQL 쿼리| Prom
     Prom -->|조회 결과| Graf
-    Prom -->|Alert Rule 평가| AM[Alertmanager]
+    Prom -->|발화한 경보 전달| AM[Alertmanager]
     AM --> Notify[Slack/Email/PagerDuty]
 ```
 

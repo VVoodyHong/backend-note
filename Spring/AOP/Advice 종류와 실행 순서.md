@@ -1,13 +1,15 @@
 ---
 category: "Spring/AOP"
 tags: ["spring", "aop", "advice", "aspectj", "order"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Advice 종류와 실행 순서
 
 ## 핵심 정의
-Advice(어드바이스)는 조인포인트(join point, 스프링 AOP에서는 사실상 메서드 실행 시점)에서 실제로 실행되는 부가 기능 코드를 말한다. Spring AOP는 AspectJ 애노테이션 스타일을 차용해 `@Before`, `@Around`, `@AfterReturning`, `@AfterThrowing`, `@After` 다섯 가지 어드바이스 타입을 제공한다. 하나의 조인포인트에 여러 어드바이스가 걸릴 수 있으며, 이때 실행 순서는 같은 Aspect 내부인지 다른 Aspect 간인지에 따라 규칙이 다르다.
+어드바이스(Advice)는 Spring AOP가 대상 메서드 호출을 가로챘을 때 실행하는 부가 기능이다. 대상 메서드의 호출 전후처럼 어드바이스를 적용할 수 있는 실행 지점을 조인포인트(join point)라고 한다.
+
+호출 전에 동작을 넣을 때는 `@Before`, 호출을 감싸고 진행 여부까지 제어할 때는 `@Around`를 사용한다. 호출 결과에 따라 `@AfterReturning`은 정상 반환, `@AfterThrowing`은 예외 발생, `@After`는 두 결과를 모두 처리한다. 여러 어드바이스가 맞으면 같은 Aspect에 있는지, 서로 다른 Aspect에 있는지에 따라 순서가 달라진다.
 
 ## 동작 원리 / 구조
 
@@ -19,35 +21,13 @@ Advice(어드바이스)는 조인포인트(join point, 스프링 AOP에서는 �
 - **`@After`**: 해당 인터셉터까지 체인에 진입했다면 try-finally의 finally처럼 정상/예외 종료 시 실행된다. 바깥 `@Around`가 `proceed()`를 호출하지 않으면 안쪽 어드바이스도 실행되지 않는다.
 
 ### 단일 Aspect 내 실행 순서
-같은 Aspect 안에 여러 어드바이스 타입이 동시에 걸린 경우 실행 순서는 다음과 같다.
+같은 Aspect 안에 여러 어드바이스 타입이 동시에 걸린 경우 실행 순서는 다음과 같다. 각 어드바이스가 자체적으로 던지는 예외는 여기서 제외한다.
 
-```
-@Around (proceed 이전 로직)
-  → @Before
-    → [대상 메서드 실행]
-  → @AfterReturning 또는 @AfterThrowing (둘 중 해당하는 것)
-  → @After
-→ @Around (proceed 이후 로직)
-```
-
-```mermaid
-sequenceDiagram
-    participant C as Caller
-    participant Ar as Around(전)
-    participant B as Before
-    participant M as Target Method
-    participant AR as AfterReturning/AfterThrowing
-    participant Af as After
-    participant Ar2 as Around(후)
-
-    C->>Ar: 진입
-    Ar->>B: proceed() 호출
-    B->>M: 실행
-    M-->>AR: 반환 또는 예외
-    AR-->>Af: 
-    Af-->>Ar2: 
-    Ar2-->>C: 최종 결과 반환
-```
+| 대상 호출 결과 | 안쪽에서 실행되는 순서 | 바깥 `@Around`에 돌아오는 시점 |
+|---|---|---|
+| `proceed()` 후 정상 반환 | `@Before` → 대상 → `@AfterReturning` → `@After` | `proceed()` 다음 줄부터 계속 실행할 수 있다. |
+| `proceed()` 후 대상이 예외를 던짐 | `@Before` → 대상 → `@AfterThrowing` → `@After` | `proceed()`에서 예외가 발생한다. 해당 예외를 잡는 `catch`나 정리용 `finally`가 있으면 실행된다. |
+| 바깥 `@Around`가 `proceed()`를 생략 | 안쪽 어드바이스와 대상 메서드에 진입하지 않는다. | `@Around`가 자체 결과를 반환하거나 예외를 던진다. |
 
 ### 다수 Aspect 간 실행 순서
 서로 다른 Aspect가 같은 조인포인트를 매칭할 경우, Spring AOP는 AspectJ의 우선순위(precedence) 규칙을 따른다.

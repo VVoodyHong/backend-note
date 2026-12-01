@@ -1,13 +1,15 @@
 ---
 category: "보안/애플리케이션 보안"
 tags: ["security", "owasp", "애플리케이션보안", "취약점"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # OWASP Top 10
 
 ## 핵심 정의
-OWASP(Open Worldwide Application Security Project) Top 10은 웹 애플리케이션에서 가장 위험도가 높은 취약점 범주를 정리한 문서로, 기여 기관의 애플리케이션 진단에서 확인한 CWE(Common Weakness Enumeration)별 유병률, CVE(Common Vulnerabilities and Exposures)의 악용 가능성·영향 점수, 실무자 설문을 종합해 갱신된다. 단순한 CVE 건수 순위가 아니다. 이 노트는 **OWASP Top 10:2025** 판을 기준으로 한다. 개별 취약점이 아니라 "위험 범주(risk category)"를 나열한 것이므로, 실제 진단·코드 리뷰 시에는 각 범주에 속한 세부 CWE를 확인해야 한다.
+OWASP(Open Worldwide Application Security Project) Top 10은 웹 애플리케이션에서 먼저 확인할 보안 위험 범주를 보여준다. **2025년판**은 기여 기관의 진단에서 관측된 약점 유형(CWE, Common Weakness Enumeration)의 발생률, 공개 취약점(CVE, Common Vulnerabilities and Exposures)의 악용 가능성과 영향, 실무자 설문을 종합한다.
+
+표에서 위험 범주를 찾은 뒤 그 안의 구체적인 약점 유형을 확인하면 코드 리뷰에서 무엇을 점검할지 좁힐 수 있다.
 
 ## 동작 원리 / 구조
 

@@ -1,13 +1,13 @@
 ---
 category: "시스템 설계/아키텍처 패턴"
 tags: ["system-design", "api-gateway", "msa", "라우팅", "spring-cloud-gateway"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # API Gateway
 
 ## 핵심 정의
-API Gateway는 클라이언트와 백엔드 서비스들 사이에 위치해 모든 요청을 단일 진입점(single entry point)으로 받아 적절한 내부 서비스로 라우팅하는 컴포넌트다. 라우팅뿐 아니라 인증/인가, 속도 제한(rate limiting), 요청/응답 변환, 로깅, 서킷 브레이커 연동 등 여러 서비스에 공통으로 필요한 횡단 관심사(cross-cutting concern)를 게이트웨이 레벨에서 처리해 개별 서비스의 부담을 줄이는 것이 목적이다.
+API 게이트웨이(API Gateway)는 클라이언트가 접속하는 진입점에서 요청을 받아 백엔드 서비스로 보낸다. 아래 예에서는 `GET /orders/123`을 받은 게이트웨이가 인증 결과를 확인한 뒤 주문 서비스로 라우팅한다. 여러 서비스에 공통인 인증·인가, 속도 제한(rate limiting), 요청·응답 변환, 로깅, 서킷 브레이커 연동도 이 경계에서 처리할 수 있다.
 
 MSA 환경에서 특히 중요한데, 클라이언트가 수십 개의 서비스 주소를 각각 알아야 하는 문제(클라이언트-서비스 직접 결합)를 해소하고, 서비스 내부 구조가 바뀌어도 클라이언트가 영향을 받지 않도록 추상화 계층을 제공한다.
 
@@ -19,15 +19,20 @@ sequenceDiagram
     participant GW as API Gateway
     participant Auth as 인증 서버
     participant S1 as 주문 서비스
-    participant S2 as 상품 서비스
 
     C->>GW: GET /orders/123
     GW->>Auth: 토큰 검증
     Auth-->>GW: 검증 결과
-    GW->>S1: GET /orders/123 (라우팅)
-    S1-->>GW: 응답
-    GW-->>C: 응답 반환(변환/헤더 추가 등)
+    alt 인증 실패
+        GW-->>C: 인증 오류 응답
+    else 인증 통과 및 라우팅 허용
+        GW->>S1: GET /orders/123 (라우팅)
+        S1-->>GW: 응답
+        GW-->>C: 응답 반환(필요 시 변환)
+    end
 ```
+
+그림은 인증 서버에 검증을 요청하는 구성이다. 주문 서비스는 게이트웨이의 검증과 라우팅을 통과한 요청만 받는다. 리소스에 대한 인가를 어디서 확인할지는 별도로 정한다.
 
 ### 핵심 구성 요소
 1. **라우팅(Routing)**: 요청 경로, 헤더, 메서드 등을 기준으로 어떤 백엔드 서비스로 전달할지 결정한다.

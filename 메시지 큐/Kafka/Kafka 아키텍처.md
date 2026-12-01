@@ -1,7 +1,7 @@
 ---
 category: "메시지 큐/Kafka"
 tags: ["messaging", "kafka", "아키텍처", "broker", "kraft"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Kafka 아키텍처
@@ -20,14 +20,17 @@ Apache Kafka는 분산 커밋 로그(distributed commit log) 기반의 발행-�
 - **Producer / Consumer**: 각각 메시지를 쓰고 읽는 클라이언트. 컨슈머는 컨슈머 그룹(consumer group) 단위로 파티션을 분담한다.
 
 ### 메시지 흐름
+
+그림의 두 방향을 따로 따라가면 된다. 리더에서 팔로워로 가는 선은 같은 파티션의 사본을 만드는 **복제**, 리더에서 컨슈머로 가는 선은 애플리케이션이 레코드를 읽는 **소비**다. 한 소비자가 어디까지 읽었는지와 팔로워가 어디까지 복제했는지는 별개의 위치다.
+
 ```mermaid
 flowchart LR
-    P[Producer] -->|append| L1[Partition 0 - Leader]
-    L1 -->|replicate| F1[Partition 0 - Follower]
-    P -->|append| L2[Partition 1 - Leader]
-    L2 -->|replicate| F2[Partition 1 - Follower]
-    L1 --> C1[Consumer Group A]
-    L2 --> C1
+    P["Producer"] -->|"주문 A의 레코드"| L1["파티션 0 Leader"]
+    P -->|"주문 B의 레코드"| L2["파티션 1 Leader"]
+    F1["파티션 0 Follower"] -->|fetch| L1
+    F2["파티션 1 Follower"] -->|fetch| L2
+    C["그룹 A의 Consumer<br/>예시에서는 두 파티션을 할당받음"] -->|fetch| L1
+    C -->|fetch| L2
 ```
 
 - 프로듀서는 파티셔너(partitioner)를 통해 메시지를 특정 파티션에 매핑한다(키가 있으면 기본적으로 키 해시, 키가 없으면 배치를 위한 sticky/adaptive 선택; 별도 RoundRobinPartitioner도 지원).

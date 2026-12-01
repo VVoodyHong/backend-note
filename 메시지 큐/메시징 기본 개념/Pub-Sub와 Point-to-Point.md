@@ -1,13 +1,15 @@
 ---
 category: "메시지 큐/메시징 기본 개념"
 tags: ["messaging", "메시지큐", "pubsub", "kafka", "rabbitmq"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Pub-Sub와 Point-to-Point
 
 ## 핵심 정의
-Point-to-Point(P2P)는 하나의 메시지를 한 논리적 소비자 집합 안에서 한 소비자(consumer)에게 작업을 배분하는 모델이다. 여러 워커가 같은 큐를 바라보고 있어도 정상 전달에서는 그중 한 명이 담당하지만 장애 후 다른 소비자에게 재전달될 수 있으며, 주로 작업 분산(work distribution)에 쓰인다. Pub-Sub(Publish-Subscribe)는 하나의 메시지를 일치하는 각 논리적 구독에 전달하는 모델로, 이벤트를 여러 서비스에 동시에 알려야 할 때 쓰인다.
+주문 영수증 발송을 워커 세 대 중 하나가 맡는다면 Point-to-Point(P2P)다. 한 논리적 작업을 소비자들이 나눠 처리한다. 워커가 처리 도중 멈추면 같은 메시지가 다른 워커에게 다시 전달될 수 있다.
+
+주문 생성 사실을 배송과 분석이 **각자** 받아야 한다면 발행·구독(Publish-Subscribe, Pub-Sub)이다. 각 서비스가 독립된 논리적 구독을 갖고, 한 서비스 안에서는 다시 여러 워커가 자기 몫을 분담할 수 있다.
 
 두 모델은 메시징 시스템의 근본적인 라우팅 방식 차이이며, 실제로는 브로커(broker)가 제공하는 토폴로지 요소(exchange, topic, consumer group 등)를 어떻게 구성하느냐에 따라 하나의 시스템에서 두 패턴을 모두 구현할 수 있다.
 
@@ -32,11 +34,11 @@ Kafka는 토픽(topic)에 파티션(partition) 단위로 메시지를 저장하�
 
 ```mermaid
 flowchart LR
-  T["Topic: order-events<br/>파티션 0,1,2"] --> G1G["Consumer Group: billing"]
-  T --> G2G["Consumer Group: shipping"]
-  G1G --> C1[Consumer 1]
-  G1G --> C2[Consumer 2]
-  G2G --> C3[Consumer 3]
+  M["order-events 파티션 0의 레코드 A"] --> B["billing 그룹의 파티션 0 담당 소비자"]
+  M --> S["shipping 그룹의 파티션 0 담당 소비자"]
+  B --> B1["청구 시스템에서 A 처리"]
+  S --> S1["배송 시스템에서 A 처리"]
+  P["같은 토픽의 파티션 1"] --> B2["billing의 다른 소비자가 담당할 수 있음"]
 ```
 billing 그룹과 shipping 그룹은 같은 메시지를 각자 전부 받는다(Pub-Sub). billing 그룹 안의 C1, C2는 파티션을 나눠가져 소유권을 나눈다(P2P). 커밋 전 장애에 따른 중복 처리는 별개다.
 

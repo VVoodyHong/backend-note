@@ -7,7 +7,9 @@ updated: 2026-12-01
 # Competing Consumers 패턴
 
 ## 핵심 정의
-Competing Consumers 패턴은 하나의 Point-to-Point 채널(큐)에 여러 소비자(consumer) 인스턴스를 붙여 놓고, 메시지가 도착하면 그중 하나만 가져가 처리하도록 만드는 패턴이다. 소비자들이 같은 메시지를 두고 서로 "경쟁"하듯 가져간다고 해서 이런 이름이 붙었다. 처리 시간이 오래 걸리는 작업 하나가 전체 큐를 막지 않도록, 브로커·파티션·다운스트림 용량 내에서 소비자 추가로 처리량(throughput)을 수평 확장하는 것이 목적이다.
+Competing Consumers는 하나의 작업 채널에서 여러 소비자(consumer)가 메시지를 나눠 처리하는 패턴이다. 이미지 변환 요청이 세 건 들어오면 워커들이 서로 다른 이미지를 동시에 처리할 수 있다. 각 워커의 처리 시간이 다르므로 먼저 도착한 작업이 먼저 완료된다는 보장은 없다.
+
+브로커·파티션·다운스트림에 여유가 있을 때 워커를 추가하면 처리량(throughput)을 높일 수 있다. 장애로 작업이 재전달될 수 있으므로 워커 수와 중복 방지는 별도로 설계한다.
 
 이 패턴은 [[Pub-Sub와 Point-to-Point]]에서 다룬 P2P 모델의 실무 구현 형태라고 볼 수 있다. Pub-Sub의 서로 다른 논리 구독은 각각 이벤트를 받으며, 하나의 shared subscription/서비스별 큐 안에서는 여러 워커가 경쟁할 수 있다. 따라서 하나의 pub-sub 토폴로지 안에서도 두 패턴을 조합한다.
 
@@ -16,14 +18,16 @@ Competing Consumers 패턴은 하나의 Point-to-Point 채널(큐)에 여러 소
 일반 ACK 기반 큐의 예에서 브로커는 큐에 쌓인 메시지를 연결된 소비자 중 하나에게 배타적으로 전달하고, 소비자가 처리를 마치고 확인 응답(ack)을 보내야 그 메시지를 완전히 제거한다. ack 전에 소비자가 죽으면 메시지는 다른 소비자에게 재전달(redelivery)된다.
 
 ```mermaid
-flowchart LR
-  P[Producer] --> Q[Queue]
-  Q -->|round-robin 분배| C1[Consumer 1]
-  Q --> C2[Consumer 2]
-  Q --> C3[Consumer 3]
-  C1 -.ack.-> Q
-  C2 -.ack.-> Q
-  C3 -.ack.-> Q
+sequenceDiagram
+    participant Q as 작업 큐
+    participant A as Consumer A
+    participant B as Consumer B
+    Q->>A: 작업 M1 할당
+    Q->>B: 다른 작업 M2 할당
+    B-->>Q: M2 처리 후 ACK
+    Note over A,Q: A가 M1의 ACK 전에 연결 종료 (RabbitMQ 예시)
+    Q->>B: 미확인 M1 재전달
+    B-->>Q: 중복 영향을 확인하고 M1 ACK
 ```
 
 **RabbitMQ**. 같은 우선순위에서 메시지를 받을 여유가 있는 소비자끼리 기본적으로 라운드로빈(round-robin)으로 분배한다. 우선순위가 다르면 높은 우선순위의 소비자가 prefetch 한도 등에 막혔을 때 낮은 우선순위의 소비자에게도 전달한다. `basic.qos`의 prefetch count를 1로 두면 소비자는 이전 메시지를 ACK한 뒤 다음 메시지를 받고, 여유 있는 소비자가 다른 메시지를 처리할 수 있다. prefetch를 높이면 처리량에 유리할 수 있지만 특정 소비자가 붙잡고 있는 미확인(unacked) 메시지도 늘어날 수 있다.

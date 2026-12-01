@@ -8,10 +8,9 @@ updated: 2026-12-01
 # HTTP Service Client와 선언형 호출
 
 ## 핵심 정의
+HTTP Service Client는 Java 인터페이스를 HTTP 요청에 연결하는 Spring 기능이다. 인터페이스의 `@HttpExchange`·`@GetExchange`와 인자 애노테이션은 경로, 메서드, 값을 넣을 위치를 나타낸다. 프록시는 호출 인자를 이 선언에 맞춰 요청으로 바꾼 뒤 `RestClient`나 `WebClient`에 전송을 위임한다.
 
-HTTP Service Client는 Java 인터페이스에 HTTP 경로·메서드·요청 인자를 선언하고, 프록시가 실제 HTTP 클라이언트를 호출하도록 하는 Spring 기능이다. `@HttpExchange`와 `@GetExchange` 등으로 계약을 표현하며, 전송은 `RestClient`·`WebClient` 같은 하위 클라이언트가 담당한다.
-
-인터페이스 호출 문법이 로컬 메서드와 같아도 네트워크 지연·실패·재시도·직렬화 경계는 남는다. 아래 예시는 Spring Framework 7.0.9·Spring Boot 4.1.1의 동기 `RestClient` 구성을 기준으로 한다.
+아래 인터페이스에서 `find(1L)`을 호출하면 요청 경로가 `/items/1`로 정해지고 하위 클라이언트가 전송한다. 타임아웃, 실패 처리, 재시도는 이 실행 경로에서 확인한다. 예시는 Spring Framework 7.0.9와 Spring Boot 4.1.1의 동기 `RestClient` 구성이다.
 
 ## 동작 원리 / 구조
 
@@ -25,7 +24,15 @@ public interface InventoryApi {
 }
 ```
 
-타입의 공통 경로와 메서드 경로를 합치고 인자로 URI 변수를 확장한다. 본문은 하위 클라이언트의 메시지 컨버터가 변환한다. Java 타입이 일치한다는 사실만으로 원격 서버의 JSON 필드·미디어 타입·상태 코드 계약이 검증되지는 않는다.
+타입의 공통 경로와 메서드 경로를 합치고 인자로 URI 변수를 확장한다.
+
+```text
+호출            inventory.find(1L)
+경로 선언       /items + /{id}, id = 1
+하위 클라이언트 GET https://inventory.example.com/items/1
+```
+
+본문은 하위 클라이언트의 메시지 컨버터가 변환한다. Java 타입이 일치한다는 사실만으로 원격 서버의 JSON 필드·미디어 타입·상태 코드 계약이 검증되지는 않는다.
 
 직접 프록시를 만들 때는 실제 클라이언트를 어댑터(Adapter)로 연결한다. Boot에서는 자동 구성된 `RestClient.Builder`를 주입받아 관측·커스터마이징 설정을 이어받는다.
 

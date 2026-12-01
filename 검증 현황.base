@@ -1,6 +1,6 @@
 filters:
   and:
-    - file.inFolder(this.file.folder)
+    - 'file.inFolder("backend-note")'
     - file.ext == "md"
     - note.category != null
 properties:
@@ -9,11 +9,19 @@ properties:
   note.category:
     displayName: 분류
   note.updated:
-    displayName: 마지막 수정
+    displayName: 문서 수정일
 views:
   - type: table
     name: 전체 노트
     order:
       - file.name
       - category
+      - updated
+  - type: table
+    name: 분류별 노트
+    groupBy:
+      property: note.category
+      direction: ASC
+    order:
+      - file.name
       - updated

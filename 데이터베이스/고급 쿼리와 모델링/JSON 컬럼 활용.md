@@ -8,7 +8,7 @@ updated: 2026-12-01
 
 ## 핵심 정의
 
-JSON 컬럼은 관계형 DB 안에 반정형(semi-structured) 데이터를 JSON 문서 형태로 저장하고, 내부 필드를 SQL 함수/연산자로 조회·인덱싱할 수 있게 하는 데이터 타입이다. 완전한 스키마가 불필요하거나 자주 바뀌는 속성 집합(예: 상품 옵션, 이벤트 로그의 가변 메타데이터)을 별도 테이블/컬럼으로 정규화하지 않고도 다룰 수 있게 해주며, 관계형 모델과 문서형 모델의 중간 지점 역할을 한다.
+JSON 컬럼은 관계형 DB에 반정형(semi-structured) 데이터를 저장하고 내부 필드를 SQL로 조회하거나 인덱싱할 수 있게 하는 타입이다. 상품 ID와 이름은 여러 상품이 공유하므로 일반 컬럼에 두고, 노트북의 `ram_gb`처럼 품목마다 달라지는 속성은 `attributes` 문서에 넣을 수 있다. 자주 거르는 조건이나 제약을 적용할 필드는 어느 쪽에 둘지 따로 판단한다.
 
 ## 동작 원리 / 구조
 
@@ -91,6 +91,13 @@ FROM events, JSON_TABLE(payload, '$.items[*]' COLUMNS (
 ```
 
 ### 필드 누락·JSON null·SQL NULL과 CHECK
+
+| `payload` 입력 | `payload ? 'qty'` | `jsonb_typeof(payload->'qty')` | `payload->>'qty'` |
+|---|---|---|---|
+| SQL `NULL` | SQL `NULL` | SQL `NULL` | SQL `NULL` |
+| `{}` | false | SQL `NULL` | SQL `NULL` |
+| `{"qty":null}` | true | 문자열 `'null'` | SQL `NULL` |
+| `{"qty":2}` | true | 문자열 `'number'` | 문자열 `'2'` |
 
 PostgreSQL 18에서 `payload->'qty'`는 없는 키를 SQL NULL로 반환하지만, 존재하는 JSON null은 JSON 값으로 남긴다. `->>`로 텍스트를 추출하면 JSON null도 SQL NULL이 되어 누락과 구별되지 않는다. `jsonb_typeof(payload->'qty')`를 사용하면 JSON null은 문자열 `'null'`, 누락은 SQL NULL로 구분할 수 있다.
 

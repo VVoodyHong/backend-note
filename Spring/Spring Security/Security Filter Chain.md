@@ -2,27 +2,27 @@
 category: "Spring/Spring Security"
 tags: ["spring", "spring-security", "filter-chain", "servlet-filter", "authentication"]
 aliases: ["SecurityFilterChain", "보안 필터 체인"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Security Filter Chain
 
 ## 핵심 정의
-Security Filter Chain(보안 필터 체인)은 Spring Security가 HTTP 요청을 가로채 인증(authentication)·인가(authorization) 등 보안 처리를 수행하는 서블릿 필터(Servlet Filter)들의 순서 있는 집합이다. Spring Security 6부터는 `WebSecurityConfigurerAdapter`를 상속하는 방식이 완전히 제거되고, `SecurityFilterChain` 타입의 빈(bean)을 직접 등록하는 컴포넌트 기반 설정 방식이 표준이다.
+스프링 시큐리티의 보안 필터 체인(Security Filter Chain)은 HTTP 요청에 인증(authentication)과 인가(authorization) 등을 수행하는 서블릿 필터의 실행 순서를 정의한다. Spring Security 6부터는 `SecurityFilterChain` 타입의 빈을 등록한다. 이전의 `WebSecurityConfigurerAdapter`는 제거됐다.
 
-내부적으로는 `DelegatingFilterProxy`가 서블릿 컨테이너의 필터 체인에 끼어들어 요청을 Spring이 관리하는 `FilterChainProxy`에 위임하고, `FilterChainProxy`가 등록된 여러 `SecurityFilterChain` 중 요청 경로에 매칭되는 하나를 선택해 그 안의 필터들을 순차 실행하는 구조다.
+요청은 서블릿 컨테이너의 `DelegatingFilterProxy`를 통해 Spring이 관리하는 `FilterChainProxy`로 넘어온다. `FilterChainProxy`는 요청에 처음 매칭된 체인 하나를 선택해 그 안의 필터를 실행한다. 여러 체인을 설정할 때는 어느 체인이 먼저 선택되는지와 선택된 체인 안의 인가 규칙을 따로 확인한다.
 
 ## 동작 원리 / 구조
 
 ```mermaid
-flowchart LR
+flowchart TD
     A[Client Request] --> B[DelegatingFilterProxy]
     B --> C[FilterChainProxy]
     C -->|matches 경로 순회| D1[처음 매칭된 체인]
     C -->|matches 경로 순회| D2[나머지 체인: 실행 안 함]
     D1 --> E1[CorsFilter]
     E1 --> E2[CsrfFilter]
-    E2 --> E3[UsernamePasswordAuthenticationFilter / JwtFilter 등]
+    E2 --> E3["선택된 체인의 인증 필터<br/>폼 로그인 또는 Bearer"]
     E3 --> E4[ExceptionTranslationFilter]
     E4 --> E5[AuthorizationFilter]
     E5 --> F[DispatcherServlet]
@@ -61,6 +61,13 @@ public SecurityFilterChain webFilterChain(HttpSecurity http) throws Exception {
     return http.build();
 }
 ```
+
+위 설정은 요청 하나에 두 체인을 합치지 않는다. `securityMatcher()`로 체인을 고른 뒤 선택된 체인의 인가 규칙을 적용한다.
+
+| 들어온 요청 | 먼저 매칭되는 체인 | 다음 확인 지점 |
+|---|---|---|
+| `GET /api/orders` | `@Order(1)`의 API 체인 | Bearer 인증과 API 인가 규칙 |
+| `GET /orders` | `@Order(2)`의 웹 체인 | 폼 로그인 설정과 웹 인가 규칙 |
 
 ## 실무 관점
 - **SecurityContext 저장**: SecurityContextHolderFilter는 저장소에서 컨텍스트를 읽지만 자동 저장하지 않는다. 커스텀 세션 로그인에서 이후 요청에도 인증을 유지하려면 인증 성공 뒤 SecurityContextRepository.saveContext(...)를 호출해야 한다. 기본 인증 필터가 수행하는 저장 경로와 구분한다.

@@ -1,13 +1,15 @@
 ---
 category: "메시지 큐/Kafka"
 tags: ["messaging", "kafka", "kafka-connect", "cdc", "데이터-파이프라인"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Kafka Connect
 
 ## 핵심 정의
-Kafka Connect는 Kafka와 외부 시스템(RDBMS, NoSQL, 파일, 클라우드 스토리지 등) 사이의 데이터 이동을 커넥터(connector) 플러그인과 설정으로 처리하는 통합 프레임워크다. 데이터를 Kafka로 가져오는 소스 커넥터(source connector)와 Kafka에서 외부로 내보내는 싱크 커넥터(sink connector)로 구분되며, 분산 모드(distributed mode)로 실행하면 여러 워커(worker) 프로세스가 클러스터를 이뤄 태스크를 분산·재조정한다.
+Kafka Connect는 Kafka와 외부 저장소 사이에서 데이터를 옮기는 통합 프레임워크다. 방향은 **Kafka를 기준으로** 이름 붙인다. DB 변경을 토픽으로 가져오면 소스 커넥터(source connector), 토픽의 레코드를 검색 인덱스나 파일로 내보내면 싱크 커넥터(sink connector)다.
+
+연동 방식은 커넥터 플러그인과 설정으로 정의한다. 분산 모드에서는 여러 워커(worker) 프로세스가 실제 전송 단위인 태스크(task)를 나누어 실행하고, 워커 구성이 바뀌면 다시 배정한다.
 
 ## 동작 원리 / 구조
 
@@ -21,10 +23,11 @@ Kafka Connect는 Kafka와 외부 시스템(RDBMS, NoSQL, 파일, 클라우드 �
 ### 소스/싱크 흐름
 ```mermaid
 flowchart LR
-    DB[(외부 DB - CDC)] -->|source connector| K[Kafka Topic]
-    K -->|sink connector| ES[(Elasticsearch)]
-    K -->|sink connector| S3[(S3)]
-    K -->|Kafka Streams 가공| K2[Kafka Topic 2]
+    DB["외부 DB의 변경 로그"] --> SRC["Connect source task"]
+    SRC -->|레코드 생산| K["Kafka 토픽"]
+    K -->|레코드 소비| ES["Connect sink task → Elasticsearch"]
+    K -->|별도 sink connector| S3["Connect sink task → S3"]
+    K -. "별도 Streams 앱이 읽어 변환" .-> K2["가공된 Kafka 토픽"]
 ```
 
 ### 오프셋 관리

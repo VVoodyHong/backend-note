@@ -7,7 +7,9 @@ updated: 2026-12-01
 # Semaphore와 CountDownLatch와 CyclicBarrier
 
 ## 핵심 정의
-세 클래스 모두 `java.util.concurrent`가 제공하는 스레드 간 조율(coordination) 도구로, 락처럼 자원 자체를 보호하는 게 아니라 "몇 개의 스레드가 어떤 조건을 만족할 때까지 기다리게 할 것인가"를 제어한다. `Semaphore`는 동시에 접근 가능한 자원 개수를 제한하는 카운팅 허가증(permit) 방식이고, `CountDownLatch`는 지정된 횟수만큼 카운트가 감소할 때까지 다른 스레드를 대기시키는 일회용 관문이며, `CyclicBarrier`는 지정된 수의 스레드가 모두 특정 지점에 도달할 때까지 서로를 기다렸다가 동시에 다음 단계로 진행하는 재사용 가능한 동기화 지점이다.
+`java.util.concurrent`의 세 클래스는 스레드가 언제 진행할지 조율(coordination)한다. 동시 연결을 제한하려면 `Semaphore`의 허가증(permit)을 사용하고, 준비 작업이 모두 끝날 때까지 기다리려면 `CountDownLatch`의 카운트를 사용한다.
+
+`CyclicBarrier`는 참여 스레드가 같은 지점에 모두 도착한 뒤 다음 단계로 넘어가게 한다. 같은 참가자들이 이런 단계를 반복할 때 재사용할 수 있다.
 
 ## 동작 원리 / 구조
 

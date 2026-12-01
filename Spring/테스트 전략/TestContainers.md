@@ -8,25 +8,27 @@ updated: 2026-12-01
 # TestContainers
 
 ## 핵심 정의
-Testcontainers는 테스트 실행 시점에 Docker 컨테이너로 실제 데이터베이스, 메시지 브로커, 캐시 등의 인프라를 띄우고, 테스트가 끝나면 자동으로 정리(clean up)해주는 자바 라이브러리다. H2 같은 인메모리 대체재나 목(mock) 대신 운영에서 실제로 사용하는 것과 동일한 엔진(예: PostgreSQL, Kafka, Redis)을 사용하므로, "테스트는 통과했는데 실제 DB 방언 차이로 운영에서 깨지는" 문제를 근본적으로 줄여준다. JUnit 5 확장(`@Testcontainers`)이나 스프링 부트의 `@ServiceConnection`과 결합해 컨테이너 생명주기와 애플리케이션 설정 연결을 선언적으로 처리한다.
+Testcontainers는 테스트에 필요한 PostgreSQL, Kafka, Redis 등을 Docker 컨테이너로 실행하고 끝나면 정리하는 Java 라이브러리다. 예를 들어 PostgreSQL용 쿼리는 테스트에서도 PostgreSQL에 연결해 실행할 수 있다. 실제 엔진이 쓰는 SQL 방언과 제약 검사까지 확인하려는 테스트에 사용한다.
+
+JUnit 5의 `@Testcontainers` 확장은 컨테이너 시작과 종료를 테스트 생명주기에 연결한다. Spring Boot의 `@ServiceConnection`은 컨테이너의 접속 정보를 애플리케이션 설정에 연결한다. 어느 시점에 컨테이너가 시작되고 어느 컨텍스트가 연결 정보를 받는지에 따라 구성을 고른다.
 
 ## 동작 원리 / 구조
 
 ### 기본 흐름
 ```mermaid
 sequenceDiagram
-    participant JUnit as JUnit 5 확장
-    participant TC as Testcontainers
-    participant Docker as Docker 데몬
-    participant App as 스프링 컨텍스트
-
-    JUnit->>TC: @Container 필드 감지
-    TC->>Docker: 이미지 pull & 컨테이너 기동
-    Docker-->>TC: 매핑된 포트/접속 정보 반환
-    TC->>App: @ServiceConnection으로 접속 정보 자동 주입
-    App->>App: 데이터소스/커넥션 빈 생성
-    Note over JUnit,Docker: 테스트 실행
-    JUnit->>Docker: 테스트 종료 후 컨테이너 정지/삭제
+    participant J as JUnit 5 확장
+    participant T as Testcontainers
+    participant D as Docker
+    participant B as Spring Boot 테스트 컨텍스트
+    J->>T: 클래스의 static @Container 시작
+    T->>D: 이미지 확인 및 컨테이너 시작
+    D-->>T: 노출 포트 등 실행 정보
+    B->>T: @ServiceConnection 대상의 접속 정보 조회
+    B->>B: ConnectionDetails 등록 → JDBC 자동 구성에서 사용
+    Note over J,B: 테스트가 DataSource로 컨테이너의 DB에 연결
+    J->>T: 테스트 클래스 완료 후 컨테이너 정지
+    T->>D: 해당 컨테이너 정리
 ```
 
 ### 연결 확인 예시 (Boot 4.1 + Testcontainers 2.x)

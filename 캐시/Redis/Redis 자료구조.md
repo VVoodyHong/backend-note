@@ -1,14 +1,16 @@
 ---
 category: "캐시/Redis"
 tags: ["cache", "redis", "자료구조", "캐시전략", "인메모리db"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Redis 자료구조
 
 ## 핵심 정의
 
-Redis는 단순 키-값(Key-Value) 저장소가 아니라, 값(value) 자체가 여러 형태의 자료구조가 될 수 있는 인메모리 데이터 구조 서버(in-memory data structure server)다. 기본 제공 자료구조는 String, List, Hash, Set, Sorted Set(ZSet)이며, 여기에 Bitmap, HyperLogLog, Geospatial, Stream까지 더해 하나의 서버로 캐시, 큐, 랭킹, 카운터, 이벤트 로그 등 다양한 용도를 커버한다. 각 자료구조는 내부적으로 서로 다른 인코딩(encoding)을 사용해 데이터 크기와 접근 패턴에 따라 메모리 효율과 연산 복잡도가 달라진다.
+Redis에서는 키 하나의 값에 문자열뿐 아니라 자료구조를 저장하고, 그 구조에 맞는 연산을 서버에서 실행할 수 있다. 회원별 점수를 갱신하면서 순위를 찾으려면 Sorted Set의 점수 연산이 필요하고, 사용자 객체의 한 필드만 바꾸려면 Hash의 필드 연산이 맞는다.
+
+기본 타입은 String, List, Hash, Set, Sorted Set(ZSet)이다. Bitmap, HyperLogLog, Geospatial, Stream은 비트 연산, 근사 집계, 위치 검색, 이벤트 로그 같은 용도를 다룬다. 타입을 고른 뒤에는 실제 메모리 배치 방식인 인코딩(encoding)을 확인한다. 같은 타입도 원소 수와 크기에 따라 메모리 사용량과 연산 비용이 달라진다.
 
 ## 동작 원리 / 구조
 
@@ -26,13 +28,11 @@ Redis는 단순 키-값(Key-Value) 저장소가 아니라, 값(value) 자체가 
 - Sorted Set은 skiplist로 탐색 O(log N), M개 반환을 포함한 범위 조회 O(log N + M)을, hashtable로 O(1) member→score 조회를 동시에 제공하는 이중 구조다.
 
 ```mermaid
-flowchart LR
-  A[SADD myset 1 2 3] --> B{원소가 전부 정수이고 개수가 적은가?}
-  B -->|Yes| C[intset 인코딩]
-  B -->|문자열 포함, 작은 크기| D[listpack 인코딩]
-  B -->|개수 또는 크기 제한 초과| E[hashtable 인코딩]
-  D -->|임계값 초과| E
-  C -->|임계값 초과| E
+flowchart TD
+  A["SADD myset 1 2 3"] --> B["OBJECT ENCODING myset → intset"]
+  B -->|"SADD myset x<br/>현재 원소 수·크기가 listpack 제한 이내"| D["OBJECT ENCODING myset → listpack"]
+  D -->|"원소 수 또는 값 크기가 listpack 제한 초과"| H["hashtable"]
+  B -->|"정수만 추가해 intset 개수 제한 초과<br/>일반적인 기본 임계값 예"| H
 ```
 
 **부가 자료구조**
@@ -43,9 +43,44 @@ flowchart LR
 
 ### Sorted Set의 점수 정밀도와 동점 순서
 
+회원 b를 a보다 먼저 추가해도 점수가 같으면 멤버 값이 순서를 가른다. 점수 120인 c를 함께 넣어, 낮은 점수부터 읽는 경우와 높은 점수부터 읽는 경우를 비교할 수 있다.
+
+```redis
+ZADD leaderboard 100 b 100 a 120 c
+ZRANGE leaderboard 0 -1 WITHSCORES
+# a 100, b 100, c 120
+ZRANGE leaderboard 0 -1 REV WITHSCORES
+# c 120, b 100, a 100
+```
+
 Redis 8.4의 Sorted Set 점수(score)는 64비트 부동소수점(double)이다. 정수를 빠짐없이 정확하게 표현하는 범위는 `-2^53`부터 `2^53`까지다. 현재 시각의 Unix 나노초나 큰 64비트 ID를 그대로 점수에 넣으면 서로 다른 정수가 같은 점수로 반올림될 수 있다. 금액·정밀 시각·복합 순번을 하나의 점수로 압축할 때도 범위를 계산해야 한다.
 
 동점인 멤버는 삽입 순서가 아니라 멤버 문자열의 바이트 사전순으로 정렬한다. 따라서 같은 실행 시각을 가진 지연 작업이 FIFO로 나온다고 가정하면 안 된다. FIFO가 필요하면 고정 폭 순번을 포함하는 멤버 인코딩 등 명시적인 동점 규칙을 설계한다. 같은 멤버를 다시 ZADD하면 별도 이벤트가 추가되는 것이 아니라 점수와 위치가 갱신되므로, 작업별 고유 ID와 업무 객체 ID도 구분한다.
+
+### GEO 반경 검색에서 후보와 거리 판정
+
+프랑크푸르트에 가상의 충전기 A·B·C가 있고 사용자가 `(8.6821, 50.1109)`에 있다고 하자. `GEOADD`는 **경도, 위도** 순서로 좌표를 받는다. 각 축을 26비트로 나누고 두 축의 비트를 번갈아 배치해 52비트 정수를 만든다. Sorted Set의 멤버는 충전기 ID이고 이 정수가 점수다.
+
+```text
+GEOADD chargers:fra 8.6825 50.1112 A 8.6920 50.1150 B 8.6930 50.1180 C
+ZSCORE chargers:fra A
+GEOSEARCH chargers:fra FROMLONLAT 8.6821 50.1109 BYBOX 2 2 km ASC WITHDIST
+GEOSEARCH chargers:fra FROMLONLAT 8.6821 50.1109 BYRADIUS 1 km ASC WITHDIST
+```
+
+A의 점수 `3666672876268846`은 **공간 격자의 위치**를 나타낸다. `GEOSEARCH`는 검색 범위를 덮는 격자들의 점수 구간을 찾아 후보를 읽는다. 반경 검색에서는 후보의 좌표를 복원해 중심과의 구면거리를 계산하고 반경 안의 멤버를 반환한다. `ASC WITHDIST`는 가까운 순서와 지정한 단위의 거리를 함께 보여준다.
+
+![검색 중심에서 A와 B는 반경 1 km 원 안에 있다. C는 원 밖이지만 가로·세로 2 km 사각형 안에 있다.](assets/geo-search-shapes.png)
+
+그림은 입력한 좌표를 검색 중심 기준 동·북 방향 거리로 근사했다. 아래 거리는 Redis가 반환한 값이다.
+
+| 충전기 | 중심과의 거리 | 가로·세로 2 km 사각형 | 반경 1 km 원 |
+|---|---:|---|---|
+| A | 0.0440 km | 포함 | 포함 |
+| B | 0.8407 km | 포함 | 포함 |
+| C | 1.1082 km | 포함 | 제외 |
+
+C는 사각형의 북동쪽 모서리 부근에 있어 원 밖에 놓인다. `BYBOX`는 두 검색 모양을 비교하기 위한 별도 쿼리다. 반경 검색의 내부 후보는 격자 경계에 맞춰 읽으므로 이 사각형과 정확히 일치할 필요가 없다. 같은 위치 인덱스에 여러 중심점의 조회가 몰리는 경우는 [[Hot Key 대응 전략#GEO 인덱스와 검색 결과 캐시|GEO 핫키 사례]]에서 다룬다.
 
 ### SCAN의 종료 조건과 스냅샷 경계
 
@@ -114,6 +149,7 @@ List는 양쪽 끝에서의 push/pop이 빈번하고 크기가 무한정 커질 
 - [SCAN](https://redis.io/docs/latest/commands/scan/) — Redis 2.8.0+: 반환 커서 0·빈 배치·COUNT 힌트·중복·변경 중 원소와 전체 순회 보장; 스냅샷이 아닌 순회.
 - [SINTERCARD](https://redis.io/docs/latest/commands/sintercard/) — Redis 7.0.0+: 교집합 카디널리티, LIMIT의 조기 종료·기본 0·반환값과 O(N×M) 최악 비용.
 - [Redis ZADD](https://redis.io/docs/latest/commands/zadd/) — 정수 점수 범위·바이트 사전순·기존 멤버 갱신.
+- [GEOADD](https://redis.io/docs/latest/commands/geoadd/) · [GEOSEARCH](https://redis.io/docs/latest/commands/geosearch/) · [Redis 8.12 geo.c](https://github.com/redis/redis/blob/8.12.0/src/geo.c) — GEOADD 3.2+, GEOSEARCH 6.2+. 경도·위도 입력 순서, 52비트 점수, 격자별 후보 조회와 거리 판정.
 - [Redis 8.4 t_zset.c](https://raw.githubusercontent.com/redis/redis/8.4/src/t_zset.c) — double score와 동일 점수의 멤버 비교.
 - [Redis 8.10 What's New](https://redis.io/docs/latest/develop/whats-new/8-10/) — compact hash의 필드명 공유와 HIMPORT 추가.
 - [HIMPORT PREPARE](https://redis.io/docs/latest/commands/himport-prepare/) · [HIMPORT SET](https://redis.io/docs/latest/commands/himport-set/) — Redis 8.10+ 연결별 필드 집합의 수명과 순서에 맞춘 값 삽입.

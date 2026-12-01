@@ -2,16 +2,15 @@
 category: Spring/Spring Boot 내부 동작
 tags: [spring, spring-boot, aot, graalvm]
 aliases: [Spring AOT, GraalVM Native Image]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Spring AOT와 네이티브 이미지
 
 ## 핵심 정의
+Spring AOT(Ahead-of-Time)는 애플리케이션이 시작할 때 수행할 빈 구성 분석 일부를 빌드 시점으로 옮긴다. 결과물은 컨텍스트 초기화 코드와 런타임 힌트(Runtime Hints)다. 이 초기화 코드는 JVM에서도 실행할 수 있다.
 
-Spring AOT(Ahead-of-Time) 처리는 런타임에 수행하던 빈 구성 분석 일부를 빌드 시점에 수행하고 초기화 코드·런타임 힌트(Runtime Hints)를 만드는 과정이다. GraalVM 네이티브 이미지(Native Image)는 도달 가능한 코드와 필요한 메타데이터를 분석해 특정 OS·아키텍처용 실행 파일을 만드는 별도 컴파일 단계다.
-
-Spring AOT 결과는 JVM에서도 실행할 수 있다. 따라서 “AOT 처리에 성공했다”, “AOT 모드 JVM에서 동작했다”, “네이티브 실행 파일을 검증했다”는 서로 다른 검증 결과다. 아래는 Spring Boot 4.1.1·Spring Framework 7.0.9의 적용 범위다.
+GraalVM 네이티브 이미지(Native Image) 빌드는 도달 가능한 코드와 메타데이터를 분석해 대상 OS와 아키텍처용 실행 파일을 만든다. Spring Boot 4.1.1·Spring Framework 7.0.9를 기준으로 아래에서 AOT 생성, AOT를 사용한 JVM 실행, 네이티브 실행 파일 검증을 각 단계의 결과물로 구분한다.
 
 ## 동작 원리 / 구조
 
@@ -32,7 +31,11 @@ GraalVM 네이티브 이미지의 폐쇄 세계 가정(Closed-world Assumption) 
 | 클래스패스와 빈 정의 집합 | AOT 처리 시 고정된 구성을 전제로 함 |
 | 이미 존재하는 빈이 읽는 URL·자격 증명 등의 값 | 그 값이 빈 선택에 관여하지 않는다면 런타임 외부 설정으로 제공 가능 |
 
-예를 들어 `app.feature-enabled=true`로 기능 빈을 생성한 AOT 산출물에 런타임 `false`를 전달해도 해당 빈이 사라지지 않는다. 런타임에 바꿔야 하는 기능 플래그는 빈 생성 조건과 실제 요청 처리 분기를 구분해 설계한다. 비밀 값을 빌드 인수나 이미지에 포함할 이유는 없다.
+> [!example]- 빌드에서 true, 실행에서 false면 기능 빈은 남을까?
+> `app.feature-enabled=true`로 AOT 처리했다면 기능 빈의 등록 코드가 산출물에 들어 있다.
+> 이 산출물을 AOT 모드로 실행하면서 `false`를 전달해도 그 빈은 남는다.
+
+런타임에 바꿀 플래그는 이미 만들어진 빈이 요청을 처리할 때 읽도록 설계할 수 있다. 비밀 값을 빌드 인수나 이미지에 포함할 이유는 없다.
 
 ### 런타임 힌트
 

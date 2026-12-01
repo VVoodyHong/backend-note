@@ -7,7 +7,9 @@ updated: 2026-12-01
 # Comparable과 Comparator
 
 ## 핵심 정의
-`Comparable<T>`은 클래스 자신에게 "자연스러운 순서(natural ordering)"를 부여하는 인터페이스로, `compareTo(T o)` 메서드 하나를 구현한다. `Comparator<T>`는 클래스 외부에서 정렬 기준을 별도로 정의하는 인터페이스로, `compare(T a, T b)` 메서드를 구현한다. 전자는 "이 타입은 원래 이런 순서를 가진다"는 단일 기본 순서를, 후자는 "이 상황에서는 이런 기준으로 정렬한다"는 상황별 다중 순서를 표현한다.
+정렬할 때 기본 순서를 타입 자체에 담으려면 `Comparable<T>`의 `compareTo()`를 구현한다. 이 기준을 자연 순서(natural ordering)라고 한다.
+
+같은 값도 사용 위치에 따라 다른 순서가 필요하다. `Comparator<T>`의 `compare(a, b)`에 별도 기준을 담으면, 같은 타입의 목록을 화면에 따라 이름순이나 점수순으로 정렬할 수 있다.
 
 ## 동작 원리 / 구조
 ```java

@@ -7,26 +7,25 @@ updated: 2026-12-01
 # 전역 예외 처리와 ControllerAdvice
 
 ## 핵심 정의
-`@ControllerAdvice`(REST API에서는 `@RestControllerAdvice`)는 여러 컨트롤러에 공통으로 적용할 예외 처리, 데이터 바인딩(`@InitBinder`), 모델 속성(`@ModelAttribute`) 로직을 한 곳에 모아 등록하는 어노테이션이다. 그 안의 `@ExceptionHandler` 메서드가 적용 대상 컨트롤러의 요청 처리 중 발생한 예외에 매칭되어, 각 컨트롤러마다 try-catch를 반복하지 않고 일관된 에러 응답을 만들 수 있게 해준다.
+`@ControllerAdvice`는 여러 Spring MVC 컨트롤러가 공유하는 예외 처리(`@ExceptionHandler`), 데이터 바인딩(`@InitBinder`), 모델 속성(`@ModelAttribute`)을 등록하는 애노테이션이다. MVC가 요청 처리 중 던져진 예외를 해석하면 매칭되는 핸들러가 오류 응답을 만든다. API 응답 본문으로 쓰려면 `@RestControllerAdvice`를 사용할 수 있다.
 
-Spring Framework는 RFC 9457의 Problem Details를 `ProblemDetail`/`ErrorResponse`로 지원한다. MVC의 `ResponseEntityExceptionHandler`를 상속하면 MethodArgumentNotValidException, HttpMessageNotReadableException 등 표준 예외 응답을 확장할 수 있다. WebFlux는 별도 패키지의 동명 클래스와 다른 예외 타입을 사용한다. 아래 흐름과 예제는 MVC 기준이다.
+오류 본문을 RFC 9457 Problem Details 형식으로 표현할 때는 `ProblemDetail`과 `ErrorResponse`를 쓴다. MVC의 `ResponseEntityExceptionHandler`를 상속하면 잘못된 요청 본문과 검증 실패 등 표준 예외의 응답을 조정할 수 있다. 아래 흐름은 MVC 기준이다. WebFlux는 패키지와 처리 대상 예외가 다른 동명의 클래스를 사용한다.
 
 ## 동작 원리 / 구조
 
 ```mermaid
 flowchart TD
-    A[Controller에서 예외 발생] --> B[HandlerExceptionResolverComposite]
-    B --> C1["ExceptionHandlerExceptionResolver<br/>(@ExceptionHandler 탐색)"]
-    B --> C2["ResponseStatusExceptionResolver<br/>(@ResponseStatus 탐색)"]
-    B --> C3["DefaultHandlerExceptionResolver<br/>(스프링 표준 예외 처리)"]
-    C1 --> D{일치하는 핸들러 존재?}
-    D -->|같은 컨트롤러 내 @ExceptionHandler| E[로컬 핸들러 우선 실행]
-    D -->|없음| F["@ControllerAdvice 빈 탐색"]
-    F --> G[Advice 순서 우선, 해당 빈 안에서 예외 매칭]
-    G --> H[HttpMessageConverter로 응답 직렬화]
-    F -->|매칭 없음| C2
-    C2 -->|미해결| C3
-    C3 -->|미해결| I[컨테이너 오류 경로 / Boot 오류 처리]
+    A["컨트롤러 처리 중 예외"] --> B["HandlerExceptionResolverComposite"]
+    B --> C["ExceptionHandlerExceptionResolver"]
+    C --> D{"예외·미디어 타입에 맞는 로컬 핸들러"}
+    D -->|있음| E["로컬 @ExceptionHandler 호출"]
+    D -->|없음| F{"적용되는 Advice에서 일치하는 핸들러"}
+    F -->|있음| G["우선순위상 처음 일치한 Advice 호출"]
+    E --> H["본문 반환 시 HttpMessageConverter가 쓰기"]
+    G --> H
+    F -->|없음| J["ResponseStatusExceptionResolver"]
+    J -->|미해결| K["DefaultHandlerExceptionResolver"]
+    K -->|미해결| I["컨테이너 오류 경로 또는 Boot 오류 처리"]
 ```
 
 리졸버는 예외 타입과 요청한 응답 미디어 타입에 맞는 로컬 핸들러를 먼저 찾는다. 해당 매핑이 없으면 적용 대상인 `@ControllerAdvice`를 우선순위 순으로 탐색해 처음 일치하는 빈을 사용한다.

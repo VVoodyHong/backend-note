@@ -1,13 +1,15 @@
 ---
 category: "데이터베이스/저장 엔진과 로그"
 tags: ["database", "innodb", "버퍼풀", "mysql", "저장엔진"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # InnoDB 저장 구조와 버퍼풀
 
 ## 핵심 정의
-InnoDB는 MySQL의 기본 스토리지 엔진(storage engine)으로, 데이터를 페이지(page, 기본 16 KiB) 단위로 디스크에 저장하고 이를 메모리 상의 버퍼풀(buffer pool)에 캐싱해 처리한다. 버퍼풀은 InnoDB가 디스크 I/O를 최소화하기 위해 유지하는 가장 큰 메모리 영역으로, 테이블/인덱스 데이터 페이지를 캐싱할 뿐 아니라 변경 사항을 모아뒀다가 배치로 디스크에 반영하는 쓰기 버퍼 역할도 겸한다. 인덱스 자체의 자료구조([[인덱스와 B+Tree]])와는 별개로, "그 B+Tree 페이지들을 물리적으로 어떻게 저장하고 메모리에 어떻게 올려두는가"가 이 노트의 주제다.
+MySQL의 기본 저장 엔진 InnoDB는 데이터와 인덱스를 페이지(page, 기본 16 KiB) 단위로 읽고 쓴다. 버퍼풀(buffer pool)은 이 페이지를 메모리에 보관한다. 행 하나를 조회할 때도 그 행이 담긴 페이지가 이미 버퍼풀에 있으면 같은 페이지를 디스크에서 다시 읽지 않아도 된다.
+
+쓰기도 버퍼풀을 거친다. 메모리에서 수정해 디스크 사본과 달라진 페이지를 더티 페이지(dirty page)라 하며, 나중에 디스크에 기록한다. 페이지 안에서 키를 찾는 구조는 [[인덱스와 B+Tree]]에서 다룬다.
 
 ## 동작 원리 / 구조
 
@@ -19,16 +21,10 @@ InnoDB는 모든 데이터를 테이블스페이스(tablespace) 파일 안에 �
 
 ```mermaid
 flowchart LR
-    subgraph BufferPool["Buffer Pool"]
-        Free["Free List<br/>(비어있는 블록)"]
-        LRU["LRU List<br/>(new sublist 5/8 + old sublist 3/8)"]
-        Flush["Flush List<br/>(dirty page, oldest_modification 순)"]
-    end
-    Disk[(디스크 테이블스페이스)]
-    Free -- "빈 블록 제공" --> LRU
-    Disk -- "페이지 읽기" --> LRU
-    LRU -- "변경 발생(dirty)" --> Flush
-    Flush -- "백그라운드/체크포인트 플러시" --> Disk
+    F["Free List의 빈 블록"] --> P["디스크 페이지를 읽어 적재<br/>LRU List에 포함"]
+    P -->|페이지 수정| D["같은 페이지가 LRU List와<br/>Flush List 양쪽에 포함"]
+    D -->|"필요한 redo가 영속화되면 디스크에 페이지 기록"| C["추가 변경이 없으면 clean<br/>Flush List에서 제거, LRU에는 남음"]
+    C -->|나중에 퇴출 시| F
 ```
 
 - **Free List**: 아직 아무 데이터도 담기지 않은 빈 블록 목록. 새 페이지를 읽어올 때 여기서 꺼내 쓴다.

@@ -1,14 +1,13 @@
 ---
 category: "시스템 설계/대규모 트래픽 설계"
 tags: ["system-design", "distributed-systems", "id-generation", "snowflake", "uuid"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # 분산 ID 생성
 
 ## 핵심 정의
-
-분산 ID 생성(distributed ID generation)은 여러 서버/인스턴스가 동시에 데이터를 생성해도 서로 충돌하지 않는 고유 식별자(unique identifier)를 중앙 조정 없이(또는 최소한의 조정으로) 만들어내는 문제를 다룬다. 샤드별로 같은 범위의 auto-increment를 쓰면 충돌하므로 범위를 나누거나 샤드 ID를 결합해야 한다. 중앙 시퀀스는 처리량·가용성 의존성을 만들 수 있어, 이를 해결하기 위한 여러 방식이 발전해 왔다.
+분산 ID 생성(distributed ID generation)은 여러 서버가 동시에 레코드를 만들 때 서로 다른 고유 식별자(unique identifier)를 얻는 방법을 다룬다. 샤드 둘이 같은 시작값으로 자동 증가 번호를 쓰면 독립적으로 만든 두 레코드가 같은 ID를 받을 수 있다. 범위를 나누거나 샤드 식별자를 포함하면 번호 공간을 분리할 수 있다. 중앙 시퀀스에 할당을 맡기는 경우에는 그 시퀀스의 처리량과 가용성이 함께 중요해진다.
 
 ## 동작 원리 / 구조
 

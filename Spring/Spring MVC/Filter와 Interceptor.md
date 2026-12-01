@@ -1,20 +1,22 @@
 ---
 category: "Spring/Spring MVC"
 tags: ["spring", "spring-mvc", "filter", "interceptor", "servlet"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Filter와 Interceptor
 
 ## 핵심 정의
-`Filter`는 서블릿 스펙(Servlet Specification)이 정의하는 컴포넌트로, 서블릿 컨테이너(Servlet Container) 레벨에서 `DispatcherServlet`에 요청이 도달하기 전과 응답이 클라이언트로 나가기 전에 공통 로직을 끼워 넣는다. `HandlerInterceptor`는 Spring MVC가 제공하는 프레임워크 레벨 컴포넌트로, `DispatcherServlet`이 핸들러를 실행하는 과정 안에서 컨트롤러 호출 전후에 개입한다.
+필터(`Filter`)는 서블릿 컨테이너의 체인에서 동작한다. `chain.doFilter()` 앞뒤에 코드를 두면 `DispatcherServlet` 호출 전후에 공통 처리를 할 수 있다.
 
-두 개념 모두 관심사 분리(Cross-Cutting Concern) 처리에 쓰이지만, 동작 위치와 접근 가능한 컨텍스트가 다르다는 점이 실무에서 선택 기준이 된다.
+인터셉터(`HandlerInterceptor`)는 Spring MVC가 요청을 처리할 핸들러를 선택한 다음에 동작한다. 컨트롤러를 비롯한 실제 핸들러 호출 전후에 개입하며, 선택된 핸들러를 확인할 수 있다. 두 기능에 공통 로직을 넣을 때는 실행해야 할 위치와 그때 필요한 요청 정보를 기준으로 고른다.
 
 ## 동작 원리 / 구조
 
+두 필터가 체인을 넘기고 `preHandle()`이 허용한 동기 뷰 요청의 흐름이다. 마지막 필터부터 호출이 돌아온다.
+
 ```mermaid
-flowchart LR
+flowchart TD
     A[Client Request] --> B[Filter 1]
     B --> C[Filter 2]
     C --> D[DispatcherServlet]
@@ -23,8 +25,8 @@ flowchart LR
     F --> G[HandlerInterceptor.postHandle]
     G --> H[View 렌더링]
     H --> I[HandlerInterceptor.afterCompletion]
-    I --> D
-    D --> C2[Filter 2 응답 처리]
+    I --> D2[DispatcherServlet 처리 반환]
+    D2 --> C2[Filter 2 응답 처리]
     C2 --> B2[Filter 1 응답 처리]
     B2 --> J[Client Response]
 ```

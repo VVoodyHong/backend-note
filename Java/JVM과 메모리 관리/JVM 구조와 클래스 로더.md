@@ -8,7 +8,7 @@ updated: 2026-12-01
 # JVM 구조와 클래스 로더
 
 ## 핵심 정의
-JVM(Java Virtual Machine)은 자바 바이트코드(bytecode)를 플랫폼에 독립적으로 실행하는 런타임이다. 크게 클래스 로더 서브시스템(Class Loader Subsystem), 런타임 데이터 영역(Runtime Data Area), 실행 엔진(Execution Engine) 세 부분으로 구성된다.
+JVM(Java Virtual Machine)은 각 운영체제에서 자바 바이트코드(bytecode)를 실행하는 런타임이다. 클래스 로더 서브시스템(Class Loader Subsystem)이 클래스 정의를 찾고, 런타임 데이터 영역(Runtime Data Area)은 실행에 필요한 상태를 보관한다. 실행 엔진(Execution Engine)은 준비한 클래스의 바이트코드를 실행한다.
 
 클래스 로더는 `.class` 파일을 찾아 읽고, 검증한 뒤 JVM 메모리(Method Area)에 적재하는 역할을 담당한다. 단순히 파일을 읽어오는 것을 넘어 클래스의 네임스페이스를 격리하고, 언제 어떤 클래스를 로드할지(지연 로딩) 결정하는 구조적 역할을 한다.
 

@@ -1,15 +1,15 @@
 ---
 category: "네트워크/네트워크 기초"
 tags: ["network", "tcp", "handshake", "연결관리"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # 3-way handshake와 4-way handshake
 
 ## 핵심 정의
-3-way handshake는 TCP가 데이터 전송 전에 두 종단(endpoint) 간 신뢰성 있는 연결을 수립(connection establishment)하기 위해 수행하는 3단계 메시지 교환 절차다. SYN, SYN-ACK, ACK 세 개의 세그먼트를 주고받아 양쪽 모두 서로의 송수신 준비 상태와 초기 시퀀스 번호(sequence number)를 확인한다.
+TCP의 3단계 핸드셰이크(3-way handshake)는 데이터를 보내기 전에 연결을 여는 절차다. 클라이언트가 SYN으로 초기 순번(sequence number)을 알리면 서버는 SYN-ACK로 이를 확인하고 자신의 초기 순번을 보낸다. 마지막 ACK가 서버의 순번을 확인한다.
 
-4-way handshake는 TCP 연결을 정상적으로 종료(connection termination)할 때 사용하는 대표적인 4단계 교환이다. ACK와 FIN 결합이나 동시 종료에 따라 실제 세그먼트 수는 달라진다. TCP는 전이중(full-duplex) 연결이라 양쪽 방향을 각각 독립적으로 종료해야 하므로, 연결 수립보다 한 단계가 더 필요하다.
+정상 종료에서는 양쪽이 각자 보낼 데이터가 끝났을 때 FIN을 보낸다. 한 방향의 FIN을 ACK로 확인한 뒤에도 다른 방향으로 데이터를 보낼 수 있다. 양쪽 FIN과 대응하는 ACK를 각각 보내는 대표 흐름이 4단계 핸드셰이크(4-way handshake)다. FIN과 ACK를 묶거나 동시에 종료하면 실제 세그먼트 순서나 수가 달라진다.
 
 ## 동작 원리 / 구조
 
@@ -44,8 +44,12 @@ sequenceDiagram
     Note over A: FIN_WAIT_1
     B->>A: 2. ACK (ack=m+1)
     Note over A: FIN_WAIT_2
-    Note over B: CLOSE_WAIT (남은 데이터 전송 가능)
-    B->>A: 3. FIN (seq=n)
+    Note over B: CLOSE_WAIT (A가 보내는 쪽은 종료)
+    opt B의 남은 데이터가 있는 경우
+        B->>A: B에서 A로만 데이터 전송
+        A-->>B: 수신 데이터에 ACK
+    end
+    B->>A: 3. FIN (남은 전송이 끝난 후 seq=n)
     Note over B: LAST_ACK
     A->>B: 4. ACK (ack=n+1)
     Note over A: TIME_WAIT (일정 시간 대기 후 CLOSED)

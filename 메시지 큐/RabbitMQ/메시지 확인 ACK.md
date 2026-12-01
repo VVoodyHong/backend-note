@@ -7,7 +7,12 @@ updated: 2026-12-01
 # 메시지 확인 ACK
 
 ## 핵심 정의
-RabbitMQ는 분산 시스템이기 때문에 프로토콜 메시지가 상대편에 도달했는지, 정상 처리됐는지를 보장할 방법이 필요하다. 이를 위해 두 방향의 확인(acknowledgement) 메커니즘이 존재한다. 컨슈머(consumer)가 브로커에게 "이 메시지를 받아서 처리했다"고 알리는 것이 컨슈머 확인(consumer acknowledgement, 흔히 ACK), 브로커가 프로듀서(producer)에게 "이 메시지를 책임지고 받았다"고 알리는 것이 발행자 확인(publisher confirm)이다. 두 메커니즘은 이름은 비슷하지만 완전히 다른 구간(hop)을 책임진다. Publisher confirm은 프로듀서→브로커 구간을, 컨슈머 ACK는 브로커→컨슈머 구간을 보장하며, 엔드투엔드(end-to-end) 신뢰성을 확보하려면 둘 다 필요하다.
+RabbitMQ에서 발행한 주문 메시지가 결제 DB에 저장됐는지 알려면 두 구간을 살펴야 한다.
+
+1. **발행자 확인(publisher confirm)** — 브로커가 발행자에게 메시지 인수 결과를 알린다. 이 시점에 소비자의 결제 처리는 아직 시작되지 않았을 수 있다.
+2. **컨슈머 확인(consumer acknowledgement, ACK)** — 소비자가 전달받은 메시지의 처리가 끝났다고 브로커에 알린다. DB 저장 완료가 처리 기준이라면 저장을 마친 뒤 ACK해야 한다.
+
+두 확인은 서로 독립적이다. 외부 DB 커밋과 ACK 사이에 연결이 끊겨 재전달되는 경우에는 소비자 측 중복 처리도 고려한다.
 
 ACK는 단순한 수신 확인이 아니라 소유권 이전(transfer of ownership)의 의미를 갖는다. 브로커가 유효한 ACK를 처리하면 해당 메시지에 대한 책임을 완전히 내려놓고 큐에서 제거하므로, 애플리케이션이 실제로 필요한 처리를 끝내기 전에 ACK를 보내면 안 된다.
 
@@ -18,16 +23,22 @@ ACK는 단순한 수신 확인이 아니라 소유권 이전(transfer of ownersh
 
 ```mermaid
 sequenceDiagram
-    participant Q as Queue
+    participant Q as RabbitMQ 큐
     participant C as Consumer
-    Q->>C: basic.deliver (delivery_tag=42)
-    Note over C: 비즈니스 로직 처리
-    alt 처리 성공
+    participant D as 업무 DB
+    Q->>C: basic.deliver (delivery tag 42)
+    alt 업무 커밋 후 같은 채널에서 ACK
+        C->>D: 업무 결과 커밋
         C->>Q: basic.ack(42)
-        Note over Q: 메시지 삭제
-    else 처리 실패
-        C->>Q: basic.nack(42, requeue=true/false)
-        Note over Q: requeue 여부에 따라 재전달 또는 DLX/삭제
+        Note over Q: 이 전달의 확인 완료
+    else DB 커밋 후 ACK 전에 채널 종료
+        C->>D: 업무 결과 커밋
+        Note over Q: 미확인 메시지를 다시 큐에 넣음
+        Q->>C: 사용 가능한 소비자에게 재전달
+        Note over C,D: 업무 이벤트 ID로 이미 반영한 결과 확인
+    else 업무 처리 자체가 실패
+        C->>Q: basic.nack(42, requeue 설정)
+        Note over Q: 재큐잉하거나 설정에 따라 DLX 전달 또는 폐기
     end
 ```
 

@@ -7,7 +7,9 @@ updated: 2026-12-01
 # BlockingQueue
 
 ## 핵심 정의
-`BlockingQueue`는 `put`은 삽입 공간을, `take`는 제거 가능한 요소를 기다리도록 블로킹(blocking)하는 연산을 추가한 큐 인터페이스다. 모든 삽입·조회가 블로킹하는 것은 아니다. 생산자(producer)-소비자(consumer) 패턴을 구현할 때 락, 조건 변수(wait/notify)를 직접 다루지 않고도 스레드 간 안전한 데이터 전달과 배압(backpressure)을 얻을 수 있는 표준 도구다.
+생산자(producer)가 만든 작업을 소비자(consumer)에게 안전하게 넘길 때 `BlockingQueue`를 쓸 수 있다. 공간이 없는 큐에서 `put()`은 공간이 생길 때까지 대기하고, 빈 큐에서 `take()`는 원소가 들어올 때까지 대기한다.
+
+생산자가 더 넣을 수 없을 때 기다리도록 하는 것이 배압(backpressure)이다. 즉시 반환하거나 시간을 제한해야 하면 `offer()`와 `poll()`의 해당 오버로드를 선택한다.
 
 `java.util.concurrent` 패키지에 속하며, `ExecutorService`의 작업 큐, 로그 비동기 처리, 이벤트 버퍼링 등 실무 전반의 생산자-소비자 구조에서 기반 컴포넌트로 쓰인다.
 
@@ -49,13 +51,16 @@ void consume() throws InterruptedException {
 
 ```mermaid
 sequenceDiagram
-    participant P as Producer
-    participant Q as BlockingQueue(capacity=N)
-    participant C as Consumer
-    P->>Q: put(item) - 큐가 가득 차면 대기
-    Note over Q: 큐 가득 참
-    C->>Q: take() - 소비, 공간 확보
-    Q-->>P: 대기 해제, 삽입 완료
+    participant P as 생산자
+    participant Q as BlockingQueue
+    participant C as 소비자
+    Note over Q: 단순화 예시, 용량 1, 큐에 A
+    P->>Q: put(B)
+    Note over P,Q: 공간이 없어 put이 반환되기 전 대기
+    C->>Q: take()
+    Q-->>C: A 반환, 공간 확보
+    Q-->>P: B 삽입 후 put 반환
+    Note over Q: 큐에 B
 ```
 
 `LinkedBlockingQueue`는 삽입 락(putLock)과 제거 락(takeLock)을 분리해 생산자와 소비자가 동시에 각자의 락만 잡으면 되므로, 단일 락을 쓰는 `ArrayBlockingQueue`보다 생산자·소비자가 모두 활발한 상황에서 처리량이 높을 수 있지만 노드 할당 등 비용도 비교해야 한다. `size()`는 AtomicInteger를 읽으며 두 락을 잡지 않는다. `clear()`·`toArray()` 등의 전체 구조 연산은 양쪽 락이 필요할 수 있다.

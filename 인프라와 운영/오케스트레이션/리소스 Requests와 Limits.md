@@ -8,7 +8,7 @@ updated: 2026-12-01
 # 리소스 Requests와 Limits
 
 ## 핵심 정의
-requests는 주로 스케줄링에서 계산하는 리소스 요구량이고 limits는 런타임 사용을 제어하는 한도다. requests가 물리 메모리의 사전 할당이나 장애 없는 실행을 보장하지는 않는다. 스케줄러(scheduler)는 requests 외에도 affinity·taint·volume topology 등 제약을 함께 검사하며, Linux의 CPU·메모리 `limits`는 커널의 자원 제어 기능(cgroups)을 통해 런타임에 강제된다.
+Pod가 배치될 노드를 찾을 때 Kubernetes 스케줄러(scheduler)는 요청량(requests)으로 그 Pod가 필요로 하는 자원을 계산한다. 노드 선택에는 어피니티, 테인트, 볼륨 토폴로지 같은 제약도 적용한다. 배치 이후 CPU·메모리 한도(limits)는 Linux 커널의 자원 제어 기능(cgroups)이 적용한다. 메모리 요청량만큼을 미리 따로 떼어 둔다고 가정하면, 노드 배치와 실행 중 메모리 부족을 같은 문제로 보게 된다.
 
 CPU·메모리의 requests와 limits 조합이 Pod의 QoS(Quality of Service) 클래스를 결정하고, 노드 자원이 부족할 때 어떤 Pod가 먼저 축출(evict)되는지, 어떤 Pod가 CPU 스로틀링(throttling)이나 OOMKill 대상이 되는지를 좌우한다.
 
@@ -25,7 +25,15 @@ CPU와 메모리는 커널 수준에서 압축 가능한(compressible) 자원이
 
 ### 스케줄러가 사용하는 Pod의 유효 요청량
 
-Kubernetes v1.37.2에서 컨테이너별 requests만 사용하면, 리소스마다 초기화 단계와 정상 실행 단계의 요청량 중 최댓값을 선택한다. 일반 init 컨테이너는 순서대로 실행되며, 각 단계의 요청량에는 이미 시작한 재시작 가능 init 컨테이너(native sidecar)의 requests가 더해진다. 정상 실행 단계에서는 앱 컨테이너와 계속 실행되는 사이드카의 requests를 합한다. 예를 들어 사이드카 `100m` 뒤에 일반 init `400m`이 있고 정상 실행 단계가 `300m`이라면 유효 CPU 요청량은 `500m`이다. Pod 오버헤드가 있으면 이 값에 더한다. 지원 리소스가 Pod 수준 requests에 명시된 경우에는 해당 값이 컨테이너 합산값을 대체한다.
+Kubernetes v1.37.2에서 컨테이너별 requests만 사용하면, 리소스마다 초기화 단계와 정상 실행 단계의 요청량 중 최댓값을 선택한다. 일반 init 컨테이너는 순서대로 실행되고, 이미 시작한 재시작 가능 init 컨테이너(native sidecar)는 다음 단계에도 요청량을 더한다.
+
+| 실행 단계 | 동시에 실행되는 컨테이너 | CPU 요청량 합계 |
+|---|---|---:|
+| 사이드카 시작 | 사이드카 `100m` | `100m` |
+| 일반 init 실행 | 사이드카 `100m` + 일반 init `400m` | `500m` |
+| 초기화 완료 | 사이드카 `100m` + 앱 `200m` | `300m` |
+
+이 예의 유효 CPU 요청량은 가장 큰 `500m`이다. Pod 오버헤드가 있으면 이 값에 더한다. 지원 리소스가 Pod 수준 requests에 명시된 경우에는 해당 값이 컨테이너 합산값을 대체한다.
 
 ### QoS 클래스 결정 규칙
 ```mermaid

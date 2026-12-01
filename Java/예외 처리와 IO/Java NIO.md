@@ -7,23 +7,13 @@ updated: 2026-12-01
 # Java NIO
 
 ## 핵심 정의
-Java NIO(New IO, `java.nio` 패키지)는 Java 1.4에서 도입되고 Java 7의 NIO.2(`java.nio.file` 패키지)로 확장된 IO 프레임워크로, 기존 `java.io`의 스트림(stream) 기반 블로킹 IO와 달리 버퍼(Buffer)와 채널(Channel) 기반의 IO 모델을 제공한다. 핵심 구성 요소는 데이터를 담는 `Buffer`, 데이터가 오가는 통로인 `Channel`, 여러 채널의 이벤트를 감시하는 `Selector`이며, NIO.2에서는 `Path`, `Files`, `WatchService` 등 파일 시스템 API가 추가되었다.
+Java NIO(New IO)는 Java가 버퍼(Buffer)에 데이터를 담고 채널(Channel)을 통해 읽거나 쓰도록 지원하는 API다. 여러 채널의 준비 상태를 함께 확인할 때는 셀렉터(Selector)를 사용한다.
+
+Java 1.4에서 `java.nio`가 도입되었고, Java 7의 NIO.2에서 경로·파일을 다루는 `Path`·`Files`와 파일 변경을 감시하는 `WatchService`가 추가됐다.
 
 `java.io`도 바이트 배열을 이용한 일괄 읽기를 지원한다. NIO는 명시적인 버퍼 상태와 채널을 결합하고, 선택 가능한 네트워크 채널을 논블로킹 모드로 등록하는 기능을 제공한다. 이 기능으로 하나의 스레드가 여러 채널을 동시에 감시하는 논블로킹(non-blocking) 멀티플렉싱 IO가 가능해진다.
 
 ## 동작 원리 / 구조
-
-```mermaid
-graph LR
-    subgraph "java.io (블로킹, 스트림 기반)"
-        S1["InputStream"] -->|바이트·바이트 배열 순차 읽기| App1["애플리케이션"]
-    end
-    subgraph "java.nio (논블로킹 가능, 버퍼/채널 기반)"
-        Ch["Channel"] <-->|버퍼 단위 읽기/쓰기| Buf["Buffer"]
-        Buf --> App2["애플리케이션"]
-        Sel["Selector"] -->|이벤트 감시| Ch
-    end
-```
 
 **Buffer**: `capacity`, `position`, `limit`, `mark` 네 가지 상태를 가진 데이터 컨테이너다. 쓰기 모드에서 읽기 모드로 전환할 때 `flip()`을 호출해 `position`을 0으로, `limit`을 이전 `position`으로 재설정해야 한다. 이 상태 관리를 놓치는 것이 NIO 사용 시 가장 흔한 버그 원인이다.
 
@@ -42,6 +32,15 @@ try (FileChannel channel = FileChannel.open(Path.of("data.txt"), StandardOpenOpt
     }
 }
 ```
+
+위에서 용량 1,024인 버퍼를 쓰고 첫 `read()`가 바이트 `41 42 43` 세 개를 읽었다고 가정한다. 출력의 숫자는 16진수다.
+
+| 호출 직후 | `position` | `limit` | 다음 순차 동작 |
+|---|---:|---:|---|
+| `allocate(1024)` | 0 | 1,024 | 채널이 인덱스 0부터 채움 |
+| `channel.read(buffer)` | 3 | 1,024 | 다음 쓰기 위치는 인덱스 3 |
+| `buffer.flip()` | 0 | 3 | `get()`으로 읽은 바이트 세 개를 꺼낼 수 있음 |
+| `get()` 세 번 | 3 | 3 | `hasRemaining()`이 `false`, 출력은 `41 42 43` |
 
 이 예제는 한 번 읽은 바이트만 출력한다. 파일 전체는 EOF까지 반복해서 읽어야 하며 UTF-8 텍스트를 바이트별 `char` 캐스팅으로 해석하면 다국어가 깨진다. 텍스트는 `Files.newBufferedReader()`나 상태를 유지하는 `CharsetDecoder`로 디코딩한다. `FileChannel`은 `SelectableChannel`이 아니므로 Selector에 등록할 수 없다.
 

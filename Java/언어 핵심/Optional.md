@@ -7,7 +7,9 @@ updated: 2026-12-01
 # Optional
 
 ## 핵심 정의
-`Optional<T>`는 Java 8에서 도입된, 값이 있을 수도 없을 수도 있음을 명시적으로 표현하는 컨테이너 타입이다. 메서드 반환 타입으로 사용해 "이 메서드는 값을 못 줄 수도 있다"는 사실을 API 시그니처(signature)에 드러내고, 호출부가 `null` 체크를 빠뜨려 발생하는 `NullPointerException`을 줄이는 것이 목적이다.
+조회 결과가 없을 수 있는 메서드는 `Optional<T>`를 반환해 그 가능성을 호출자에게 알려 줄 수 있다. 값이 있으면 담아서 돌려주고, 찾지 못하면 `Optional.empty()`를 돌려준다.
+
+호출자는 반환 타입을 보고 값이 없을 때의 동작도 정한다. Java 8에서 도입됐으며, 이런 반환 계약을 명시해 의도치 않은 `null` 역참조를 줄이는 것이 주 용도다.
 
 ## 동작 원리 / 구조
 `Optional`은 내부에 값 하나를 감싸는 불변 래퍼(wrapper)로, 값이 있으면 `Optional.of(value)`, 없을 수도 있으면 `Optional.ofNullable(value)`, 명시적으로 빈 상태는 `Optional.empty()`로 생성한다.
@@ -30,15 +32,13 @@ String name = findById(1L)
 - 부수 효과: `ifPresent(Consumer)`, `ifPresentOrElse(Consumer, Runnable)`(Java 9+)
 - 스트림 연동: `stream()`(Java 9+, 값이 있으면 단일 원소 스트림, 없으면 빈 스트림), `or(Supplier<Optional<T>>)`(Java 9+)
 
-```mermaid
-flowchart LR
-    A["findById(id)"] --> B{"값 존재?"}
-    B -->|"있음"| C["Optional.of(user)"]
-    B -->|"없음"| D["Optional.empty()"]
-    C --> E["map/filter 체이닝"]
-    D --> E
-    E --> F["orElse / orElseThrow로 최종 값 확정"]
-```
+위 `map`과 `filter`가 실제로 호출되는지 각 경로를 따라가면, 조회에 성공해도 이름이 비어 있으면 기본 문자열을 반환한다는 점을 확인할 수 있다.
+
+| `findById(1L)` 결과 | `map(User::getName)` 직후 | `filter(n -> !n.isBlank())` 직후 | 최종 `name` |
+|---|---|---|---|
+| 사용자가 있음, 이름 `"수진"` | `"수진"`이 든 Optional | 그대로 유지 | `"수진"` |
+| 사용자가 있음, 이름 `" "` | 공백 하나가 든 Optional | 빈 Optional | `"이름 없음"` |
+| 사용자가 없음 | 빈 Optional, 이름 읽기 생략 | 빈 Optional, 조건 검사 생략 | `"이름 없음"` |
 
 map의 함수가 null을 반환하면 빈 Optional이 되지만 flatMap의 함수가 null을 반환하면 NPE가 발생한다. Optional은 value-based 클래스이므로 empty()의 참조 동일성이나 인스턴스 락에 의존하지 않는다.
 

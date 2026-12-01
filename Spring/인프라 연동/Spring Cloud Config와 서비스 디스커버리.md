@@ -1,13 +1,15 @@
 ---
 category: "Spring/인프라 연동"
 tags: ["spring", "spring-cloud", "config-server", "서비스-디스커버리", "eureka", "kubernetes"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Spring Cloud Config와 서비스 디스커버리
 
 ## 핵심 정의
-Spring Cloud Config는 여러 서비스의 외부 설정을 Git, Vault 등의 백엔드에서 제공하는 중앙 설정 시스템이다. Git을 사용하면 설정 이력을 버전 관리할 수 있으며, 실행 중 갱신은 refresh를 지원하도록 구성한 빈과 설정에 한정된다. 서비스 디스커버리(service discovery)는 인스턴스의 IP/포트가 바뀌어도 서비스 이름으로 대상을 찾게 하는 메커니즘이다. 설정 제공과 서비스 탐색은 독립된 기능이다.
+Spring Cloud Config는 여러 서비스가 사용할 환경 설정을 Git·Vault 등의 백엔드에서 읽어 Config Server로 제공한다. Git을 쓰면 설정 변경 이력을 남길 수 있다. 실행 중 변경을 적용할 수 있는 범위는 refresh를 지원하도록 구성한 설정과 빈에 따른다.
+
+서비스 디스커버리(service discovery)는 다른 문제를 다룬다. 서비스가 특정 IP와 포트에 고정돼 있지 않아도 `orders` 같은 이름으로 현재 요청을 보낼 인스턴스를 찾는다. 기동할 때 필요한 설정의 출처와 호출할 서비스 주소를 찾는 경로는 각각 확인한다.
 
 ## 동작 원리 / 구조
 
@@ -15,8 +17,10 @@ Spring Cloud Config는 여러 서비스의 외부 설정을 Git, Vault 등의 �
 flowchart TB
     subgraph Config
         Git[(Git Repo)] --> CS[Config Server]
-        CS -->|GET /app/profile| C1[Service A]
-        CS -->|GET /app/profile| C2[Service B]
+        C1[Service A] -->|설정 요청| CS
+        C2[Service B] -->|설정 요청| CS
+        CS -->|설정 응답| C1
+        CS -->|설정 응답| C2
         Bus[Spring Cloud Bus\nKafka/RabbitMQ] -.->|refresh 이벤트| C1
         Bus -.-> C2
     end

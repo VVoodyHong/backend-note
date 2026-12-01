@@ -7,18 +7,20 @@ updated: 2026-12-01
 # OpenAPI와 Swagger 문서화
 
 ## 핵심 정의
-OpenAPI Specification(OAS)은 REST API의 엔드포인트, 요청/응답 스키마, 인증 방식을 언어 중립적인 JSON/YAML 포맷으로 기술하는 표준 규격이다. Swagger는 이 규격의 전신이자 현재는 이를 기반으로 한 도구 생태계(Swagger UI, Swagger Editor 등)를 가리키는 이름으로 남아 있다. Spring Boot 환경에서는 `springdoc-openapi` 라이브러리를 사용할 수 있으며, 컨트롤러 코드를 리플렉션으로 스캔해 OpenAPI 3 문서를 런타임에 자동 생성하고 Swagger UI를 함께 제공한다. Spring Boot 3.x는 springdoc-openapi 2.x 계열, Spring Boot 4.x는 3.x 계열을 사용해야 하므로 부트 버전과 라이브러리 버전 호환 매트릭스를 반드시 확인해야 한다.
+OpenAPI Specification(OAS)은 REST API에 어떤 요청을 보낼 수 있고 어떤 응답을 받는지 JSON이나 YAML로 작성하는 표준이다. 경로·HTTP 메서드·요청과 응답의 스키마·인증 방식을 기술하며, 특정 구현 언어에 종속되지 않는다. Swagger는 이 규격의 전신으로, 지금은 Swagger UI와 Swagger Editor 등 규격을 사용하는 도구의 이름으로 남아 있다.
+
+Spring Boot의 `springdoc-openapi`는 컨트롤러 코드를 리플렉션으로 읽어 OpenAPI 3 문서를 런타임에 생성한다. Swagger UI는 이 문서를 읽어 사람이 탐색하고 호출해 볼 수 있게 보여 준다. Spring Boot 3.x에는 springdoc-openapi 2.x, Spring Boot 4.x에는 3.x 계열을 사용하며 적용할 세부 버전은 호환 표를 확인한다.
 
 ## 동작 원리 / 구조
 
 ```mermaid
 flowchart LR
-    A["애플리케이션 기동"] --> B["springdoc-openapi\nOpenApiResource"]
-    B --> C["ApplicationContext 스캔\n(@RestController, @RequestMapping)"]
-    C --> D["Bean Validation/타입 정보\n(@NotNull, @Schema 등) 리플렉션 분석"]
-    D --> E["OpenAPI 모델 객체 생성"]
-    E --> F["/v3/api-docs (JSON)\n/v3/api-docs.yaml (YAML)"]
-    F --> G["Swagger UI\n(/swagger-ui.html)"]
+    C["컨트롤러 매핑<br/>요청·응답 타입"] --> E["springdoc-openapi<br/>OpenAPI 모델 조립"]
+    D["Bean Validation·@Schema<br/>보안 요구 선언"] --> E
+    E --> J["문서 응답<br/>/v3/api-docs (JSON)<br/>/v3/api-docs.yaml (YAML)"]
+    U["브라우저에서 Swagger UI 열기"] --> Q["UI가 OpenAPI 문서 요청"]
+    Q --> J
+    J --> V["UI가 연산·요청 스키마·응답 스키마 표시"]
 ```
 
 - 문서는 애플리케이션 코드로부터 **런타임에** 조립된다. 별도 스펙 파일을 손으로 관리하는 것이 아니라 컨트롤러 메서드 시그니처, `@RequestBody`/`@ResponseBody` 타입, Bean Validation 애노테이션(`@NotBlank`, `@Min` 등)을 그대로 읽어 스키마를 만든다. 즉 코드가 진실의 원천(source of truth)이 되는 code-first 방식이다.

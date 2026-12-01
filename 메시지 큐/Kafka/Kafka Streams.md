@@ -1,7 +1,7 @@
 ---
 category: "메시지 큐/Kafka"
 tags: ["messaging", "kafka", "kafka-streams", "stream-processing", "state-store"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Kafka Streams
@@ -12,6 +12,9 @@ Kafka Streams는 Kafka 토픽을 입력/출력으로 삼아 스트림 처리(str
 ## 동작 원리 / 구조
 
 ### KStream vs KTable
+
+같은 상품 키에 가격 10,000원, 12,000원이 차례로 들어왔다고 하자. 가격 **변경이 몇 번 발생했는지** 집계하려면 KStream의 두 레코드가 모두 의미 있다. 지금 다른 주문에 조인할 **현재 가격**이 필요하면 KTable에서 그 키의 최신 값 12,000원을 본다.
+
 | 구분 | KStream | KTable |
 |---|---|---|
 | 의미 | 독립적인 이벤트의 흐름(append-only) | 키별 최신 값을 유지하는 변경 로그(changelog) |
@@ -25,17 +28,16 @@ KStream을 `groupByKey().aggregate()`하면 KTable이 되고, KTable을 `toStrea
 애플리케이션 코드는 프로세서 토폴로지(processor topology, DAG)로 컴파일된다. 토폴로지를 이루는 각 sub-topology는 입력 파티션 그룹에 따라 태스크(task)로 나뉘어 병렬 실행되며, 태스크는 스레드(`num.stream.threads`)와 인스턴스 사이에 분배된다.
 
 ```mermaid
-flowchart LR
-    subgraph App["Streams Application (여러 인스턴스)"]
-        T1[Task 0-0] --> S1[(State Store)]
-        T2[Task 0-1] --> S2[(State Store)]
-    end
-    In1[Input Topic P0] --> T1
-    In2[Input Topic P1] --> T2
-    S1 -->|changelog| CL[(application-id-store-changelog)]
-    S2 -->|changelog| CL
-    T1 --> Out[Output Topic]
-    T2 --> Out
+flowchart TB
+    P0["입력 파티션 0"] --> T0["Task 0-0"]
+    P1["입력 파티션 1"] --> T1["Task 0-1"]
+    T0 --> S0["태스크 0의 로컬 상태"]
+    T1 --> S1["태스크 1의 로컬 상태"]
+    S0 -->|상태 변경 기록| C0["changelog 파티션 0"]
+    S1 -->|상태 변경 기록| C1["changelog 파티션 1"]
+    C0 -. "태스크가 다른 인스턴스로 이동하면 재생" .-> R["새 인스턴스의 태스크 0 상태 복원"]
+    T0 --> O["출력 토픽"]
+    T1 --> O
 ```
 
 - 단일 입력·단일 sub-topology 예제는 파티션당 태스크 하나지만, 조인 태스크는 여러 입력 토픽의 파티션을 함께 담당할 수 있다. 병렬도는 sub-topology별 입력 파티션 수로 제한되며 repartition 토픽이 이후 단계의 병렬도를 바꿀 수 있다. [[파티션과 컨슈머 그룹]]의 할당과 구분한다.

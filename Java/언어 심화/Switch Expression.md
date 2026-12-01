@@ -7,7 +7,9 @@ updated: 2026-12-01
 # Switch Expression
 
 ## 핵심 정의
-Switch Expression은 `switch`를 값을 반환하는 표현식(expression)으로 쓸 수 있게 한 문법으로, JEP 361로 Java 14에서 정식화됐다. 기존 `switch` 문(statement)은 값을 만들지 못하고 분기 실행만 담당했지만, expression 형태는 `case` 라벨마다 값을 산출해 변수 대입이나 `return`에 바로 쓸 수 있다. `->` 화살표 문법과 여러 라벨을 콤마로 묶는 다중 라벨을 함께 도입해 화살표 분기에서 의도치 않은 폴스루(fall-through)를 방지한다. switch expression 자체는 `:` 라벨도 지원하므로, 폴스루 금지는 표현식 여부가 아니라 화살표 문법의 성질이다.
+switch 표현식(switch expression)은 분기에서 정한 값을 변수 대입이나 `return`에 바로 쓸 수 있게 한다. 예를 들어 학점에 따라 점수를 계산해 하나의 `score` 변수에 담을 수 있다. JEP 361로 Java 14에서 정식화됐다.
+
+`case`에 쉼표로 여러 값을 적으면 같은 본문을 공유한다. 화살표(`->`) 뒤의 본문은 실행을 마치면 해당 분기에서 끝난다. 콜론(`:`) 형식도 사용할 수 있으며, 이 형식에서는 다음 라벨로 이어지는 폴스루(fall-through)가 가능하다.
 
 ## 동작 원리 / 구조
 아래 두 예제는 null이 아닌 `java.time.DayOfWeek day`를 같은 규칙으로 분류한다. 화살표를 사용한 switch 표현식은 Java 14부터 사용할 수 있다.

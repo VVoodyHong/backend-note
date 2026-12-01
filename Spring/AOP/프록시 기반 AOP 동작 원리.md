@@ -2,13 +2,15 @@
 category: "Spring/AOP"
 tags: ["spring", "aop", "proxy", "spring-framework", "di"]
 aliases: ["Spring AOP", "스프링 AOP"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # 프록시 기반 AOP 동작 원리
 
 ## 핵심 정의
-Spring AOP(Aspect-Oriented Programming)는 로깅·트랜잭션 같은 횡단 관심사를 핵심 비즈니스 로직과 분리한다. 컨테이너의 자동 프록시 기능은 어드바이스가 매칭되는 Bean을 프록시로 감싼다. JDK 동적 프록시와 CGLIB는 프록시 클래스의 바이트코드를 생성할 수 있지만, AspectJ처럼 대상 클래스 자체를 위빙하는 방식과는 다르다. 모든 Bean이 항상 프록시가 되는 것은 아니다.
+Spring AOP(Aspect-Oriented Programming)는 로깅·트랜잭션처럼 여러 메서드에 공통으로 필요한 동작을 각 업무 메서드에서 분리한다. 컨테이너는 어드바이스가 적용되는 빈을 프록시(proxy)로 감싼다. 호출자가 받은 프록시가 부가 기능을 실행한 뒤 실제 대상에 위임한다.
+
+JDK 동적 프록시와 CGLIB는 이 호출을 받는 프록시 클래스의 바이트코드를 생성할 수 있다. AspectJ는 위빙(weaving)으로 대상 클래스 자체를 변경한다. 두 방식의 차이는 아래 주문 예제처럼 대상 메서드 본문에서 다시 호출할 때 드러난다.
 
 ## 동작 원리 / 구조
 Spring AOP는 순수 Java 기반 프록시 패턴(proxy pattern)으로 동작한다. AspectJ처럼 클래스 로딩 시점이나 컴파일 시점에 바이트코드를 직접 수정하는 위빙 방식이 아니라, 메서드 호출을 가로채는(intercept) 프록시를 스프링 컨테이너 초기화 과정에서 생성해 빈으로 등록한다.
@@ -19,6 +21,8 @@ Spring AOP는 순수 Java 기반 프록시 패턴(proxy pattern)으로 동작한
 3. 매칭되면 원본 빈 대신 JDK Dynamic Proxy 또는 CGLIB 프록시를 생성해 컨테이너에 등록한다.
 4. 클라이언트가 의존성 주입(DI)으로 받는 것은 프록시 객체이며, 프록시의 메서드 호출은 `MethodInterceptor` 체인을 거쳐 어드바이스 로직 실행 후 실제 target 객체의 메서드를 호출(`proceed()`)한다.
 
+그림은 아래 주문 예제에서 `place()`를 호출하는 경로다.
+
 ```mermaid
 sequenceDiagram
     participant Client
@@ -26,12 +30,13 @@ sequenceDiagram
     participant Chain as Advice Chain
     participant Target as 실제 대상 객체
 
-    Client->>Proxy: method() 호출
-    Proxy->>Chain: 인터셉터 체인 진입
+    Client->>Proxy: place() 호출
+    Proxy->>Chain: place() 인터셉터 체인 진입
     Chain->>Chain: Before Advice 실행
-    Chain->>Target: target.method() 호출 (proceed)
-    Target-->>Chain: 반환값/예외
-    Chain->>Chain: 정상 반환 또는 예외에 맞는 후처리 Advice
+    Chain->>Target: place() 본문 실행
+    Target->>Target: this.reserve() — 대상 객체 안에서 호출
+    Target-->>Chain: place() 결과 또는 예외
+    Chain->>Chain: place()의 후처리 Advice
     Chain-->>Proxy: 반환값 또는 예외
     Proxy-->>Client: 반환값 또는 예외
 ```
@@ -41,6 +46,16 @@ sequenceDiagram
 - **프록시 종류와 어드바이스의 정책에 따라 가시성이 다르다.** JDK 프록시는 public 인터페이스 메서드 호출을 가로챈다. CGLIB는 프록시를 통한 public·protected 호출과 접근 가능한 package-private 호출도 가로챌 수 있다. public만 대상으로 삼으려면 포인트컷에 이를 명시한다. `private`·`final` 메서드는 클래스 기반 프록시로 가로챌 수 없으며, `@Transactional` 등 개별 기능의 메타데이터 처리 정책도 별도로 확인한다.
 - **자동 프록시는 컨테이너가 관리하는 대상에 적용된다.** 직접 `new`로 만든 객체에는 자동 적용되지 않는다. 다만 Spring의 `ProxyFactory`로 수동 생성한 객체를 명시적으로 프록시로 감싸는 것은 가능하다.
 - **`this`와 `target` 포인트컷** — `this(타입)`은 호출자가 받은 프록시의 타입을, `target(타입)`은 그 뒤에서 호출되는 대상 객체의 타입을 본다. 예를 들어 `ServiceApi`를 구현한 `ServiceImpl`이 JDK 프록시 뒤에 있으면 `target(ServiceImpl)`은 매칭될 수 있지만 `this(ServiceImpl)`은 매칭되지 않는다. 구현 클래스로 매칭되더라도 실제 호출은 프록시가 노출하는 메서드를 거쳐야 한다.
+
+### 호출을 받는 객체에 따라 달라지는 어드바이스
+
+`OrderService.place()`는 주문을 처리하며 본문에서 `this.reserve()`로 재고를 예약한다. 두 public 메서드는 모두 인터페이스에 선언되어 있고 어드바이스 적용 대상이다.
+
+| 호출 | 처음 호출을 받는 객체 | 실행되는 어드바이스 |
+|---|---|---|
+| 호출자가 `proxy.place()` 호출 | 프록시가 받아 대상 객체의 `place()`에 위임한다. | `place()`의 어드바이스가 실행된다. |
+| `place()` 본문에서 `this.reserve()` 호출 | 본문의 `this`인 대상 객체가 직접 받는다. | 추가 어드바이스 없이 `reserve()` 본문이 실행된다. |
+| 호출자가 `proxy.reserve()` 호출 | 프록시가 받아 대상 객체의 `reserve()`에 위임한다. | `reserve()`의 어드바이스가 실행된다. |
 
 ## 실무 관점
 - `@Transactional`, `@Async`, `@Cacheable`, `@Retryable` 등 스프링의 선언적 기능 대부분이 이 프록시 기반 AOP 위에서 동작한다. 따라서 이 원리를 모르면 "왜 트랜잭션이 안 걸리지?" 같은 문제를 self-invocation으로 오인하거나 반대로 놓치는 경우가 많다.
@@ -73,9 +88,9 @@ Spring AOP는 런타임 프록시 기반으로 메서드 실행 조인포인트(
 
 ## 참고 자료
 
-적용 범위: Spring Framework 7.0·7.0.9의 프록시 AOP. 선언적 기능별 메서드 가시성 정책은 별도.
+적용 범위: Spring Framework 7.0·7.0.9의 프록시 AOP와 7.1.0의 자기 호출. 선언적 기능별 메서드 가시성 정책은 별도.
 
-- [Proxying Mechanisms — Framework 7.0.9](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.0.9/framework-docs/modules/ROOT/pages/core/aop/proxying.adoc) — 자기 호출·프록시 종류·final/private 제약과 수동 ProxyFactory 구성.
+- Proxying Mechanisms [Framework 7.0.9](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.0.9/framework-docs/modules/ROOT/pages/core/aop/proxying.adoc)·[7.1.0](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/framework-docs/modules/ROOT/pages/core/aop/proxying.adoc) — 자기 호출의 수신 객체·프록시 종류·final/private 제약과 수동 ProxyFactory 구성.
 - [Declaring a Pointcut — Framework 7.0.9](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.0.9/framework-docs/modules/ROOT/pages/core/aop/ataspectj/pointcuts.adoc) — 프록시·대상 타입을 검사하는 this·target과 CGLIB 가시성.
 - [Declaring Advice — Framework 7.0.9](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.0.9/framework-docs/modules/ROOT/pages/core/aop/ataspectj/advice.adoc) — 정상 반환의 AfterReturning·예외의 AfterThrowing·finally 성격의 After.
 - [Task Execution and Scheduling — Framework 7.0.9](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.0.9/framework-docs/modules/ROOT/pages/integration/scheduling.adoc) — 실행기 위임과 CallerRunsPolicy의 제출 스레드 실행.

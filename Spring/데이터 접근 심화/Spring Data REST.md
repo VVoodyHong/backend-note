@@ -1,19 +1,21 @@
 ---
 category: "Spring/데이터 접근 심화"
 tags: ["spring", "spring-data", "rest", "hateoas", "jpa"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # Spring Data REST
 
 ## 핵심 정의
-Spring Data REST는 지원되는 Spring Data 리포지토리를 HAL(Hypertext Application Language) 기반 하이퍼미디어 API로 노출하는 모듈이다. 사용 가능한 CRUD·페이징 메서드와 노출 설정에 따라 엔드포인트가 생성된다. Spring Data 3.0부터 PagingAndSortingRepository만 상속하면 CRUD 메서드는 포함되지 않는다. 아래 JPA 예제는 JpaRepository를 사용한다.
+Spring Data REST는 지원되는 Spring Data 리포지토리를 HTTP 리소스로 노출한다. 예를 들어 `GET /members/1`은 내장 컨트롤러가 저장소에서 회원을 조회하고 응답 데이터와 링크를 HAL(Hypertext Application Language) 형식으로 반환하는 경로다.
+
+어떤 엔드포인트가 열리는지는 저장소에 있는 CRUD·페이징 메서드와 노출 설정에 따른다. Spring Data 3.0부터 `PagingAndSortingRepository`만 상속하면 CRUD 메서드가 포함되지 않는다. 아래 JPA 예제는 `JpaRepository`를 사용한다.
 
 ## 동작 원리 / 구조
 
 ### 요청 처리 흐름
 ```mermaid
-flowchart LR
+flowchart TD
     A[HTTP 요청 GET /members/1] --> B[RepositoryRestHandlerMapping]
     B --> C["RepositoryEntityController\n(내장 컨트롤러)"]
     C --> D["JpaRepository\n구현체 호출"]
@@ -30,7 +32,7 @@ public interface MemberRepository extends JpaRepository<Member, Long> {
     List<Member> findByTeamId(@Param("teamId") Long teamId); // 자동으로 /members/search/findByTeamId?teamId=1 노출
 }
 ```
-응답 예시(HAL):
+아래는 `GET /members`의 HAL 목록 응답이다. 개별 항목의 `self.href`인 `/members/1`을 열면 위 그림의 단건 처리 경로를 따른다.
 ```json
 {
   "_embedded": { "members": [ { "name": "홍길동", "_links": { "self": {"href": "/members/1"} } } ] },

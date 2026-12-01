@@ -1,7 +1,7 @@
 ---
 category: "데이터베이스/고급 쿼리와 모델링"
 tags: ["database", "erd", "data-modeling", "many-to-many", "jpa", "schema-design"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # ERD 설계와 다대다 관계 처리
@@ -33,6 +33,16 @@ erDiagram
         string grade
     }
 ```
+
+| ENROLLMENT.student_id | ENROLLMENT.course_id | 이 행이 나타내는 수강 |
+|---|---|---|
+| 1 | 10 | 학생 1이 강좌 10 수강 |
+| 1 | 20 | 같은 학생이 강좌 20도 수강 |
+| 2 | 10 | 학생 2도 강좌 10 수강 |
+
+두 열은 각각 반복될 수 있다. 같은 학생이 같은 강좌에 한 번만 등록할 수 있다면 `(1, 10)` 쌍의 두 번째 입력을 제약으로 막는다.
+
+학생 한 명이 두 강의를 신청하면 `STUDENT`는 한 행, 그 학생의 `ENROLLMENT`는 두 행이다. 같은 강의에 다른 학생이 신청하면 `ENROLLMENT`에 한 행을 추가한다. 수강 한 건에만 속하는 값은 이 연결 행에 둔다.
 
 학생(Student)과 강좌(Course)는 다대다 관계다. 이를 구현하려면 두 PK를 함께 갖는 연결 테이블 `enrollment`를 만들고, `student_id`, `course_id`를 각각 외래키(FK)로 두면서 (student_id, course_id)를 복합 유니크 제약(또는 복합 PK)으로 지정해 같은 조합의 중복 등록을 막는다.
 

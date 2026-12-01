@@ -1,28 +1,37 @@
 ---
 category: "인프라와 운영/클라우드"
 tags: ["operations", "aws", "ec2", "lambda", "elb", "컴퓨트"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # AWS 핵심 컴퓨트와 네트워크 서비스
 
 ## 핵심 정의
-AWS의 컴퓨트(compute) 서비스는 워크로드 실행 방식에 따라 크게 세 축으로 나뉜다. 가상 서버를 직접 다루는 EC2(Elastic Compute Cloud), 컨테이너 오케스트레이션을 위한 ECS(Elastic Container Service)/EKS(Elastic Kubernetes Service)와 서버리스 컨테이너 실행 환경인 Fargate, 그리고 함수 단위로 코드를 실행하는 Lambda다. 네트워크 서비스는 이 컴퓨트 자원 간, 그리고 외부 인터넷과의 트래픽을 제어하는 로드밸런서(ELB), DNS(Route 53), CDN(CloudFront), 사설 연결(Direct Connect, Transit Gateway) 등으로 구성된다. 서버 개발자 입장에서는 "어떤 실행 모델을 쓸 것인가"와 "트래픽이 어떤 경로로 내 애플리케이션까지 도달하는가"를 이해하는 것이 핵심이다.
+AWS에서 애플리케이션을 운영할 때는 코드를 어디서 실행하는지와 사용자의 요청이 그곳까지 어떻게 도달하는지를 함께 정한다. EC2(Elastic Compute Cloud)는 가상 서버를 제공한다. ECS(Elastic Container Service)와 EKS(Elastic Kubernetes Service)는 컨테이너 배치를 조정하고, Fargate는 컨테이너가 실행될 서버 관리 부담을 줄인다. Lambda는 함수를 호출 단위로 실행한다.
+
+네트워크 경로에서는 Route 53으로 이름을 찾고, CloudFront나 Elastic Load Balancing(ELB) 같은 구성 요소를 거쳐 애플리케이션에 도달할 수 있다. Direct Connect·Transit Gateway 같은 구성 요소는 사설망과 연결하거나 네트워크 사이의 경로를 잇는 데 쓰인다.
 
 ## 동작 원리 / 구조
 
-### 컴퓨트 서비스 스펙트럼
+### 컨테이너 배치와 실행 환경
+
+예를 들어 주문 API를 컨테이너로 띄운다면 먼저 컨테이너를 배치할 서비스(ECS 또는 EKS)를 선택한다. 그다음 컨테이너가 실제로 동작할 실행 환경을 고른다.
+
 ```mermaid
 flowchart LR
-    A[EC2 인스턴스] -->|추상화 증가| B[ECS/EKS 컨테이너]
-    B --> C[Fargate 서버리스 컨테이너]
-    C --> D[Lambda 함수]
-    A -.직접 관리.-> E[OS 패치, 스케일링, 배포]
-    D -.완전 위임.-> F[AWS가 실행 환경 관리]
+    App[주문 API 컨테이너] --> ECS[ECS에서 태스크 배치]
+    App --> EKS[EKS에서 Pod 배치]
+    ECS --> EC2[EC2 인스턴스에서 실행]
+    EKS --> EC2
+    ECS --> Fargate[Fargate에서 실행]
+    EKS --> Fargate
 ```
+
+그림에 표시한 두 가지 실행 환경은 두 서비스가 공통으로 지원하는 예다. ECS Managed Instances처럼 서비스별로 제공되는 추가 선택지도 있다. 가상 서버에서 프로세스를 직접 운영하면 EC2, 이벤트로 함수를 실행하는 모델을 택하면 Lambda를 검토한다.
+
 - EC2: 게스트 OS와 애플리케이션을 관리하며 물리 인프라·가상화는 AWS가 담당. 인스턴스 패밀리(범용 M, 컴퓨트 최적화 C, 메모리 최적화 R, 가속 컴퓨팅 P/G 등)와 세대(예: C7g, M7i, R8g)로 구분되며, Graviton4(Arm 기반 C8g/M8g/R8g)와 Graviton5를 구분한다. M9g/M9gd의 Graviton5 GA는 2026-06-10 발표로 확인했으며 리전·규모별 제공 여부를 조회해야 한다. 인텔/AMD 기반 x86 인스턴스와 Arm 기반 Graviton 인스턴스는 동일 워크로드에서도 가격 대비 성능 차이가 커서 신규 구축 시 Graviton 우선 검토가 일반적이다.
 - 구매 옵션: On-Demand(온디맨드, 사용한 만큼 과금), Reserved Instance/Savings Plans(1~3년 약정 할인), Spot Instance(유휴 용량을 저가로, 회수 가능성 있음). 상시 운영 서버는 Savings Plans, 배치/비동기 워커는 Spot이 비용 효율적이다.
-- ECS/EKS: 컨테이너 오케스트레이션. ECS는 AWS 자체 스케줄러로 학습 곡선이 낮고, EKS는 표준 쿠버네티스(Kubernetes) API를 그대로 쓰므로 이식성이 높다. 둘 다 실행 계층으로 EC2(직접 관리) 또는 Fargate(서버리스)를 선택할 수 있다.
+- ECS는 AWS 자체 스케줄러를 사용하고, EKS는 쿠버네티스(Kubernetes) API로 워크로드를 정의한다. Fargate를 선택하면 AWS가 실행 인프라를 관리한다. 컨테이너 이미지의 패치, IAM 권한, 태스크·Pod와 리소스 설정은 운영자가 관리한다.
 - Lambda: 이벤트 기반 함수 실행. 콜드 스타트(cold start), 최대 실행 시간(15분) 제한, 동시성(concurrency) 제한이 설계 시 주요 고려사항이다.
 
 ### 트래픽 경로 (인터넷 → 애플리케이션)
@@ -31,17 +40,22 @@ flowchart LR
     U[클라이언트] -.DNS 질의/응답.-> R53[Route 53 DNS]
     U -->|HTTPS 요청| CF[CloudFront CDN]
     CF --> ALB[Application Load Balancer]
-    ALB --> TG1[Target Group: ECS 서비스]
-    ALB --> TG2[Target Group: EC2 Auto Scaling Group]
-    ALB --> LMB[Lambda 함수]
+    ALB --> TG1[대상 그룹: IP 등]
+    TG1 --> ECSApp[ECS 태스크]
+    ALB --> TG2[대상 그룹: 인스턴스]
+    TG2 --> ASG[Auto Scaling Group의 EC2]
+    ALB --> TG3[대상 그룹: Lambda]
+    TG3 --> LMB[Lambda 함수]
 ```
+
+이 경로에서 DNS는 이름을 해석한다. 실제 HTTPS 요청은 CloudFront로 들어가며, ALB에서 규칙에 맞는 대상 그룹과 등록 대상을 고른다.
 - ALB(Application Load Balancer): L7(HTTP/HTTPS) 라우팅, 경로/호스트 기반 라우팅, WebSocket 지원. 마이크로서비스 백엔드에 가장 흔히 쓰임.
 - NLB(Network Load Balancer): L4(TCP/UDP), 초저지연·고정 IP 필요 시, 정적 IP나 TLS passthrough가 필요한 gRPC 서비스 등에 사용.
 - GWLB(Gateway Load Balancer): L3 트래픽을 방화벽/IDS 같은 어플라이언스로 투명하게 우회시키는 용도. Geneve 캡슐화로 원본 패킷을 전달한다.
 - Route 53: DNS뿐 아니라 헬스체크 기반 장애 조치(failover), 지연 시간 기반 라우팅(latency-based routing), 가중치 라우팅(weighted routing) 등 트래픽 정책을 제공.
 - CloudFront: 엣지 캐싱, TLS 종료(termination), Origin Shield로 오리진 부하 감소.
 
-ALB도 gRPC target group을 지원하므로 gRPC라는 이유만으로 NLB를 선택하지 않는다. NLB의 TCP listener는 TLS passthrough, TLS listener는 TLS termination에 사용한다. CloudFront origin-facing prefix list는 다른 고객의 CloudFront도 포함하므로 자기 distribution 인증을 대신하지 않는다. VPC Origins는 조회 문서에서 gRPC를 지원하지 않는 등 기능·리전 제약이 있다. Fargate는 실행 인프라를 관리하지만 컨테이너 이미지 패치·IAM·태스크 수·리소스 설정은 사용자가 담당한다. ECS/EKS/Fargate는 단순한 추상화 순서라기보다 오케스트레이터와 실행 계층의 조합이다.
+ALB도 gRPC target group을 지원하므로 gRPC라는 이유만으로 NLB를 선택하지 않는다. NLB의 TCP listener는 TLS passthrough, TLS listener는 TLS termination에 사용한다. CloudFront origin-facing prefix list는 다른 고객의 CloudFront도 포함하므로 자기 distribution 인증을 대신하지 않는다. VPC Origins는 조회 문서에서 gRPC를 지원하지 않는 등 기능·리전 제약이 있다.
 
 ## 실무 관점
 - 상시 트래픽이 있고 지연에 민감한 API 서버는 EC2/ECS + ALB 조합이 기본값이고, 트래픽이 간헐적이거나 이벤트 기반(파일 업로드 처리, 배치 트리거)이면 Lambda가 비용 효율적이다. 다만 Lambda는 실행 시간·메모리·동시성 한도가 있어 장시간 스트리밍이나 대용량 배치에는 부적합하다.
@@ -103,6 +117,7 @@ A. Nitro 시스템 버전에 따른 네트워크 카드/드라이버 호환성(E
 
 ## 참고 자료
 
+- [Amazon ECS 구성](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ecs-configuration.html#capacity) · [Amazon EKS의 Fargate](https://docs.aws.amazon.com/eks/latest/userguide/fargate.html) — 컨테이너 배치와 실행 환경의 선택 범위.
 - [AWS M9g/M9gd GA](https://aws.amazon.com/about-aws/whats-new/2026/06/ec2-m9g-m9gd-instances-graviton5-processors-available/) — Graviton5 기반 인스턴스의 정식 출시와 지원 리전.
 - [AWS Lambda quotas](https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html) — 일반 함수 900초·계정/리전 동시성.
 - [EC2 Spot interruption notices](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-instance-termination-notices.html) — 2분·best effort·hibernate 예외.

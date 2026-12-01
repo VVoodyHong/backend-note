@@ -1,13 +1,15 @@
 ---
 category: "Spring/테스트 전략"
 tags: ["spring", "mockmvc", "웹계층테스트", "spring-mvc", "슬라이스테스트"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # MockMvc
 
 ## 핵심 정의
-MockMvc는 실제 서블릿 컨테이너를 기동하지 않고 모의 요청·응답 객체로 DispatcherServlet 기반 Spring MVC 처리를 검증하는 spring-test 구성 요소다. 라우팅, 바인딩, 메시지 컨버터의 직렬화, 검증과 예외 처리를 실행하지만, 등록된 테스트 구성 범위만 검증한다. 실제 소켓·컨테이너 설정·배포 프록시까지 같은 환경으로 재현하는 것은 아니다.
+MockMvc는 Spring MVC가 요청을 처리하는 흐름을 테스트하는 `spring-test` 도구다. 테스트가 모의 요청을 만들면 `DispatcherServlet`이 라우팅, 인자 바인딩, 검증, 예외 처리와 응답 직렬화를 실행한다.
+
+무엇을 확인할 수 있는지는 테스트에 등록한 컨트롤러·필터·변환기·예외 처리기 등에 달려 있다. 실제 포트에서 서버에 연결하거나 서블릿 컨테이너의 배포 설정까지 확인하려면 별도의 서버 테스트 경로를 사용한다.
 
 ## 동작 원리 / 구조
 
@@ -22,13 +24,15 @@ sequenceDiagram
     participant EH as ExceptionResolver
 
     Test->>MockMvc: perform(get("/api/users/1"))
+    Note over MockMvc,DS: 테스트에 등록한 필터 체인을 통과한 경우
     MockMvc->>DS: MockHttpServletRequest 전달
     DS->>HM: 핸들러 조회
     HM-->>DS: Controller 메서드 매핑
     DS->>C: 메서드 호출 (인자 바인딩, 검증 수행)
     alt 예외 발생
-        C-->>EH: 예외 위임
-        EH-->>DS: 에러 응답 구성
+        C-->>DS: 처리 중 예외
+        DS->>EH: 예외 해석 요청
+        EH-->>DS: 해석된 오류 응답
     else 정상 처리
         C-->>DS: 반환값 (직렬화 대상)
     end

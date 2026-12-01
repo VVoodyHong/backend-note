@@ -8,9 +8,9 @@ updated: 2026-12-01
 # Spring Cache 추상화
 
 ## 핵심 정의
-Spring Cache 추상화(Cache Abstraction)는 `@Cacheable`, `@CachePut`, `@CacheEvict` 같은 애너테이션으로 메서드 호출 결과를 캐시에 저장/조회/삭제하는 선언적 캐싱 모델이다. Ehcache, Caffeine, Redis 등 실제 캐시 구현체를 `CacheManager` 뒤로 숨겨, 비즈니스 코드는 어떤 저장소를 쓰는지 몰라도 되게 만든다. Spring Framework 3.1부터 제공되며, 프록시 기반 AOP로 메서드 호출을 가로채는 기본 모델은 Spring Boot 3(Spring Framework 6) 기준으로도 동일하다. 다만 Spring Framework 6.1(Spring Boot 3.2)부터 `CompletableFuture`와 리액티브 타입(`Mono`/`Flux`) 반환값도 `@Cacheable` 등으로 캐싱할 수 있도록 기능이 확장되었다는 점은 3.1 시절과 달라진 부분이다.
+Spring Cache 추상화(Cache Abstraction)는 메서드 호출 결과를 캐시하는 기능이다. `@Cacheable`은 같은 캐시 키로 저장된 값을 먼저 찾는다. `@CachePut`은 메서드를 실행해 결과로 캐시를 갱신하고, `@CacheEvict`는 해당 항목을 제거한다. 기본 프록시 방식에서는 가로챈 호출을 `CacheManager`가 제공하는 캐시에 연결한다. Caffeine·Redis·Ehcache 같은 구현이 실제 값을 읽고 저장한다.
 
-이 추상화는 그 자체로 캐시 구현체가 아니라 프록시 기반 관점 지향 프로그래밍(AOP)으로 메서드 호출을 가로채는 계층이다. 실제 저장/축출 로직은 `CacheManager`가 감싸는 `Cache` 구현체(`ConcurrentMapCache`, `CaffeineCache`, `RedisCache` 등)에 위임한다.
+Spring Framework 3.1부터 제공된 이 프록시 모델은 Spring Boot 3의 Framework 6에서도 유지된다. Framework 6.1(Boot 3.2)부터는 `CompletableFuture`, `Mono`, `Flux`의 결과도 캐싱할 수 있다. 반환 타입에 따라 결과가 캐시에 들어가는 시점은 아래에서 다룬다.
 
 ## 동작 원리 / 구조
 
@@ -26,7 +26,7 @@ sequenceDiagram
 
     Client->>Proxy: findBook("Clean Code")
     Proxy->>Interceptor: 메서드 호출 가로채기
-    Interceptor->>Interceptor: SpEL로 key 계산
+    Interceptor->>Interceptor: 설정한 key 표현식 또는 기본 키 생성
     Interceptor->>Cache: get(key)
     alt 캐시 히트
         Cache-->>Interceptor: 캐시된 값

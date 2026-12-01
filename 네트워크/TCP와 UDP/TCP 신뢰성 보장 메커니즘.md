@@ -1,13 +1,15 @@
 ---
 category: "네트워크/TCP와 UDP"
 tags: ["network", "tcp", "재전송", "ack", "sack", "신뢰성"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # TCP 신뢰성 보장 메커니즘
 
 ## 핵심 정의
-TCP(Transmission Control Protocol)는 IP 계층이 보장하지 않는 데이터의 손상, 손실, 중복, 순서 뒤바뀜을 복구하기 위해 여러 메커니즘을 조합해 신뢰성 있는 바이트 스트림 전달을 제공한다. 핵심은 전송한 모든 바이트에 순번(sequence number)을 매기고, 수신 측의 확인 응답(ACK, Acknowledgment)을 받을 때까지 재전송 큐에 데이터를 보관하는 것이다. 이 기본 골격은 RFC 793에서 정의됐고, 현재는 이를 통합·갱신한 RFC 9293(2022)이 표준 명세다.
+TCP(Transmission Control Protocol)는 손상·손실·중복·순서 변경이 생길 수 있는 IP 네트워크 위에서 신뢰성 있는 바이트 스트림을 제공한다. 송신 측이 바이트 위치를 순번(sequence number)으로 표시하면 수신 측은 다음에 받을 번호를 확인 응답(ACK, Acknowledgment)으로 알린다. 송신 측은 확인되지 않은 데이터를 보관하므로 유실을 발견하면 다시 보낼 수 있다.
+
+순번과 ACK를 보면 이미 받은 범위와 다음에 필요한 범위를 구별할 수 있다. 기본 계약은 RFC 793에서 정의됐으며 통합·갱신된 명세는 RFC 9293이다.
 
 ## 동작 원리 / 구조
 
@@ -18,22 +20,25 @@ TCP(Transmission Control Protocol)는 IP 계층이 보장하지 않는 데이터
 - SYN과 FIN 같은 제어 플래그도 순번 공간을 1바이트씩 차지하도록 설계되어, 데이터와 동일한 방식으로 재전송·확인이 가능하다.
 
 ### 빠른 재전송(Fast Retransmit)
+
+아래에서 숫자는 예시 바이트 순번이다. 수신자는 순서가 뒤바뀐 1200~1499를 버퍼에 보관하고, ACK에는 아직 받지 못한 연속 구간의 첫 번호를 넣는다고 가정한다.
 누적 ACK 특성상 중간 세그먼트가 유실되면 수신 측은 그 이후 도착하는 세그먼트에 대해 계속 같은 순번으로 중복 ACK(Duplicate ACK)를 보낸다.
 
 ```mermaid
 sequenceDiagram
-    participant S as Sender
-    participant R as Receiver
-    S->>R: Seg #1
-    R-->>S: ACK #2 (다음 데이터 기대)
-    S->>R: Seg #2 (loss)
-    S->>R: Seg #3
-    R-->>S: ACK #2 (dup)
-    S->>R: Seg #4
-    R-->>S: ACK #2 (dup)
-    S->>R: Seg #5
-    R-->>S: ACK #2 (dup, 3rd)
-    S->>R: Retransmit Seg #2 (Fast Retransmit)
+    participant S as 송신자
+    participant R as 수신자
+    S->>R: 순번 1000~1099
+    R-->>S: ACK 1100
+    S--xR: 순번 1100~1199 전송 중 유실
+    S->>R: 순번 1200~1299
+    R-->>S: ACK 1100 (중복 1)
+    S->>R: 순번 1300~1399
+    R-->>S: ACK 1100 (중복 2)
+    S->>R: 순번 1400~1499
+    R-->>S: ACK 1100 (중복 3)
+    S->>R: 순번 1100~1199 빠른 재전송
+    R-->>S: ACK 1500
 ```
 
 - 동일한 순번에 대해 중복 ACK가 3개 누적되면(reordering으로 인한 오탐을 줄이기 위한 임계값), RTO를 기다리지 않고 즉시 재전송한다.

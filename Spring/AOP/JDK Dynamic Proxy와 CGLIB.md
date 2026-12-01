@@ -7,7 +7,9 @@ updated: 2026-12-01
 # JDK Dynamic Proxy와 CGLIB
 
 ## 핵심 정의
-Spring AOP는 대상 객체를 감싸는 프록시(proxy)를 생성할 때 두 가지 방식을 사용한다. JDK Dynamic Proxy는 JDK에 내장된 `java.lang.reflect.Proxy` 기반으로 인터페이스를 구현해 프록시를 만드는 방식이고, CGLIB(Code Generation Library)는 대상 클래스를 상속받아 서브클래스를 런타임에 생성하는 방식이다(현재는 스프링 코어에 내부 재패키징되어 포함된다). 대상 객체의 인터페이스와 프록시 설정을 함께 보고 방식을 선택한다.
+Spring AOP 프록시(proxy)는 클라이언트의 호출을 받아 어드바이스를 실행하고 대상 객체에 위임한다. JDK 동적 프록시(JDK Dynamic Proxy)는 JDK의 `java.lang.reflect.Proxy`로 인터페이스를 구현한다. CGLIB(Code Generation Library)는 대상 클래스를 상속하는 클래스를 런타임에 만들며, 스프링 코어에 재패키징되어 있다.
+
+호출 지점에서 인터페이스와 구현 클래스 중 어느 타입으로 빈을 받는지부터 본다. JDK 프록시는 인터페이스 메서드를 노출하고, CGLIB 프록시는 구현 클래스의 하위 타입이므로 가로챌 수 있는 메서드가 달라진다. 실제 프록시 선택에는 대상 객체의 인터페이스와 프록시 설정이 함께 작용한다.
 
 ## 동작 원리 / 구조
 
@@ -29,9 +31,9 @@ Spring AOP는 대상 객체를 감싸는 프록시(proxy)를 생성할 때 두 �
 
 ```mermaid
 flowchart TD
-    A[대상 빈] --> B{인터페이스 구현 여부}
-    B -- 구현함 --> C[JDK Dynamic Proxy 생성]
-    B -- 구현 안 함 --> D[CGLIB Proxy 생성]
+    A["대상 빈<br/>빈별·전역 프록시 선택 없음"] --> B{프록시 인터페이스가 있는가?}
+    B -- 있음 --> C[JDK Dynamic Proxy 생성]
+    B -- 없음 --> D[CGLIB Proxy 생성]
     C --> E[인터페이스 메서드만 프록시]
     D --> F[클래스 상속 서브클래스 생성]
 ```

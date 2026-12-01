@@ -1,13 +1,13 @@
 ---
 category: "캐시/분산 캐시 이슈"
 tags: ["cache", "consistency", "redis", "cache-aside", "event-driven"]
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 
 # 캐시와 DB 정합성
 
 ## 핵심 정의
-캐시와 DB 정합성(consistency)이란 캐시에 저장된 데이터와 원본 데이터베이스(DB)의 데이터가 서로 다른 값을 가리키는 상태(stale data)를 얼마나 허용하고 어떻게 해소할 것인가에 대한 문제다. 캐시는 본질적으로 DB 데이터의 복제본이므로 쓰기(write)가 발생하는 순간부터 두 저장소 간에 시간차(time window)가 생기고, 이 시간차 동안 조회되는 데이터는 항상 정합성 위험을 안고 있다.
+상품 가격을 DB에서 10,000원에서 12,000원으로 바꿨지만 캐시에 예전 가격이 남아 있으면, 같은 상품도 어느 저장소에서 읽었는지에 따라 다르게 보인다. 캐시와 DB 정합성(consistency)을 설계할 때는 이 오래된 값(stale data)을 누가 볼 수 있는지, 얼마나 허용할지, 어떤 경로로 정정할지를 정한다.
 
 강한 일관성(strong consistency)이 필요하면 캐시를 포함한 읽기·쓰기 프로토콜 전체를 검증해야 한다. 두 저장소의 쓰기를 원자적으로 묶는 것만으로 모든 읽기 경쟁이 해결되지는 않는다. 권위 있는 DB에서 조건을 검사하거나 버전·lease로 오래된 캐시 채우기를 거부하는 방법도 있다. 일반적인 비동기 무효화 캐시는 일정한 stale window를 허용한다.
 
@@ -48,15 +48,18 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
+    participant R as Reader
     participant W as Writer
     participant DB
-    participant Cache
-
-    W->>DB: UPDATE 후 COMMIT
-    DB-->>W: 커밋 성공
-    W->>Cache: 1차 DEL key
-    Note over W: 짧은 지연 (예: 수백ms)
-    W->>Cache: 2차 DEL key (재삭제)
+    participant C as Cache
+    R->>C: GET 상품 (miss)
+    R->>DB: 이전 가격 100 읽음
+    W->>DB: 가격 80으로 UPDATE 후 COMMIT
+    W->>C: 1차 DEL
+    R->>C: 앞서 읽은 100을 늦게 SET
+    Note over C: DB는 80, 캐시는 100
+    W->>C: 지연 뒤 2차 DEL
+    Note over R,C: 이 예에서는 100이 제거된다. Reader의 SET이 2차 DEL 뒤로 밀리면 다시 남는다.
 ```
 
 ### 트랜잭션 커밋 이전 무효화 문제

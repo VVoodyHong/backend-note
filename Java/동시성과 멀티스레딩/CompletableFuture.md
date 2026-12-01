@@ -7,24 +7,36 @@ updated: 2026-12-01
 # CompletableFuture
 
 ## 핵심 정의
-`CompletableFuture<T>`는 Java 8에서 도입된 비동기 프로그래밍 도구로, `Future`의 한계였던 "결과를 조합할 수 없고 블로킹으로만 값을 꺼낼 수 있다"는 문제를 해결한다. 여러 비동기 작업을 콜백 체이닝(callback chaining) 방식으로 연결하고, 성공/실패를 선언적으로 처리하며, 여러 작업의 결과를 조합할 수 있는 함수형 API를 제공한다.
+`CompletableFuture<T>`는 나중에 도착하는 결과에 다음 작업을 연결하는 Java 8 API다. 예를 들어 사용자 조회가 끝난 뒤 이름을 꺼낼 수 있고, 별도로 시작한 두 조회가 모두 끝나면 결과를 합칠 수도 있다.
+
+연결한 콜백(callback)은 앞 단계의 결과를 받아 값을 변환하거나 성공과 실패에 각각 대응한다.
 
 내부적으로는 `CompletionStage` 인터페이스를 구현하며, Executor를 생략한 Async 메서드는 기본적으로 `ForkJoinPool.commonPool()`을 사용한다. 하위 클래스는 인스턴스 메서드의 기본 실행기를 바꿀 수 있다. Java 21 API에 있던 “공통 풀 병렬성이 2 미만이면 작업마다 새 스레드”라는 예외는 JDK 25부터 제거되었다. OpenJDK 25·27에서는 병렬성을 1로 설정해도 공통 풀을 쓰며, `java.util.concurrent.ForkJoinPool.common.parallelism=0`이면 `CompletableFuture` 초기화가 공통 풀 목표 병렬성을 2로 올릴 수 있다.
 
 ## 동작 원리 / 구조
 
+### Future의 타임아웃과 공급자 작업 종료
+
+`supplyAsync()`로 제출한 작업이 이미 시작된 상태에서 `orTimeout(100, TimeUnit.MILLISECONDS)`으로 시간 제한을 건다. 이 예에서는 타임아웃 처리가 먼저 실행되고, 별도의 취소 신호 없이 진행 중인 작업이 나중에 값을 반환한다.
+
 ```mermaid
-flowchart LR
-    A[supplyAsync] --> B[thenApply<br/>변환]
-    B --> C[thenCompose<br/>다른 Future와 연결]
-    C --> D{성공?}
-    D -->|Yes| E[thenAccept/thenRun/handle]
-    D -->|No| F[exceptionally/handle]
-    E --> G[join/get으로 결과 획득]
-    F --> G
+sequenceDiagram
+    participant C as 호출자
+    participant F as CompletableFuture
+    participant W as 공급자 작업
+    Note over W: 공급자 작업 시작
+    C->>F: orTimeout으로 100ms 한도 설정
+    C->>F: join으로 결과 대기
+    Note over F: 타임아웃 처리 시 TimeoutException으로 완료
+    F-->>C: CompletionException으로 실패 전달
+    Note over W: 작업 계속 실행
+    W-->>F: 작업 종료 후 값 반환
+    Note over F: 이미 확정된 시간 초과 결과 유지
 ```
 
-주요 메서드 계열:
+Java 9부터 `orTimeout()`은 시간 초과로 예외 완료하고, `completeOnTimeout()`은 같은 상황에 지정한 값으로 완료한다. 진행 중인 I/O까지 중단해야 하면 해당 클라이언트의 타임아웃과 [[인터럽트와 작업 취소|취소 경로]]를 함께 사용한다.
+
+### 주요 메서드
 
 | 메서드 | 역할 | 비고 |
 |---|---|---|
@@ -54,10 +66,12 @@ CompletableFuture<String> future = CompletableFuture
 ### 조합 결과와 실제 작업 종료
 `allOf`는 하나가 먼저 실패해도 모든 구성 Future가 완료될 때까지 기다린다. 다른 작업을 즉시 취소하는 fail-fast 정책이 아니다. `anyOf`에서 먼저 결과가 나와도 나머지 작업을 자동 중단하지 않는다. 빈 `allOf()`는 null로 완료되지만 빈 `anyOf()`는 미완료 상태다. `applyToEither()`도 첫 성공이 나올 때까지 기다린다고 가정할 수 없다. 입력 중 하나가 먼저 실패하면 다른 입력이 나중에 성공하더라도 조합 결과가 이미 예외로 완료될 수 있다.
 
-기본 `CompletableFuture`의 `cancel(true)`는 결과를 취소 상태로 만들고 `supplyAsync`의 공급자 스레드에 인터럽트를 보내지 않는다. 어떤 API에서 받은 Future인지는 별도로 확인한다. 예를 들어 JDK 기본 `HttpClient.sendAsync()`가 돌려준 Future는 `cancel(true)`로 HTTP 교환의 취소를 시도한다. 취소가 적용되는 시점과 서버 측 이미 시작한 작업의 종료는 보장되지 않는다. `orTimeout`은 결과를 시간 초과로 완료하며, 공급자 작업을 중단하려면 [[인터럽트와 작업 취소]]의 취소 경로가 필요하다.
+기본 `CompletableFuture`의 `cancel(true)`는 Future를 취소 상태로 완료한다. 기본 구현은 `mayInterruptIfRunning` 인자를 무시하므로 이미 시작한 공급자 작업은 계속 실행할 수 있다. JDK 기본 `HttpClient.sendAsync()`가 돌려준 Future는 `cancel(true)`로 HTTP 교환의 취소를 시도한다. 취소가 적용되는 시점과 서버에서 이미 시작한 작업의 종료는 HTTP 클라이언트와 서버의 동작에 달려 있다.
 
 ### 공유 결과와 호출자별 타임아웃
-`orTimeout`과 `completeOnTimeout`은 새 Future를 만드는 대신 **수신 객체 자신**을 완료하고 반환한다(Java SE 25). 여러 요청이 하나의 조회 Future를 공유할 때 한 요청이 짧은 타임아웃을 붙이면 다른 요청도 그 실패·대체 값을 보게 된다. 호출자별 대기 정책은 `shared.copy().orTimeout(timeout, unit)`처럼 별도 결과에 적용할 수 있다. 이 복사본의 실패가 원본 작업을 중단하지는 않는다. 원본 취소가 복사본으로 전달되면 `CompletionException`으로 감싸질 수 있으므로 `isCancelled()`까지 동일하다고 가정하지 않는다. 호출자에게 조합 API만 제공하려면 `minimalCompletionStage()`를 반환할 수 있다. 이 뷰에서 `toCompletableFuture()`로 얻은 Future를 호출자가 직접 완료해도 생산자가 보유한 원본은 변경되지 않는다.
+`orTimeout()`과 `completeOnTimeout()`은 타임아웃을 호출 대상에 등록하고 그 Future를 반환한다(Java SE 25). 하나의 조회 Future를 공유할 때 한 요청이 짧은 타임아웃을 붙이면 다른 요청도 그 실패나 대체 값을 볼 수 있다. 호출자별 대기 정책은 `shared.copy().orTimeout(timeout, unit)`처럼 복사본에 적용한다.
+
+원본의 취소가 복사본에 전파되면 `CompletionException`으로 감싸질 수 있으므로 `isCancelled()`까지 동일하다고 가정하지 않는다. 호출자에게 조합 API를 제공하려면 `minimalCompletionStage()`를 반환할 수 있다. 이 뷰의 `toCompletableFuture()`가 돌려준 객체는 호출자가 직접 완료해도 생산자의 원본과 독립적이다.
 
 OpenJDK 25·27에서는 `orTimeout()`이 타임아웃으로 Future를 완료할 때 공통 풀의 지연 스케줄러에서 동기 `whenComplete()` 콜백도 실행될 수 있다. 그 콜백이 블로킹하면 같은 스케줄러를 쓰는 다른 타임아웃과 `delayedExecutor()`의 작업 제출이 밀릴 수 있다. 오래 걸릴 수 있는 후속 작업은 `whenCompleteAsync(..., executor)`로 별도로 실행한다.
 
@@ -67,7 +81,6 @@ OpenJDK 25·27에서는 `orTimeout()`이 타임아웃으로 Future를 완료할 
 - 예외 처리를 빠뜨리면 실패가 조용히 사라진다. 체인 끝에 `exceptionally` 또는 `handle`을 반드시 붙이거나, 최종적으로 `join()`/`get()`을 호출해 예외를 확인해야 한다. 작업이 실패하면 `join()`은 원래 예외가 checked 예외인지와 관계없이 `CompletionException`을 던지고, `get()`은 `ExecutionException`을 던진다. 취소된 Future는 두 메서드 모두 `CancellationException`을 던진다. 대기 스레드의 취소 신호를 처리해야 할 때는 `InterruptedException`을 선언한 `get()`으로 대기할 수 있다.
 - `thenApply`와 `thenCompose`를 혼동하면 `CompletableFuture<CompletableFuture<T>>`처럼 중첩된 타입이 생긴다. 콜백이 다시 `CompletableFuture`를 반환한다면 `thenCompose`(flatMap 개념)를 써야 한다.
 - Spring MVC는 비동기 반환값을 통해 Servlet 요청 스레드를 반환할 수 있다. WebFlux는 별도의 반응형 실행 모델이므로 이를 동일한 Servlet 스레드 반환 과정으로 설명하지 않는다. 다만 스레드 풀 설정 없이 기본 풀을 쓰면 위의 공통 풀 고갈 문제가 그대로 발생한다.
-- 타임아웃 처리가 기본적으로 없었으나, Java 9에 `orTimeout(long, TimeUnit)`과 `completeOnTimeout(T, long, TimeUnit)`이 추가되어 특정 시간 내에 완료되지 않으면 예외를 던지거나 기본값으로 대체할 수 있다. 이 메서드는 해당 Future를 완료할 뿐 실제 외부 IO나 공급자 작업을 중단하지 않는다. 외부 호출 중단이 필요하면 해당 클라이언트의 타임아웃과 취소 계약을 사용한다.
 
 ## 심화 Q&A
 

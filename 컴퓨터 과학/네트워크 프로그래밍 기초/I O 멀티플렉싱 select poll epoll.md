@@ -8,9 +8,11 @@ updated: 2026-12-01
 # I/O 멀티플렉싱 (select/poll/epoll)
 
 ## 핵심 정의
-I/O 멀티플렉싱(I/O multiplexing)은 하나의 스레드가 여러 개의 파일 디스크립터(file descriptor, 대부분 [[소켓 프로그래밍 기초]]로 만든 소켓)를 동시에 감시하다가, 그중 실제로 읽기/쓰기가 가능해진 것만 골라 처리하는 기법이다. `select`, `poll`, `epoll`은 모두 이 목적을 위한 시스템 콜(system call)이며, 순서대로 등장해 확장성 문제를 개선해 온 계보를 이룬다.
+연결이 여러 개 있는 서버에서 한 소켓의 데이터를 기다리는 동안 다른 소켓도 처리하려면 어떤 소켓이 먼저 준비됐는지 알아야 한다. I/O 멀티플렉싱(I/O multiplexing)은 파일 디스크립터를 모아 커널에 감시를 맡기고, 읽거나 쓸 준비가 된 대상부터 처리하는 기법이다. 대표적인 감시 대상이 [[소켓 프로그래밍 기초|소켓]]이다.
 
-이 기법이 없다면 커넥션마다 스레드를 하나씩 붙이거나(thread-per-connection), 매 커넥션을 순회하며 상태를 직접 확인(busy polling)해야 한다. I/O 멀티플렉싱은 "커널에게 감시를 맡기고, 준비된 것만 통지받는다"는 방식으로 이 문제를 해결해 소수의 스레드로 대량의 커넥션을 처리하는 이벤트 기반(event-driven) 서버의 기반이 된다.
+`select`, `poll`, Linux의 `epoll`은 이 목적을 위한 API다. 감시할 대상을 커널에 넘겨주는 방식과 준비된 대상을 돌려받는 방식이 서로 다르다.
+
+연결마다 스레드를 두는 모델에서는 연결 수만큼 대기할 스레드가 필요하고, 애플리케이션이 모든 연결을 반복해서 검사하면 준비되지 않은 대상까지 확인한다. 커널의 준비 통지를 받는 이벤트 기반(event-driven) 서버는 하나의 스레드로 여러 연결을 관리할 수 있다.
 
 ## 동작 원리 / 구조
 
@@ -46,11 +48,13 @@ int n = epoll_wait(epfd, events, MAX_EVENTS, timeout); // 준비된 것만 반�
 ```mermaid
 flowchart TB
     subgraph "select/poll (매 호출마다 반복)"
+        direction TB
         A1[전체 fd 목록을 커널로 복사] --> A2[커널이 전체 순회하며 상태 확인 O n]
         A2 --> A3[결과를 사용자 공간에 복사]
         A3 -->|다음 호출| A1
     end
     subgraph "epoll (등록은 1회, 대기만 반복)"
+        direction TB
         B1[epoll_ctl로 fd 관심사 등록 - 1회] --> B2[커널 내부에 red-black tree로 관리]
         B2 --> B3[소켓상태 변화 등에 따라 ready list 갱신]
         B3 --> B4[epoll_wait 호출 - ready list만 반환 O ready]
@@ -75,6 +79,11 @@ Edge-Triggered에서는 소켓을 논블로킹(non-blocking)으로 설정하고 
 여러 스레드/프로세스가 같은 리스닝 소켓을 여러 epoll 인스턴스에 등록해 감시하면, 연결 하나가 들어올 때 모든 스레드가 깨어났다가 단 하나만 `accept()`에 성공하고 나머지는 헛되이 깨어나는 현상(thundering herd)이 발생할 수 있다. 같은 파일을 `EPOLLEXCLUSIVE`로 여러 인스턴스에 등록하면 하나 이상의 인스턴스가 이벤트를 받는다. Linux 4.5에 도입된 이 옵션은 과도한 깨움을 줄이며, 같은 파일을 일반 등록한 인스턴스에는 별도로 이벤트가 전달된다. 하나의 epoll 인스턴스에서 여러 스레드가 대기하는 경우는 등록 구조가 다르다. `EPOLLET`로 등록한 항목이 준비되면 그 인스턴스의 대기자 하나가 깨어난다.
 
 읽기 준비 상태에서는 데이터, EOF, 오류를 읽기 결과로 구분한다. `poll()`에서 `POLLIN`과 `POLLHUP`은 동시에 보고될 수 있다. 쓰기 끝이 닫혔더라도 남은 데이터를 읽고, 이후 양수 길이의 `read()`가 0을 반환하면 EOF로 처리한다. `EPOLLRDHUP`은 스트림 소켓의 상대가 연결을 닫았거나 쓰기 방향을 종료했다는 신호다. `EPOLLHUP`과 함께 대기 중인 데이터가 있으면 그 데이터를 소비한 뒤 양수 길이의 `read()`에서 EOF를 확인한다. 쓰기 준비 상태에서는 실제로 전송한 바이트 수만큼 진행한다. ET는 nonblocking read/write를 EAGAIN까지 진행하되 EOF·에러·partial I/O를 처리한다. 큰 입력 하나가 루프를 독점하지 않도록 읽기 예산과 사용자 공간 ready queue를 둘 수 있다. EPOLLONESHOT은 처리 후 MOD로 재활성화해야 하고 EPOLLEXCLUSIVE는 허용 flag·ADD 전용 등 제약이 있다. 예제는 event 초기화·반환값/errno·close를 생략한 API 흐름이다.
+
+> [!question]- 일부만 읽고 다시 기다리면 어떤 일이 생길까?
+> Linux의 논블로킹 파이프에 2KiB가 들어와 읽기 알림을 한 번 받은 뒤, 수신자가 1KiB만 읽었다고 하자. 추가 쓰기나 종료는 없다.
+> - LT에서는 파이프에 1KiB가 남아 있어 다음 `epoll_wait()`가 다시 읽기 준비를 반환한다.
+> - ET에서는 처음 알림을 이미 받았으므로 1KiB가 남아도 다음 대기가 시간 초과될 수 있다. 읽기 예산이 남으면 `EAGAIN`까지 읽고, 먼저 양보한다면 자체 준비 목록에 이 파일 디스크립터를 남겨 이어서 처리한다.
 
 ## 실무 관점
 - **언제 select/poll을 여전히 쓰는가**: select/poll은 이식성(portability)이 높아 macOS/BSD 등 epoll이 없는 환경을 함께 지원해야 하는 저수준 라이브러리에서 여전히 쓰인다. macOS/BSD는 `kqueue`로 관심 이벤트를 등록한다. macOS의 스트림 소켓 `EVFILT_READ` 이벤트는 `EV_EOF`와 아직 읽지 않은 바이트 수(`data`)를 함께 전달할 수 있다. `EV_ONESHOT`은 이벤트가 반환되면 등록을 제거하므로, 계속 관심이 있으면 `EV_ADD`로 다시 등록한다. Java NIO의 `Selector`는 JDK/플랫폼에 맞는 SelectorProvider 구현을 사용한다(자세한 매핑은 [[Java NIO]] 참고).
