@@ -16,15 +16,11 @@ updated: 2026-12-01
 
 ## 동작 원리 / 구조
 
-```mermaid
-flowchart TD
-    subgraph Thread A
-    TA[Thread.threadLocals Map] --> VA["ThreadLocal 인스턴스 → 값 A"]
-    end
-    subgraph Thread B
-    TB[Thread.threadLocals Map] --> VB["ThreadLocal 인스턴스 → 값 B"]
-    end
-```
+| 같은 `traceId`에 값을 쓴 워커 | 그 워커의 `get()` 결과 |
+|---|---|
+| A가 `set("R1")` | `"R1"` |
+| B가 `set("R2")` | `"R2"` |
+| A가 `remove()`한 뒤 | A는 기본값 `null`, B는 계속 `"R2"` |
 
 `ThreadLocal`의 값은 `ThreadLocal` 객체 자체가 아니라 **각 `Thread` 객체 내부의 `ThreadLocalMap`**에 저장된다. 이 맵의 키가 `ThreadLocal` 인스턴스(정확히는 그 인스턴스를 가리키는 약한 참조, `WeakReference`)이고 값이 실제 데이터다.
 
@@ -42,10 +38,14 @@ public class RequestContext {
 - `get()`: 현재 스레드에 값이 없으면 `initialValue()`(기본 `null`)로 초기화한 뒤 값을 반환한다.
 - `remove()`: 현재 스레드의 항목을 제거한다. 다음 `get()`은 다시 초기화한다. `set(null)`은 값으로 `null`을 저장하므로 다음 `get()`에서 초기화하지 않는다.
 
+`ThreadLocal.withInitial(() -> "새 요청")`로 키를 만들고 같은 워커에서 `get()`을 호출하면 `"새 요청"`이다. 그 워커가 `set(null)`한 뒤에는 `get()`도 `null`이다. 이어 `remove()`하고 `get()`하면 초기화 함수가 다시 실행되어 `"새 요청"`으로 돌아간다.
+
+하나의 워커가 요청을 연달아 처리한다고 하자. 첫 요청이 `set("R1")` 뒤 정리를 건너뛰면, 다음 요청이 값을 설정하기 전의 `get()`도 `"R1"`을 읽는다. 첫 요청의 `finally`에서 `clear()`를 실행하면 같은 위치에서 기본값 `null`을 읽는다.
+
 `InheritableThreadLocal`은 자식 스레드를 만드는 시점의 부모 값으로 자식의 초기 바인딩을 정한다. 생성된 스레드를 나중에 `start()`하더라도 그 사이에 부모 바인딩을 바꾼 결과는 다시 상속하지 않는다.
 
 ## 실무 관점
-- **메모리 누수(memory leak)의 대표 원인**이다. `ThreadLocalMap`의 키는 약한 참조라 `ThreadLocal` 객체 자체는 GC될 수 있지만, 값(value)은 강한 참조로 남아있다. 스레드 풀처럼 스레드가 반영구적으로 재사용되는 환경에서 `remove()`를 호출하지 않으면, 키가 사라진 뒤에도(`null` 키) 값 객체가 다음 정리 기회나 스레드 종료까지 남을 수 있다. `try-finally`로 `remove()`를 강제하는 습관이 필수다.
+- **메모리 누수(memory leak)의 대표 원인**이다. `ThreadLocalMap`의 키는 약한 참조라 `ThreadLocal` 객체 자체는 GC될 수 있지만, 값(value)은 강한 참조로 남아있다. 스레드 풀처럼 스레드가 반영구적으로 재사용되는 환경에서 `remove()`를 호출하지 않으면, 키가 사라진 뒤에도(`null` 키) 값 객체가 다음 정리 기회나 스레드 종료까지 남을 수 있다. 아래와 같이 최상위 요청이 처음 연 문맥은 `finally`에서 제거한다. 바깥 문맥을 잠시 덮은 하위 호출은 이전 값을 복원한다.
   ```java
   traceId.set(id);
   try {
@@ -84,10 +84,27 @@ try {
 ### Q. `InheritableThreadLocal`을 스레드 풀 환경에서 쓰면 왜 기대와 다르게 동작하는가?
 Java SE 25에서 `InheritableThreadLocal`은 자식 스레드를 **생성하는 시점**에 초기 바인딩을 정한다. 기본 `childValue`는 부모가 가진 값을 그대로 반환하므로, 가변 객체라면 부모와 자식이 같은 객체를 참조한다. 스레드 풀의 워커 스레드는 보통 작업 제출에 따라 지연 생성되거나 명시적으로 미리 시작되며, 이후 요청마다 재사용될 뿐 새로 생성되지 않는다. 따라서 요청을 처리하는 스레드(부모, 예: 톰캣 워커)가 바뀔 때마다 그 값을 풀의 워커 스레드가 새로 상속받는 것이 아니라, 풀의 워커 스레드가 최초 생성될 때 상속받은 값(혹은 null)이 계속 유지되어 요청 간 값이 뒤섞이거나 예상과 다른 값을 보게 된다.
 
-가상 스레드도 기본적으로 상속이 켜져 있다. `newVirtualThreadPerTaskExecutor()`는 작업마다 스레드를 생성하므로 스레드 재사용 문제는 줄지만, 호출 쪽의 상속 가능한 바인딩이 새 작업으로 전파될 수 있다. 이 전파를 끄려면 `Executors.newThreadPerTaskExecutor(Thread.ofVirtual().inheritInheritableThreadLocals(false).factory())`처럼 스레드 팩토리에 명시한다.
+가상 스레드를 작업마다 하나씩 만들어도 생성 시점의 상속은 기본으로 켜져 있다. 부모에 `req-7`을 넣고 새 가상 스레드만 상속을 끄면 그 스레드에서는 `null`을 읽는다. Java 21 이상 JShell에서 확인할 수 있다.
+
+```java
+var request = new InheritableThreadLocal<String>();
+var threads = Thread.ofVirtual();
+threads.inheritInheritableThreadLocals(false);
+var factory = threads.factory();
+try (var pool = Executors.newThreadPerTaskExecutor(factory)) {
+    request.set("req-7");
+    System.out.println(request.get()); // req-7
+    String child = pool.submit(() -> request.get()).get();
+    System.out.println(child); // null
+} finally {
+    request.remove();
+}
+```
 
 ### Q. `ThreadLocal`과 `ScopedValue`(JEP 506)의 근본적인 설계 차이는 무엇인가?
-`ThreadLocal`은 언제든 `set()`으로 값을 변경할 수 있는 가변(mutable) 상태이고, 값의 생명주기가 명시적인 `remove()` 호출에 의존한다. `ScopedValue`는 `ScopedValue.where(key, value).run(...)` 형태로 특정 코드 블록(동적 스코프) 동안 참조 바인딩이 유지되며, 그 블록을 벗어나면 자동으로 바인딩이 해제된다. 이 덕분에 값의 생명주기가 코드 구조와 일치해 바인딩 정리 누락을 줄인다. 값 객체의 깊은 불변성을 강제하거나 다른 곳에 저장한 참조까지 회수하는 것은 아니다. 자식 스레드 전파는 임의 Thread/Executor 전체가 아니라 StructuredTaskScope의 구조화된 경로에서 지원된다. `ScopedValue`는 중첩 범위에서 새 값에 재바인딩할 수 있고, 그 범위가 끝나면 바깥 값이 복원된다. 호출자의 값을 영구 갱신하는 용도로는 적합하지 않다. 자세한 계약과 예제는 [[ScopedValue]]를 참고한다.
+`ThreadLocal`은 `set()`으로 값을 바꿀 수 있다. 같은 스레드를 다음 작업에서 쓰면 앞 작업의 바인딩을 `remove()`하거나 바깥 값을 복원한다.
+
+`ScopedValue.where(key, value).run(...)`은 동적 범위에서 참조를 바인딩한다. 안쪽 범위에서 다시 바인딩해도 빠져나오면 바깥 값이 복원된다. 바인딩이 끝나도 값 객체의 깊은 불변성이나 다른 곳에 저장한 참조까지 제어하는 것은 아니다. 자식 전파는 임의 `Thread`나 `Executor` 전체에 적용되지 않으며 `StructuredTaskScope`의 구조화된 경로에서 지원한다. [[ScopedValue]]에서 적용 범위를 다룬다.
 
 ### Q. 비동기 작업으로 위임된 스레드에서 `ThreadLocal` 값이 사라지는 문제를 어떻게 해결하는가?
 근본적으로 `ThreadLocal`은 스레드 경계를 자동으로 넘지 못하므로, 작업을 다른 스레드로 위임하기 직전에 필요한 값을 꺼내 캡처하고, 새 스레드에서 작업을 시작하기 전에 그 값을 다시 `set()`해주는 명시적 전파가 필요하다. Spring의 `TaskDecorator`를 `ThreadPoolTaskExecutor`에 등록하면 작업 제출 시점의 `ThreadLocal`/MDC 값을 캡처해 실행 시점에 복원하고 종료 후 정리하는 로직을 표준화할 수 있다. 완전히 다른 접근으로는 애플리케이션 컨텍스트를 `ThreadLocal` 대신 메서드 인자나 `Reactor Context`(리액티브 스트림) 같은 명시적 전달 방식으로 바꾸는 것도 고려된다.
@@ -96,10 +113,10 @@ Java SE 25에서 `InheritableThreadLocal`은 자식 스레드를 **생성하는 
 각 스레드는 자신의 `Thread` 객체 안에 독립된 `ThreadLocalMap`을 갖고 있고, `get()`/`set()`은 항상 "현재 실행 중인 스레드"의 맵에만 접근한다. 즉 여러 스레드가 물리적으로 같은 `ThreadLocal` 객체를 참조하더라도 바인딩 저장소는 스레드별로 분리된다. 그러나 두 바인딩이 동일한 가변 객체를 가리키면 그 객체에는 경쟁이 생길 수 있다. 이것이 락 없이도 스레드 안전성을 얻는 `ThreadLocal`의 핵심 원리다.
 
 ## 관련 개념
-- [[volatile과 가시성]]
-- [[가상 스레드]]
-- [[ScopedValue]]
-- [[스레드 생명주기와 상태]]
+- [volatile과 가시성](volatile과%20가시성.md)
+- [가상 스레드](가상%20스레드.md)
+- [ScopedValue](ScopedValue.md)
+- [스레드 생명주기와 상태](스레드%20생명주기와%20상태.md)
 
 ## 참고 자료
 

@@ -7,27 +7,26 @@ updated: 2026-12-01
 # Advice 종류와 실행 순서
 
 ## 핵심 정의
-어드바이스(Advice)는 Spring AOP가 대상 메서드 호출을 가로챘을 때 실행하는 부가 기능이다. 대상 메서드의 호출 전후처럼 어드바이스를 적용할 수 있는 실행 지점을 조인포인트(join point)라고 한다.
-
-호출 전에 동작을 넣을 때는 `@Before`, 호출을 감싸고 진행 여부까지 제어할 때는 `@Around`를 사용한다. 호출 결과에 따라 `@AfterReturning`은 정상 반환, `@AfterThrowing`은 예외 발생, `@After`는 두 결과를 모두 처리한다. 여러 어드바이스가 맞으면 같은 Aspect에 있는지, 서로 다른 Aspect에 있는지에 따라 순서가 달라진다.
+Spring AOP에서 프록시를 거친 메서드 실행이 조인포인트(join point)다. 여기에 인증이나 시간 측정처럼 덧붙이는 동작을 어드바이스(advice)라고 한다.
 
 ## 동작 원리 / 구조
 
-### 어드바이스 타입별 특징
-- **`@Before`**: 대상 메서드 실행 전에 실행. 예외를 던지지 않는 한 대상 메서드 실행을 막을 수 없다.
-- **`@Around`**: 조인포인트 실행을 감싼다. `ProceedingJoinPoint.proceed()`를 호출할 때마다 안쪽 체인을 진행하며 호출 횟수·시점·인자·반환값을 제어한다. 안쪽에서 발생한 예외를 잡아 대체 값을 반환할 수도 있다.
-- **`@AfterReturning`**: 메서드가 정상적으로 반환된 후 실행. 반환값을 조회할 수는 있지만 다른 참조로 교체할 수는 없다.
-- **`@AfterThrowing`**: 매칭된 메서드 실행이 예외로 끝나면 실행된다. 정상 반환으로 복구할 수는 없지만, 어드바이스 자체가 다른 예외를 던지면 원래 예외를 가릴 수 있다.
-- **`@After`**: 해당 인터셉터까지 체인에 진입했다면 try-finally의 finally처럼 정상/예외 종료 시 실행된다. 바깥 `@Around`가 `proceed()`를 호출하지 않으면 안쪽 어드바이스도 실행되지 않는다.
-
 ### 단일 Aspect 내 실행 순서
-같은 Aspect 안에 여러 어드바이스 타입이 동시에 걸린 경우 실행 순서는 다음과 같다. 각 어드바이스가 자체적으로 던지는 예외는 여기서 제외한다.
+같은 Aspect의 다섯 어드바이스가 주문 42의 상태 조회를 대상으로 한다. `@Around`가 `proceed()`를 한 번 호출하면 `@Before`를 거쳐 주문 메서드에 들어간다. 어드바이스 자체는 실패하지 않는다.
 
-| 대상 호출 결과 | 안쪽에서 실행되는 순서 | 바깥 `@Around`에 돌아오는 시점 |
-|---|---|---|
-| `proceed()` 후 정상 반환 | `@Before` → 대상 → `@AfterReturning` → `@After` | `proceed()` 다음 줄부터 계속 실행할 수 있다. |
-| `proceed()` 후 대상이 예외를 던짐 | `@Before` → 대상 → `@AfterThrowing` → `@After` | `proceed()`에서 예외가 발생한다. 해당 예외를 잡는 `catch`나 정리용 `finally`가 있으면 실행된다. |
-| 바깥 `@Around`가 `proceed()`를 생략 | 안쪽 어드바이스와 대상 메서드에 진입하지 않는다. | `@Around`가 자체 결과를 반환하거나 예외를 던진다. |
+| 주문 메서드의 결과 | 이어서 실행되는 순서 |
+|---|---|
+| 상태 `"접수"` 반환 | `@AfterReturning` → `@After` |
+| 조회 예외 발생 | `@AfterThrowing` → `@After` |
+
+두 경로 모두 바깥 `@Around`로 돌아온다. 정상 경로에서는 `proceed()`가 `"접수"`를 반환한다. 실패 경로에서는 같은 호출 지점에서 예외가 던져지므로 `catch`로 대체 값을 반환하거나 `finally`에서 정리할 수 있다.
+
+### 어드바이스 타입별 특징
+- **`@Before`**는 대상 메서드 앞에서 실행된다. 정상 반환하면 안쪽 호출을 계속하고, 인증에 실패해 예외를 던지면 중단한다.
+- **`@Around`**는 안쪽 체인을 감싼다. `ProceedingJoinPoint.proceed()`의 호출 횟수·시점·인자를 정하고 반환값도 바꿀 수 있다. 호출을 생략하면 대상 메서드와 안쪽 어드바이스를 모두 건너뛴다.
+- **`@AfterReturning`**은 정상 반환값을 읽을 수 있다. 이 어드바이스가 호출자에게 다른 객체를 대신 전달할 수는 없다.
+- **`@AfterThrowing`**은 대상에서 전파되는 예외를 관찰한다. 여기서 정상 반환으로 복구할 수는 없고, 새 예외를 던지면 원래 예외를 가릴 수 있다.
+- **`@After`**는 실행이 이 어드바이스까지 진입했다면 `finally`처럼 정상·예외 경로 모두에서 실행된다.
 
 ### 다수 Aspect 간 실행 순서
 서로 다른 Aspect가 같은 조인포인트를 매칭할 경우, Spring AOP는 AspectJ의 우선순위(precedence) 규칙을 따른다.
@@ -42,34 +41,24 @@ updated: 2026-12-01
 같은 Aspect 안에서 같은 타입의 어드바이스가 여러 개 매칭되면 실행 순서는 정의되지 않는다. 소스 코드 선언 순서나 클래스 파일의 메서드 순서에 의존하지 않는다.
 
 ## 실무 관점
-- 로깅, 인증/인가, 트랜잭션, 캐싱을 별도 Aspect로 분리하면 의존하는 실행 순서를 명시한다. 다음은 인증 → 트랜잭션 관련 로깅 → 메서드 실행 시간 측정의 예다. 커밋·롤백 시간까지 측정하려면 Metrics Aspect를 트랜잭션 Advisor보다 바깥에 둔다. 실제 트랜잭션 Advisor의 순서도 별도로 확인해야 하며, 클래스 이름만으로 트랜잭션이 시작되지는 않는다.
-  ```java
-  @Aspect
-  @Order(1) // 숫자가 작을수록 바깥쪽(가장 먼저 진입, 가장 나중에 빠져나감)
-  @Component
-  public class AuthenticationAspect { /* ... */ }
+주문 42를 저장하는 메서드에 시간 측정 어드바이스와 트랜잭션 어드바이스를 함께 적용했다. 바깥에 기존 트랜잭션이 없고, 메서드는 성공한다. Spring Framework 7.1.0과 H2에서 측정 위치만 바꿔 관찰한 순서다.
 
-  @Aspect
-  @Order(2)
-  @Component
-  public class TransactionLoggingAspect { /* ... */ }
+| 측정 위치 | 관찰한 순서 |
+|---|---|
+| 트랜잭션 바깥 | 측정 시작 → 주문 저장 → 커밋 완료 → 측정 종료 |
+| 트랜잭션 안쪽 | 측정 시작 → 주문 저장 → 측정 종료 → 커밋 완료 |
 
-  @Aspect
-  @Order(Ordered.LOWEST_PRECEDENCE) // 가장 안쪽
-  @Component
-  public class MetricsAspect { /* ... */ }
-  ```
-  `@Order` 값이 같으면 순서가 정의되지 않으므로(같은 값을 여러 Aspect에 주는 것은 지양), 서로 다른 값을 명시적으로 부여해야 한다.
+두 경우 모두 주문 한 건이 남지만, 안쪽에서 잰 시간에는 커밋을 기다린 시간이 빠진다. 커밋 완료는 트랜잭션 동기화의 `afterCommit()`으로 확인했다. `@Order`는 서로 다른 어드바이스의 순서를 정하므로 등록된 트랜잭션 Advisor의 우선순위와 함께 확인한다.
+
 - **`proceed()`의 호출 횟수**: 캐시 적중처럼 건너뛸 의도가 있을 때는 호출하지 않을 수 있다. 반대로 재시도용 어드바이스가 여러 번 호출하면 안쪽 어드바이스와 대상 메서드도 다시 실행될 수 있다. 재시도가 트랜잭션 경계의 안쪽에 있으면 실패한 같은 트랜잭션을 반복 사용할 수 있으므로 [[Spring Retry와 재시도 전략]]의 순서와 업무 부수 효과를 확인한다.
-- **흔한 실수**: `@AfterThrowing`은 정상 반환으로 복구하는 catch 블록이 아니다. 다만 그 어드바이스 자체가 새 예외를 던지면 원래 예외를 가릴 수 있다. 예외를 처리해 대체 결과를 반환하거나 변환 경계를 명확히 관리하려면 `@Around`의 try-catch를 사용한다.
+- **예외를 처리하는 어드바이스** — `@AfterThrowing`에서 새 예외를 던지면 원래 예외가 가려질 수 있다. 예외를 받아 대체 결과를 반환하려면 `@Around`에서 처리한다.
 - `@After`(finally)에서 리소스 정리를 할 때 예외가 발생한 상태라는 것을 인지하지 못하고 정상 흐름을 가정한 코드를 작성하면, 예외 상황에서 NPE 등 2차 장애로 이어질 수 있다.
-- 트랜잭션 Advisor와 커스텀 로깅 Aspect가 같이 걸려 있는 메서드에서 예외가 발생했을 때, 로깅이 트랜잭션 롤백보다 먼저/나중에 실행되는지가 로그 내용(트랜잭션 상태 반영 여부)에 영향을 줄 수 있다. 순서를 정할 때 이런 부수효과까지 고려해야 한다.
 - 성능이 중요한 경로에서는 어드바이스 개수가 늘어날수록 체인이 길어지므로, 꼭 필요한 조인포인트에만 포인트컷을 좁게 설계하는 것이 좋다.
 
 ## 심화 Q&A
 
 ### Q. `@Around`만으로 나머지 네 가지 어드바이스를 모두 대체할 수 있는데, 왜 여전히 세분화된 어드바이스 타입을 쓰는가?
-`@Around`는 `ProceedingJoinPoint`를 직접 다뤄야 하므로 코드가 장황해지고, `proceed()` 호출을 빠뜨리는 실수 등 실수 여지가 커진다. `@Before`/`@AfterReturning`처럼 의도가 명확한 어드바이스를 쓰면 코드 자체가 문서 역할을 하고, 실수 가능성도 줄어든다. 팀 컨벤션 상 "예외를 삼켜야 하거나 반환값을 바꿔야 하는 경우에만 `@Around`를 쓴다"처럼 사용 기준을 정해두는 것이 좋다.
+호출 전이나 정상 반환 뒤에만 동작을 넣으려면 `@Before`나 `@AfterReturning`으로 범위를 고정한다. `@Around`에서는 `ProceedingJoinPoint.proceed()`를 직접 다루므로 호출을 빠뜨리면 안쪽 체인이 실행되지 않는다. 대체 반환값처럼 호출 결과를 바꾸는 경우에 이 제어가 필요하다.
 
 ### Q. 같은 Aspect에 `@Before`가 여러 메서드로 선언되어 있을 때 실행 순서를 어떻게 보장하는가?
 Spring의 `@Aspect` 클래스에서 같은 타입의 어드바이스끼리는 실행 순서가 정의되지 않는다. 순서가 필요하면 하나의 어드바이스 메서드 안에서 명시적으로 호출하거나, 별도 Aspect로 분리하고 서로 다른 `@Order`를 지정한다.
@@ -81,18 +70,19 @@ Spring의 `@Aspect` 클래스에서 같은 타입의 어드바이스끼리는 �
 `@AfterReturning`의 `returning` 속성은 기존 반환 객체를 바인딩할 뿐 다른 반환 참조로 교체할 수 없다. 객체 자체가 가변이면 그 상태는 변경할 수 있다. 반환값 변형(예: 응답 마스킹, 래핑)이 필요하면 `@Around`에서 `proceed()`의 반환값을 받아 가공한 뒤 그 값을 리턴해야 한다. 이는 어드바이스 타입 선택이 "관찰만 할 것인가, 개입할 것인가"에 달려 있다는 근본 기준을 보여주는 사례다.
 
 ### Q. 같은 Aspect의 `@Around`와 `@Before`가 동시에 걸려 있을 때, `@Around`가 예외를 삼키면 `@AfterThrowing`이나 `@AfterReturning`은 어떻게 되는가?
-같은 Aspect의 `@Around`가 바깥을 감싼 일반적인 체인에서 target이 예외를 던지면, 안쪽 `@AfterThrowing`과 `@After`는 예외가 바깥 `@Around`에 도달하기 전에 이미 실행된다. 바깥에서 예외를 잡아 정상 값을 반환해도 그 실행을 되돌리거나 안쪽 `@AfterReturning`을 다시 실행하지 않는다. 그보다 더 바깥에 있는 다른 어드바이스는 정상 반환을 관찰할 수 있으므로, 어느 체인 경계를 기준으로 보는지 구분해야 한다.
+Framework 7.1.0에서 대상 주문 메서드는 예외를 던지고, 이를 감싼 `@Around`는 예외를 받아 `"pending"`을 반환하도록 했다. 관찰 순서는 **안쪽 `@AfterThrowing` → 안쪽 `@After` → `@Around`의 `catch` → 바깥 Aspect의 `@AfterReturning`에서 반환값 `"pending"` 확인**이었다. 같은 호출에서 안쪽은 예외를, 바깥은 복구된 반환값을 관찰한다. 안쪽 `@AfterReturning`이 다시 실행되지는 않는다.
 
 ### Q. 포인트컷 표현식이 넓어서 같은 메서드에 우연히 여러 Aspect가 매칭될 때, 이를 사전에 감지하는 방법은?
 런타임에 자동으로 경고해주는 기본 기능은 없으므로, 코드 리뷰나 통합 테스트에서 실제 실행 로그 순서를 확인하는 것이 현실적이다. 포인트컷을 가능한 한 좁고 명시적으로(`@annotation`, 특정 패키지 한정 `execution` 표현식 등) 작성해 의도치 않은 중첩 적용을 예방하는 것이 근본 대책이다.
 
 ## 관련 개념
-- [[프록시 기반 AOP 동작 원리]]
-- [[JDK Dynamic Proxy와 CGLIB]]
+- [프록시 기반 AOP 동작 원리](프록시%20기반%20AOP%20동작%20원리.md)
+- [JDK Dynamic Proxy와 CGLIB](JDK%20Dynamic%20Proxy와%20CGLIB.md)
 
 ## 참고 자료
 
 적용 범위: Spring Framework 7.0·7.1의 @AspectJ 스타일 Spring AOP.
 
 - [Declaring Advice](https://docs.spring.io/spring-framework/reference/core/aop/ataspectj/advice.html) — Spring Framework 7.1의 `proceed()` 호출 횟수, 반환·예외 경계, 어드바이스 우선순위.
+- [트랜잭션과 프로파일링 어드바이스의 순서](https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/applying-more-than-just-tx-advice.html) — 트랜잭션의 시작과 완료를 포함해 측정하는 어드바이스 배치.
 - [Rolling Back a Declarative Transaction](https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/rolling-back.html) — 트랜잭션 경계를 벗어난 예외와 롤백 규칙.

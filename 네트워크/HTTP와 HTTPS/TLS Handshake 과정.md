@@ -10,7 +10,7 @@ updated: 2026-12-01
 ## 핵심 정의
 TLS(Transport Layer Security) 핸드셰이크(handshake)에서 클라이언트와 서버는 프로토콜 버전과 암호 스위트(cipher suite)를 정하고, 사용할 암호화 키의 재료를 교환한다. 기본 신규 연결에서는 서버의 인증서를 검증하고 필요하면 서버도 클라이언트 인증서를 검증한다. 양쪽은 공유 비밀(shared secret)로부터 대칭키를 각각 만들어 이후 데이터를 암호화한다.
 
-아래 예시는 TLS 1.3(RFC 8446) 신규 연결이다. `HelloRetryRequest`가 없으면 애플리케이션 데이터를 보내기까지 기본적으로 한 번 왕복(1-RTT)한다. TLS 1.2의 기본 전체 핸드셰이크는 두 번 왕복하며, TLS 1.3 재접속은 조건을 충족하면 첫 왕복 전에 0-RTT 데이터를 보낼 수 있다.
+아래는 TCP 연결이 이미 열린 뒤, 서버 인증서와 임시 키 교환을 쓰는 TLS 1.3(RFC 8446) 예다. `HelloRetryRequest`가 없으면 클라이언트는 첫 `ClientHello`를 보낸 지 한 번 왕복(1-RTT) 후 애플리케이션 데이터를 보낼 수 있다. DNS 조회 시간과 TCP 연결 수립 시간은 이 1-RTT에 포함되지 않는다.
 
 ## 동작 원리 / 구조
 
@@ -24,26 +24,23 @@ TLS(Transport Layer Security) 핸드셰이크(handshake)에서 클라이언트�
 
 ```mermaid
 sequenceDiagram
+    accTitle: TLS 1.3에서 서버 인증 후 첫 HTTP 요청을 보내는 순서
+    accDescr: 양쪽이 Hello에서 합의한 키 공유값으로 핸드셰이크 키를 만든다. 클라이언트가 서버 인증서와 서명, Finished를 검증한 뒤 자신의 Finished와 암호화한 HTTP 요청을 보낸다.
     participant C as Client
     participant S as Server
-    C->>S: ClientHello (버전, 암호스위트 목록, key_share=자신의 임시 DH 공개키, SNI)
-    Note over S: 서버가 자신의 임시 DH 키쌍 생성 후<br/>공유 비밀(shared secret) 계산
-    S-->>C: ServerHello (선택된 버전/암호스위트, key_share=서버의 임시 DH 공개키)
-    Note over C,S: 이 시점부터 이후 핸드셰이크 메시지는 암호화됨
-    S-->>C: EncryptedExtensions
-    S-->>C: Certificate (서버 인증서 체인)
-    S-->>C: CertificateVerify (인증서 개인키로 핸드셰이크 트랜스크립트 서명)
-    S-->>C: Finished (핸드셰이크 무결성 검증용 MAC)
-    Note over C: 인증서 체인·유효기간 검증<br/>접속 호스트명 검증 + 서명 검증
-    C->>S: Finished (클라이언트도 무결성 검증용 MAC 전송)
-    Note over C,S: 이후 애플리케이션 데이터 송수신 (대칭키 암호화)
+    C->>S: ClientHello · 지원 버전, 암호 스위트, key_share
+    S-->>C: ServerHello · 선택한 값과 서버 key_share
+    Note over C,S: 양쪽이 핸드셰이크 키 파생
+    S-->>C: EncryptedExtensions, Certificate
+    S-->>C: CertificateVerify, Finished
+    Note over C: 인증서 경로·호스트명·서명·Finished 검증
+    C->>S: Finished
+    C->>S: 암호화된 첫 HTTP 요청
 ```
 
-### 단계별 설명
-1. **ClientHello**: 클라이언트가 지원하는 TLS 버전, 암호 스위트 목록, 임시 Diffie-Hellman 키 교환용 공개키(key_share, 보통 X25519), SNI(Server Name Indication, 접속하려는 도메인명)를 평문으로 전송한다. TLS 1.3은 클라이언트가 서버가 받아들일 만한 key_share를 먼저 보내고, 서버가 이를 수락하면 추가 키 교환 왕복을 줄인다.
-2. **ServerHello + 키 교환**: 서버가 자신의 key_share를 응답하면, 양측은 각자의 개인키와 상대의 공개키로 동일한 공유 비밀을 계산한다(ECDHE, Ephemeral Elliptic-Curve Diffie-Hellman). 이 시점부터 핸드셰이크 트래픽 키가 파생되어 이후 메시지(Certificate 등)는 암호화된다.
-3. **서버 인증**: 서버는 인증서 체인(Certificate), 개인키로 서명한 CertificateVerify, 그리고 지금까지의 핸드셰이크 메시지 전체에 대한 무결성 검증값인 Finished를 보낸다.
-4. **클라이언트 검증 및 완료**: 클라이언트는 인증서 체인을 신뢰 루트(CA, Certificate Authority)까지 검증하고, 도메인 일치 여부와 유효기간을 확인한 뒤 자신의 Finished를 보낸다. 이후 양측은 마스터 시크릿(master secret)에서 파생된 애플리케이션 트래픽 키로 대칭 암호화 통신을 시작한다.
+클라이언트와 서버는 각자의 임시 개인키와 상대의 공개키로 공유 비밀을 계산한다. `ServerHello` 뒤의 인증서와 `Finished`는 여기서 파생한 핸드셰이크 키로 보호한다. 이후 HTTP 본문에는 별도로 파생한 애플리케이션 트래픽 키를 사용한다.
+
+서버는 자신의 `Finished`를 보낸 뒤 클라이언트의 `Finished`를 받기 전에도 애플리케이션 데이터를 보낼 수 있다. 그 시점에는 상대가 핸드셰이크를 끝냈는지 아직 확인하지 못했다. 그림은 클라이언트의 첫 HTTP 요청을 따라간다.
 
 ### 암호 스위트, 키 교환 그룹과 인증 서명
 
@@ -51,20 +48,33 @@ TLS 1.3의 암호 스위트는 레코드를 보호할 AEAD 알고리즘과 키 �
 
 TLS 1.3 핸드셰이크가 실패하면 양쪽 암호 스위트 목록뿐 아니라 사용할 수 있는 키 교환 그룹과 인증서·`CertificateVerify` 서명 호환성을 함께 확인한다.
 
+### 같은 호스트에서 HTTP 버전을 고르는 과정
+
+클라이언트는 SNI에 접속하려는 호스트 이름을 넣고, ALPN에 사용할 수 있는 애플리케이션 프로토콜 목록을 제시한다. 로컬 TLS 서버가 `h2`와 `http/1.1`을 이 순서로 선호하게 설정하고, 같은 인증서와 같은 이름 `api.example.test`로 두 번 연결했다.
+
+| 클라이언트가 제시한 ALPN | 협상 결과 |
+|---|---|
+| `h2`, `http/1.1` | `h2` |
+| `http/1.1` | `http/1.1` |
+
+두 연결 모두 같은 DNS 이름으로 인증서 검증을 통과했다. 이름을 확인하는 절차는 [[PKI와 인증서 체계]]에서, 선택된 프로토콜의 스트림 처리는 [[HTTP 1.1과 HTTP 2 HTTP 3 비교]]에서 이어진다.
+
 ### 0-RTT 재접속 (Session Resumption)
-이전에 접속한 적이 있는 서버라면, 클라이언트는 이전 세션에서 파생한 PSK(Pre-Shared Key)와 서버가 발급한 세션 티켓를 이용해 ClientHello와 동시에 암호화된 애플리케이션 데이터(early data)까지 실어 보낼 수 있다. 왕복 없이 요청을 보낼 수 있어 매우 빠르지만, 이 early data는 재전송 공격(replay attack)에 취약하고 완전 순방향 비밀성(forward secrecy)을 제공하지 않으므로 애플리케이션의 재생 안전성을 확인한 요청에 한정한다. 멱등 메서드라는 이유만으로 허용하지 않는다.
+서버가 이전 세션의 티켓에 early data를 허용했으면 클라이언트는 그 티켓과 세션에서 파생한 PSK(Pre-Shared Key)를 사용해 ClientHello와 동시에 암호화된 애플리케이션 데이터(early data)까지 실어 보낼 수 있다. 왕복 없이 요청을 보낼 수 있어 매우 빠르지만, 이 early data는 재전송 공격(replay attack)에 취약하고 완전 순방향 비밀성(forward secrecy)을 제공하지 않으므로 애플리케이션의 재생 안전성을 확인한 요청에 한정한다. 멱등 메서드라는 이유만으로 허용하지 않는다.
 
 ### TLS 1.2 대비 차이 요약
 
 | 항목 | TLS 1.2 | TLS 1.3 |
 |---|---|---|
-| 기본 신규 핸드셰이크 RTT | 2-RTT | 1-RTT(HelloRetryRequest 없음) |
-| 재접속 | Session Resumption(1-RTT 단축) | 0-RTT 가능 |
-| 키 교환 | RSA 정적 키교환 허용(순방향 비밀성 없음) | (EC)DHE·PSK-only·PSK+(EC)DHE; PSK-only와 0-RTT는 순방향 비밀성 예외 |
-| 암호 스위트 | CBC/AEAD 등; RC4는 후속 RFC 7465에서 금지 | AEAD(AES-GCM, ChaCha20-Poly1305)만 허용 |
-| 핸드셰이크 암호화 범위 | ServerHello 이후 일부만 | 키 교환 직후부터 대부분 암호화 |
+| 전체 핸드셰이크 | 보통 2 RTT | 보통 1 RTT |
+| 재접속 시 요청 전송 | 축약 핸드셰이크 후 1 RTT | 허용된 early data는 0 RTT |
+| 키 합의 예 | 정적 RSA 또는 DHE | (EC)DHE 또는 PSK |
+| 레코드 보호 | CBC·AEAD 등 | AEAD만 허용 |
+| 보호 구간 | 후반 일부 | 키 합의 이후 |
 
-위 흐름과 1-RTT 수치는 HelloRetryRequest가 없는 인증서 기반 신규 handshake를 단순화한 것이다. 공통 지원 그룹은 있지만 서버가 선택할 그룹의 key_share가 없으면 HelloRetryRequest로 추가 왕복이 필요하며, 서버는 자신의 Finished 뒤에 클라이언트 Finished를 기다리지 않고 애플리케이션 데이터를 보낼 수도 있다. PSK-only 재개에서는 인증서 메시지와 DH 교환이 생략될 수 있다.
+표의 TLS 1.3 신규 연결은 인증서로 서버를 인증하고 첫 `key_share`를 그대로 쓴 경우다. 양쪽이 지원하는 그룹은 있지만 적합한 키 공유값이 없으면 `HelloRetryRequest`로 한 번 더 왕복한다. 반대로 서버는 자신의 Finished를 보낸 뒤 클라이언트의 Finished가 도착하기 전에도 애플리케이션 데이터를 보낼 수 있다.
+
+재개 시에는 PSK만 쓰거나 (EC)DHE를 결합할 수 있다. PSK만 쓰면 인증서와 DH 교환이 생략될 수 있으며 순방향 비밀성도 달라진다. TLS 1.2의 정적 RSA 키 교환은 순방향 비밀성을 제공하지 않는다. RC4는 RFC 7465에서 금지했다.
 
 ## 실무 관점
 
@@ -72,7 +82,14 @@ TLS 1.3 핸드셰이크가 실패하면 양쪽 암호 스위트 목록뿐 아니
 
 TLS 1.3의 `KeyUpdate`는 기존 애플리케이션 트래픽 비밀에서 다음 세대 키를 도출하는 메시지다. 새로운 인증서 검증이나 (EC)DHE 교환을 수행하지 않는다. 과거 키를 삭제하면 이전 트래픽 보호에 도움이 되지만, 현재 트래픽 비밀을 탈취한 공격자는 이후 키도 도출할 수 있으므로 키 갱신만으로 침해가 복구되지는 않는다. 침해 원인을 제거하고 새로운 (EC)DHE 핸드셰이크를 수행해야 한다.
 
-따라서 인증서 파일을 교체했다는 사실과 이미 열린 연결의 인증 상태를 구분한다. 인증서·신원 정책을 즉시 다시 평가해야 하는 운영 요구가 있다면 연결 최대 수명과 안전한 드레이닝(draining), 재연결을 함께 설계한다. 세션 티켓 키 로테이션, 인증서 교체, `KeyUpdate`는 서로 다른 키의 수명주기다.
+같은 호스트의 서버 인증서를 교체한 뒤, 기존 연결과 새 연결에서 무엇이 보이는지 확인할 수 있다. Node.js 26.5.0의 TLS 서버에서 `setSecureContext()`로 일련번호 01인 인증서를 02로 바꿨다. 두 인증서는 같은 테스트 CA가 발급했고, 클라이언트는 호스트명과 인증서 체인을 검증했다.
+
+| 교체 뒤 클라이언트의 동작 | 확인한 TLS 1.3 상태 |
+|---|---|
+| 기존 연결로 데이터를 한 번 더 왕복 | 성공. 이 연결이 인증한 서버 인증서는 여전히 01 |
+| 새 연결로 전체 핸드셰이크 | 성공. 세션 재개 없이 새 인증서 02를 검증 |
+
+인증서 배포를 점검할 때는 새 핸드셰이크에서 받은 일련번호를 본다. 장수명 연결의 신원까지 다시 검증해야 한다면 드레이닝과 재연결 시점도 정한다. 세션 티켓 키 교체와 `KeyUpdate`는 각각 다른 키의 수명주기다.
 
 - Spring Boot 애플리케이션 서버(내장 Tomcat 등)에서 TLS를 직접 종단(termination)하는 구성도 가능하지만, 실무에서는 Nginx나 클라우드 로드밸런서(ALB 등)에서 TLS를 종단하고 내부망은 평문 HTTP로 통신하는 구조가 흔하다. 이 경우 TLS 핸드셰이크 비용은 엣지에서만 발생하고, 서버 자원은 애플리케이션 로직에 집중할 수 있다.
 - 중간 인증서가 빠지면 캐시나 인증기관 정보 접근(Authority Information Access, AIA)으로 체인을 완성하는 클라이언트만 성공할 수 있다. OpenJDK 25.0.2와 27.0.1.1의 기본 PKIX에서는 AIA `caIssuers` 조회가 꺼져 있으며, 켜더라도 `com.sun.security.allowedAIALocations`가 허용한 위치만 조회한다. 배포 서버가 리프와 신뢰 루트에 도달하는 데 필요한 중간 인증서를 함께 보내는지 빈 중간 인증서 캐시의 클라이언트로 확인한다.
@@ -84,10 +101,14 @@ TLS 1.3의 `KeyUpdate`는 기존 애플리케이션 트래픽 비밀에서 다�
 ## 심화 Q&A
 
 ### Q. TLS 1.3에서 클라이언트가 처음부터 key_share를 보내는데, 서버가 그 키 교환 방식을 지원하지 않으면 어떻게 되는가?
-인증서 기반 (EC)DHE 핸드셰이크에서는 클라이언트의 `supported_groups`와 서버의 허용 그룹에 공통 항목이 있어야 한다. 그 그룹의 key_share가 첫 ClientHello에 없으면 서버가 `HelloRetryRequest`로 해당 그룹을 선택하고 클라이언트가 새 key_share를 보낸다. 클라이언트가 애초에 지원한다고 알리지 않은 그룹을 서버가 임의로 요구하는 절차가 아니므로, 공통 그룹이 없으면 추가 왕복으로 복구하지 못하고 핸드셰이크가 실패한다. 따라서 지원 그룹 교집합과 처음 보낸 key_share를 나누어 확인한다. HRR이 필요한 경우에는 추가 왕복이 발생해 1-RTT 이득이 사라진다.
+인증서 기반 (EC)DHE에서 클라이언트의 `supported_groups`와 서버의 허용 목록에 공통 그룹이 있는지부터 확인한다. 공통 그룹이 없으면 핸드셰이크가 실패한다. 공통 그룹은 있지만 첫 ClientHello에 해당 `key_share`가 없으면, 서버가 `HelloRetryRequest`로 그룹을 지정한다. 클라이언트가 그 그룹의 키를 다시 보내므로 왕복이 한 번 늘어난다.
+
+재접속 중에도 `HelloRetryRequest`를 받으면 두 번째 ClientHello에서 `early_data`를 제거해야 한다. 처음 보낸 0-RTT 요청의 처리 여부는 따로 확인한다.
 
 ### Q. 순방향 비밀성(forward secrecy)은 TLS 1.3에서 언제 보장되고 언제 예외인가?
-TLS 1.2의 RSA 키교환 방식에서는 서버의 장기 개인키만 있으면 과거에 캡처해둔 모든 세션의 공유 비밀을 사후에 계산할 수 있어, 개인키 유출 시 과거 트래픽까지 복호화되는 위험이 있다. TLS 1.3의 인증서 기반 (EC)DHE handshake는 임시 타원곡선 또는 유한체 DH 키를 사용해 장기 인증 키 유출로부터 과거 트래픽을 보호한다. PSK와 (EC)DHE를 결합한 재개도 이 보호를 제공하지만, PSK-only 재개와 0-RTT early data에는 같은 보장이 없다.
+TLS 1.3의 인증서 기반 (EC)DHE와 PSK에 (EC)DHE를 결합한 재개는 임시 키 교환으로 순방향 비밀성을 제공한다. PSK-only 재개와 0-RTT 조기 데이터에는 같은 보장이 없다.
+
+인증서 기반 (EC)DHE에서 임시 타원곡선 또는 유한체 DH 키를 쓰면 장기 인증 키가 유출돼도 과거 트래픽이 보호된다. TLS 1.2의 RSA 키 교환에서는 서버의 장기 개인키가 유출되면 과거에 기록된 세션도 위험해진다.
 
 ### Q. 0-RTT의 재전송 공격 위험을 완화하기 위해 서버가 취할 수 있는 조치는 무엇인가?
 서버는 요청의 재생·재순서화가 데이터·권한·자원 사용에 미치는 영향을 확인해 재생 안전한 작업만 허용한다. GET이나 멱등 메서드라는 사실만으로 안전하지는 않다. 티켓 재사용 제한과 anti-replay 저장소를 적용할 때는 여러 서버·리전에서의 중복 수락 범위도 고려한다. HTTP 서버는 안전을 보장할 수 없으면 425 Too Early로 거부하고, 이를 받은 클라이언트는 early data 없이 재시도한다. 게이트웨이는 Early-Data 표식을 전파하고 원 서버가 early data를 안전하게 처리한다고 확인하지 않은 요청을 미리 전달하지 않는다. 중복 실행의 안전성을 입증하지 못하면 0-RTT를 비활성화한다.
@@ -102,12 +123,16 @@ ECH(Encrypted Client Hello)는 ClientHello의 민감한 부분(SNI 포함)을 �
 인증서 기반 전체 핸드셰이크에서는 서버가 `CertificateRequest`를 보내고, 적합한 인증서가 있는 클라이언트는 자신의 `Certificate`와 `CertificateVerify`를 `Finished` 전에 보낸다. 이 검증으로 인증서의 개인키 소유를 확인한다. 인증서를 필수로 요구하는 정책과 TLS 세션 재개 때의 인증 범위는 [[mTLS와 상호 인증]]을 참고한다.
 
 ## 관련 개념
-- [[HTTP 1.1과 HTTP 2 HTTP 3 비교]]
-- [[HTTP 메서드와 상태 코드]]
+- [HTTP 1.1과 HTTP 2 HTTP 3 비교](HTTP%201.1과%20HTTP%202%20HTTP%203%20비교.md)
+- [HTTP 메서드와 상태 코드](HTTP%20메서드와%20상태%20코드.md)
 
 ## 참고 자료
 
+- [Node.js 26.5.0 TLS 서버](https://nodejs.org/download/release/v26.5.0/docs/api/tls.html#serversetsecurecontextoptions) — 기존 연결을 중단하지 않고 새 서버 보안 컨텍스트 적용.
 - [RFC 8446: TLS 1.3](https://www.rfc-editor.org/rfc/rfc8446.html) — §4.1–4.2의 암호 스위트·서명·그룹 협상과 HelloRetryRequest, §4.4의 인증서 검증, §4.6.3·§7–8·부록 E.2의 KeyUpdate·키 파생·0-RTT.
 - [Java PKI Programmer's Guide](https://docs.oracle.com/en/java/javase/25/security/java-pki-programmers-guide.html#GUID-EB250086-0AC1-4D60-AE2A-FC7461374746__GUID-60E7054D-3704-4401-ABBF-852929BBFE59) — Java 25의 AIA `caIssuers` 기본값과 URI 허용 필터.
+- [RFC 5246: TLS 1.2 §7.3](https://www.rfc-editor.org/rfc/rfc5246.html#section-7.3) — 전체·축약 핸드셰이크의 메시지 흐름과 왕복 비교.
+- [RFC 7301 §3.2](https://www.rfc-editor.org/rfc/rfc7301.html#section-3.2) — 클라이언트의 ALPN 제안과 서버의 프로토콜 선택.
+- [RFC 7465: Prohibiting RC4 Cipher Suites](https://www.rfc-editor.org/rfc/rfc7465.html) — TLS의 RC4 암호 스위트 금지.
 - [RFC 9849: TLS Encrypted Client Hello](https://www.rfc-editor.org/rfc/rfc9849.html) — ECH의 ClientHelloInner/Outer 구조.
 - [RFC 8470: Using Early Data in HTTP](https://www.rfc-editor.org/rfc/rfc8470.html) — 재생 안전성·425.

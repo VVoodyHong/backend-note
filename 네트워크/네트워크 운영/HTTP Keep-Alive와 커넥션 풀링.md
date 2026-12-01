@@ -16,15 +16,18 @@ HTTP 지속 연결(persistent connection, Keep-Alive)은 한 TCP 연결에 여�
 ### 연결 재사용 흐름
 ```mermaid
 sequenceDiagram
+    accTitle: HTTP/1.1 요청 세 개가 한 연결을 재사용하는 조건
+    accDescr: 처음에는 연결 C1을 만들고 응답 본문을 읽은 뒤 풀에 반납한다. 다음 요청도 C1을 빌릴 수 있다. 서버가 유휴 연결을 종료하면 이후 대여에서는 그 종료가 반영됐는지에 따라 결과가 달라진다.
     participant C as 클라이언트
     participant S as 서버
-    Note over C,S: 최초 요청 - 커넥션 없음
-    C->>S: TCP Handshake (+ TLS Handshake)
+    Note over C,S: 첫 요청 전에 재사용할 연결이 없음
+    C->>S: 새 연결 C1 수립 (TCP와 필요 시 TLS)
     C->>S: HTTP Request #1
     S-->>C: HTTP Response #1
     Note over C: 본문을 다 읽고 연결 C1을 풀에 반납
     C->>S: HTTP Request #2 (풀에서 다시 빌린 C1)
     S-->>C: HTTP Response #2
+    Note over C: 본문을 다 읽고 C1을 다시 반납
     C->>S: HTTP Request #3 (같은 커넥션)
     S-->>C: HTTP Response #3
     Note over C,S: 예를 들어 서버 유휴 제한에 도달
@@ -36,9 +39,17 @@ sequenceDiagram
 
 ### HTTP/1.1 연결을 풀에 반환할 수 있는 조건
 
-같은 연결에서 다음 메시지의 시작점을 판별하려면 앞선 메시지의 끝을 알 수 있어야 한다. RFC 9112 §9.3에 따라 HTTP/1.1 클라이언트는 재사용 전에 응답 본문 전체를 읽어야 한다. 서버도 요청 본문을 끝까지 읽거나 응답 뒤 연결을 닫는다. 연결 종료로만 본문의 끝을 알리는 메시지는 해당 연결을 다시 사용할 수 없다.
+같은 연결에서 다음 메시지의 시작점을 판별하려면 앞선 메시지의 끝을 알 수 있어야 한다. RFC 9112 §9.3에 따라 HTTP/1.1 클라이언트는 재사용 전에 응답 본문 전체를 읽어야 한다. 서버도 요청 본문을 끝까지 읽거나 응답 뒤 연결을 닫는다. 연결을 재사용하려면 본문이 끝났는지와 연결을 계속 사용할 수 있는지를 모두 확인한다. 예를 들어 서버가 본문이 있는 200을 보낼 때 다음 세 경로가 갈린다.
 
-파일 다운로드나 스트리밍 응답을 중간에 포기한 경로에서는 클라이언트가 남은 바이트를 소비하는지, 연결을 종료하는지 확인한다. 본문을 끝까지 소비하던 정상 경로와 중간 취소가 같은 풀 동작을 한다고 가정하면 실패 상황에서 새 연결이 급증한 원인을 놓칠 수 있다.
+| 응답의 본문 경계 | 다음 요청 |
+|---|---|
+| `Content-Length`만 있고 끝까지 읽음 | 같은 연결 사용 가능 |
+| 서버가 닫을 때까지 읽어야 끝을 알 수 있음 | 다음 연결을 새로 열어야 함 |
+| 길이는 있지만 `Connection: close`도 있음 | 다음 연결을 새로 열어야 함 |
+
+같은 서버로 연결을 하나만 여는 Reactor Netty 1.4.0의 HTTP/1.1 풀에서 다운로드 직후 `GET /ping`을 보냈다. 정상 경로에서는 `ABCD`를 모두 읽고 다음 요청이 기존 TCP 연결로 갔다. 본문 `AB`까지만 읽고 시간 초과로 구독을 취소한 경로에서는 다음 요청이 새 TCP 연결로 갔다. 서버가 기록한 두 요청의 원격 포트로 재사용 여부를 확인했다.
+
+이 관찰은 읽지 않은 청크가 남은 HTTP/1.1 연결에 해당한다. 클라이언트가 상태 200을 받았는데도 파일이 불완전했던 이유는 [[HTTP 호출 타임아웃과 재시도 예산#200을 받은 뒤 다운로드가 시간 초과로 끝나는 경우|본문 완료와 시간 초과]]에서 볼 수 있다.
 
 ### 서버/클라이언트 측 파라미터
 | 계층 | 설정 항목 | 의미 |
@@ -78,11 +89,29 @@ Apache HttpClient5나 OkHttp 같은 동기 클라이언트도 동일한 개념(`
   - 풀에서 커넥션을 꺼낼 때 살아있는지 검증(validate-on-borrow)하지 않으면, 이미 서버가 닫은 죽은 커넥션을 재사용하려다 요청이 실패한다.
   - 커넥션 풀 크기를 무작정 키우면 서버 측 연결·파일 디스크립터·버퍼 사용량과 실제 동시 요청 부하가 늘어나 오히려 서버가 자원 고갈로 무너질 수 있다. 풀 크기는 "호출 대상 서버가 감당 가능한 동시 연결 수"를 기준으로 정해야 한다.
   - 톰캣(Tomcat) 등 WAS의 `maxKeepAliveRequests`를 넘겨서까지 커넥션을 재사용하려는 클라이언트가 갑작스러운 연결 종료를 자주 겪는 경우, 원인 파악 없이 재시도 로직만 늘리는 미봉책으로 대응하는 경우가 흔하다.
-- **관련 설정/튜닝 포인트**: Tomcat `server.tomcat.keep-alive-timeout`, `server.tomcat.max-keep-alive-requests`, Reactor Netty `ConnectionProvider`의 `maxConnections`/`maxIdleTime`/`maxLifeTime`/`pendingAcquireTimeout`, Apache HttpClient5의 `PoolingHttpClientConnectionManager`.
+- Tomcat 서버의 유휴 연결 대기와 연결당 최대 요청 수는 아래 두 설정으로 조정한다. 클라이언트의 연결 상한과는 다른 값이다.
+
+  ```properties
+  server.tomcat.keep-alive-timeout=30s
+  server.tomcat.max-keep-alive-requests=100
+  ```
+
+  Reactor Netty의 `ConnectionProvider`에서는 `maxConnections`가 연결 수, `maxIdleTime`이 유휴 시간, `maxLifeTime`이 연결 수명, `pendingAcquireTimeout`이 대기열 시간에 대응한다. Apache HttpClient 5는 `PoolingHttpClientConnectionManager`에서 풀을 구성한다.
 
 ### 풀 수명과 요청 timeout을 구분한다
 
 위 예제의 `pendingAcquireTimeout`은 풀 획득 대기만 제한하며, `maxIdleTime`·`maxLifeTime`은 진행 중 요청의 강제 취소 기한이 아니다. Reactor Netty 1.3.8의 `responseTimeout`도 요청 전송 후 **네트워크 읽기 사이의 최대 간격**을 제한하므로, 데이터가 계속 도착하면 전체 응답 수신은 더 오래 걸릴 수 있다. 호출 전체 제한과 재시도 시 남은 시간 전달은 [[HTTP 호출 타임아웃과 재시도 예산]]을 참고한다.
+
+Reactor Netty 1.3.8과 1.4.0의 HTTP/1.1 풀에서 연결 상한과 대기열 상한을 각각 1로 두었다고 하자. 첫 요청이 연결을 점유하고 두 번째 요청이 대기열에 들어간 직후, 세 번째 요청이 도착한다.
+
+| 요청 | 연결을 얻는 단계의 결과 |
+|---|---|
+| 두 번째 | 대기열에 들어간 뒤 `pendingAcquireTimeout`이 지나면 실패 |
+| 세 번째 | `pendingAcquireMaxCount`에 도달해 대기열에 들어가기 전에 실패 |
+
+첫 요청이 헤더를 받은 뒤에도 응답 본문이 끝나지 않으면 연결을 계속 점유할 수 있다. [[WebClient와 RestTemplate#응답 헤더가 왔는데 다음 요청은 왜 연결을 기다릴까?|본문 소비·해제와 연결 대기]]
+
+두 실패 모두 서버로 HTTP 요청을 보내기 전에 일어난다. 서버가 보낸 오류 상태와 구별하려면 호출 측의 풀 획득 오류와 서버에 도달한 요청 수를 함께 확인한다.
 
 ### Go HTTP/1.1 연결의 반환과 재시도
 
@@ -99,33 +128,55 @@ ALB의 HTTP/2 PING은 idle timeout을 갱신하지 않는다. 따라서 keepaliv
 ## 심화 Q&A
 
 ### Q. 클라이언트의 커넥션 풀 유휴 시간이 서버의 Keep-Alive 타임아웃보다 길면 왜 위험한가?
-A. 서버는 자신의 타임아웃 시점에 도달하면 유휴 상태로 판단한 TCP 연결을 닫는다(FIN 전송). 이벤트 기반 클라이언트는 FIN을 감지해 풀에서 제거할 수 있지만, 종료와 재사용이 경쟁하거나 중간 장비가 조용히 상태를 버리면 다음 요청 시점에 그 커넥션을 여전히 유효하다고 믿고 재사용을 시도한다. 이 타이밍에 마침 서버가 막 연결을 닫았다면 클라이언트는 요청을 보내다가 `Connection reset` 오류를 받는 경쟁 조건(race condition)이 발생한다. 이 문제는 트래픽이 적어 유휴 시간이 자주 타임아웃에 걸리는 새벽 시간대에 간헐적으로 나타나는 경우가 많아 재현이 어렵고, 원인을 놓치기 쉽다.
+A. 서버가 유휴 연결을 30초 뒤에 닫고 클라이언트 풀은 60초까지 빌려준다고 하자. 클라이언트가 서버의 FIN을 처리했다면 그 연결을 풀에서 제거하고 새 연결을 연다. 서버 종료와 풀 대여가 겹치거나 중간 장비가 알림 없이 상태를 지우면, 풀에서 꺼낸 뒤 처음 쓰거나 읽을 때 실패할 수 있다.
 
-### Q. Keep-Alive를 통한 커넥션 재사용과 HTTP/2의 멀티플렉싱은 근본적으로 무엇이 다른가?
-A. 파이프라이닝을 사용하지 않는 HTTP/1.1 클라이언트는 같은 커넥션을 순차 재사용하므로 여러 요청을 동시에 진행하려면 연결을 여러 개 사용한다. HTTP/1.1도 파이프라이닝으로 응답을 기다리지 않고 여러 요청을 보낼 수 있지만, 응답은 요청 순서를 따라야 한다. HTTP/2는 하나의 TCP 커넥션 안에 여러 논리적 스트림을 만들어 요청/응답을 동시에 인터리빙(interleaving)해서 보낼 수 있어, 애초에 호스트당 커넥션을 여러 개 열 필요성 자체를 줄인다. 다만 HTTP/2는 여전히 하나의 TCP 커넥션에 의존하므로, TCP 계층에서 패킷 유실이 발생하면 그 커넥션의 모든 스트림이 함께 지연되는 전송 계층 HOL Blocking은 남아있고, 이는 HTTP/3(QUIC)에서야 스트림별 순서 전달로 완화된다. 연결 수준 혼잡 제어의 영향은 공유한다.
+이때 클라이언트가 확인한 것은 연결 오류다. 이미 전송한 요청의 처리 여부까지 알아낸 것은 아니므로, 자동 재시도 가능 여부는 요청의 멱등성·본문 재전송 가능성을 함께 본다.
+
+### Q. 다운로드 하나를 취소하면 그 TCP 연결도 끝나는가?
+
+연결 상한을 1로 둔 Reactor Netty 1.4.0 클라이언트에서 `/export`가 `AB`를 보낸 뒤 나머지 본문을 보류했다. 이 상태로 `/ping`을 호출하고, 이어서 다운로드를 취소한 뒤 `/ping`을 다시 호출했다.
+
+| 클라이언트가 한 일 | HTTP/1.1 순차 재사용 | HTTP/2 멀티플렉싱 |
+|---|---|---|
+| 다운로드 중 `/ping` | 풀에서 450ms 대기 후 실패. 서버 도착 0건 | 같은 TCP 연결의 다른 스트림에서 성공 |
+| 다운로드 취소 뒤 `/ping` | 새 TCP 연결에서 성공 | 기존 TCP 연결에서 성공 |
+
+두 경우 모두 서버의 다운로드 Publisher가 취소 신호를 받았다. HTTP/2는 개별 스트림을 `RST_STREAM`으로 종료할 수 있어 정상인 다른 스트림까지 닫을 필요가 없다. 실험은 평문 HTTP/2(H2C)를 직접 선택했고, 서버의 스트림 채널과 원격 포트로 같은 TCP 연결인지 확인했다.
+
+HTTP/1.1 열은 파이프라이닝을 쓰지 않은 풀의 결과다. HTTP/1.1 파이프라이닝은 응답 전 다음 요청을 보낼 수 있지만 응답 순서를 지켜야 한다. 한 TCP 연결에서 패킷을 잃었을 때 여러 HTTP/2 스트림이 함께 지연되는 이유는 [[HTTP 1.1과 HTTP 2 HTTP 3 비교#HOL 블로킹의 위치 차이|유실 구간과 스트림별 전달]]에서 다룬다.
 
 ### Q. 커넥션 풀 크기를 과도하게 크게 잡으면 어떤 부작용이 생기는가?
 A. 클라이언트가 열 수 있는 커넥션이 늘어난 만큼 대상 서버의 파일 디스크립터·연결 상태·버퍼 메모리 사용량이 늘어난다. Tomcat NIO/NIO2처럼 다음 요청을 비동기로 기다리는 서버는 idle 연결마다 전용 요청 스레드를 하나씩 점유하지 않는다. 연결 상한과 실제 요청 처리 스레드 상한을 구분해야 한다. 다수의 클라이언트 인스턴스가 동시에 풀을 최대치까지 채우면, 개별 클라이언트는 여유로워 보여도 서버 전체 관점에서는 동시 연결 수가 감당 범위를 넘어서 오히려 응답 지연이나 연결 거부가 발생할 수 있다. 풀 크기는 클라이언트의 처리량 목표뿐 아니라 서버가 감당 가능한 총 동시 연결 예산을 함께 고려해 정해야 한다.
 
-### Q. 커넥션 풀에서 꺼낸 연결의 유효성을 검증하지 않으면 어떤 문제가 발생하고, 어떻게 방지하는가?
-A. 서버가 유휴 타임아웃이나 재시작 등으로 이미 닫아버린 커넥션이 풀에 그대로 남아있다가 다음 요청에 재사용되면, 요청 전송 시점에야 연결이 끊겼다는 것이 드러나 예외가 발생한다. 이를 막으려면 풀에서 커넥션을 꺼낼 때 가볍게 생존 여부를 확인(validate-on-borrow)하거나, `maxIdleTime`을 서버 타임아웃보다 여유 있게 짧게 잡아 애초에 죽은 커넥션이 풀에 남아있을 가능성 자체를 줄이는 방법을 함께 쓴다. 검증 자체에도 약간의 오버헤드가 있으므로 트레이드오프를 고려해 검증 주기를 둔다.
+### Q. 풀에서 대여할 때 연결을 검사해도 다음 요청이 실패할 수 있는가?
+
+그렇다. 로컬 HTTP/1.1 소켓에서 첫 GET의 200 응답과 본문을 모두 읽었다. 연결을 다시 쓰기 직전에 검사했을 때 읽을 데이터나 EOF가 없었다. **검사 직후** 서버가 그 연결을 닫도록 한 뒤 두 번째 GET을 보냈다.
+
+| 관찰 위치 | 이 실행에서 본 결과 |
+|---|---|
+| 클라이언트 쓰기 | 요청 바이트 쓰기가 정상 반환 |
+| 클라이언트 읽기 | 응답 상태 줄 없이 EOF |
+| 서버가 읽은 요청 | 첫 번째 GET 한 건 |
+
+대여 전 검사는 이미 드러난 종료를 걸러낸다. 검사 뒤 도착한 FIN까지 예측할 수는 없다. 풀의 유휴 한도를 짧게 두면 오래된 연결을 다시 고를 가능성이 줄어든다. 재시도 여부는 쓰기 함수의 반환값과 별도로 요청의 멱등성·본문 재전송 가능성을 보고 정한다.
 
 ### Q. 리버스 프록시나 로드밸런서가 중간에 있을 때 Keep-Alive 타임아웃을 어떻게 정합시켜야 하는가?
 A. 각 TCP 구간별로 풀을 소유한 호출 측의 maxIdleTime을 맞은편 서버와 중간 장비의 idle timeout보다 짧게 둔다. 프록시의 downstream 수신 timeout과 upstream 풀 timeout은 다른 설정이다. 프록시가 유휴 upstream 연결을 먼저 정상 회수하는 것은 오류가 아니며, 전체 계층에 하나의 대소 관계를 강제할 필요가 없다. 검사 직후 종료될 경쟁 조건은 남으므로 멱등성에 맞는 제한적 재시도가 필요하다.
 
 ### Q. 커넥션 풀의 반환 전략으로 FIFO 대신 LIFO를 쓰면 어떤 이점이 있는가?
-A. FIFO(First In First Out)는 가장 오래 쉰 커넥션을 우선 재사용해 풀 내 모든 커넥션이 고르게 순환되지만, 트래픽이 적은 시간대에는 필요 이상으로 많은 커넥션이 계속 활성 상태로 유지되는 경향이 있다. LIFO(Last In First Out)는 가장 최근에 반환된 커넥션을 먼저 재사용해 특정 커넥션 일부만 반복적으로 쓰이게 되고, 나머지는 유휴 타임아웃에 의해 자연스럽게 정리되어 유휴 커넥션 수를 줄이는 효과가 있다. 트래픽 패턴이 버스트성이라면 LIFO가 전체 커넥션 수를 더 적게 유지하면서도 필요할 때 빠르게 대응할 수 있다.
+A. LIFO(Last In First Out)는 방금 반환된 연결부터 다시 쓰므로 트래픽이 줄면 덜 쓰는 연결이 유휴 타임아웃으로 정리되기 쉽다. 버스트 사이에 유휴 연결 수를 줄이는 데 유리하다. FIFO(First In First Out)는 가장 오래 쉰 연결부터 다시 쓰므로 풀을 고르게 순환하지만, 트래픽이 적을 때도 더 많은 연결의 유휴 시간이 초기화될 수 있다.
 
 ## 관련 개념
-- [[리버스 프록시]]
-- [[TCP 신뢰성 보장 메커니즘]]
-- [[HTTP 1.1과 HTTP 2 HTTP 3 비교]]
-- [[3-way handshake와 4-way handshake]]
+- [리버스 프록시](../DNS와%20로드밸런싱/리버스%20프록시.md)
+- [TCP 신뢰성 보장 메커니즘](../TCP와%20UDP/TCP%20신뢰성%20보장%20메커니즘.md)
+- [HTTP 1.1과 HTTP 2 HTTP 3 비교](../HTTP와%20HTTPS/HTTP%201.1과%20HTTP%202%20HTTP%203%20비교.md)
+- [3-way handshake와 4-way handshake](../네트워크%20기초/3-way%20handshake와%204-way%20handshake.md)
 
 ## 참고 자료
 
-- [RFC 9112 §9.3–9.3.2](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.3) — 지속 연결의 메시지 경계·본문 전체 소비와 파이프라이닝 응답 순서.
-- [Go 1.27 Release Notes](https://go.dev/doc/go1.27#nethttp) — Go 1.27의 HTTP/1 응답 본문 닫기 후 자동 읽기.
+- [RFC 9112 §9.5](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.5) — 유휴 연결을 양쪽에서 비동기적으로 닫을 수 있는 시점.
+- [RFC 9112 §6·§9.3](https://www.rfc-editor.org/rfc/rfc9112.html#section-9.3) — 메시지 길이 결정, 종료 신호·본문 전체 소비와 파이프라이닝 응답 순서.
+- [Go 1.27 Release Notes](https://go.dev/doc/go1.27#nethttppkgnethttp) — Go 1.27의 HTTP/1 응답 본문 닫기 후 자동 읽기.
 - [Go 1.27.4 `net/http.Transport`](https://pkg.go.dev/net/http@go1.27.4#Transport) — 재사용 연결의 자동 재시도와 `GetBody`, 멱등성 키 표시.
 - [Go 1.27.4 HTTP 전송 소스](https://github.com/golang/go/blob/go1.27.4/src/net/http/transport.go) — 응답 본문 자동 읽기의 시간·크기와 `Content-Length` 조건.
 - [Reactor Netty 1.3.8 HTTP Client](https://projectreactor.io/docs/netty/1.3.8/reference/http-client.html) — shared pool 500/1000·custom provider·eviction 및 응답·풀·연결·TLS 타임아웃.
@@ -133,3 +184,4 @@ A. FIFO(First In First Out)는 가장 오래 쉰 커넥션을 우선 재사용�
 - [Tomcat 11.0.26 HTTP Connector](https://tomcat.apache.org/tomcat-11.0-doc/config/http.html) — Tomcat 11.0.26 NIO/NIO2의 다음 요청 대기·maxConnections/maxThreads 구분.
 - [AWS ALB attributes](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/edit-load-balancer-attributes.html) — idle timeout/client keepalive duration·기존 연결 값 유지·HTTP/2 PING·정상 종료.
 - [v1.3.8 HttpClient 고정 소스](https://raw.githubusercontent.com/reactor/reactor-netty/v1.3.8/reactor-netty-http/src/main/java/reactor/netty/http/client/HttpClient.java) — v1.3.8의 responseTimeout 읽기 간격·설치/제거 시점.
+- [Reactor Netty 1.4.0 ConnectionProvider](https://github.com/reactor/reactor-netty/blob/v1.4.0/reactor-netty-core/src/main/java/reactor/netty/resources/ConnectionProvider.java) — 풀 하나의 연결 상한, 획득 대기열 길이와 제한 시간.

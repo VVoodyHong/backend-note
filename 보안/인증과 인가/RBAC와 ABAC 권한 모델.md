@@ -14,40 +14,36 @@ ABAC(Attribute-Based Access Control, 속성 기반 접근 제어)는 사용자, 
 
 ## 동작 원리 / 구조
 
+### 지출을 승인할 역할과 조건
+
 ```mermaid
-graph LR
-    subgraph RBAC
-        U1[User] --> R1[Role: MANAGER]
-        R1 --> P1[Permission: approve_expense]
-        R1 --> P2[Permission: view_report]
-    end
-    subgraph ABAC
-        U2[User attrs: dept=finance, level=3] -->|정책 평가| PDP[Policy Decision Point]
-        Res[Resource attrs: type=invoice, classification=internal] --> PDP
-        Env[Env attrs: time=업무시간, ip=사내망] --> PDP
-        PDP -->|Permit/Deny| Action[Action: read/approve]
-    end
+flowchart TB
+    accTitle: 재무팀 관리자의 지출 승인을 판정하는 순서
+    accDescr: 역할에 승인 권한이 있어야 부서·금액·시간 검사를 진행한다. 모든 조건을 만족한 요청만 서비스가 승인 작업으로 넘긴다.
+    R["재무팀 MANAGER<br/>지출 승인 요청"] --> RB{"역할에<br/>승인 권한이 있나?"}
+    RB -->|아니요| X["거절"]
+    RB -->|예| AB{"같은 부서 · 한도 이내<br/>09:00 ≤ 시각 < 18:00?"}
+    AB -->|예| A["승인 작업 실행"]
+    AB -->|아니요| X
 ```
 
-RBAC는 보통 `User`, `Role`, `Permission`, 그리고 이들을 잇는 매핑 테이블(`user_role`, `role_permission`)로 모델링한다. Spring Security에서는 `GrantedAuthority`(역할/권한 문자열)를 `Authentication` 객체에 담고, `@PreAuthorize("hasRole('ADMIN')")` 또는 `.requestMatchers(...).hasRole("ADMIN")` 형태로 선언적으로 검사한다.
+누가 어떤 동작을 할 수 있는지는 사용자(`User`)와 역할(`Role`), 역할과 권한(`Permission`)을 잇는 매핑으로 표현할 수 있다. 예를 들어 지출 승인 역할은 `MANAGER`다. Spring Security의 기본 역할 접두사에서 `hasRole('MANAGER')`는 인증 객체에 담긴 `GrantedAuthority` 중 `ROLE_MANAGER`가 있는지 검사한다.
+
+**이 지출을 지금 승인할 수 있는가?** 역할만으로 결정되지 않는 부서·금액·시각은 별도 정책으로 평가한다. 다음은 `approveExpense` 메서드에 붙이는 선언이다. 앞 조건은 역할을, 뒤 조건은 해당 지출의 속성을 검사한다.
 
 ```java
-@PreAuthorize("hasRole('MANAGER')")
-public void approveExpense(Long expenseId) { ... }
+@PreAuthorize("hasRole('MANAGER') and " +
+        "@expensePolicy.canApprove(authentication, #expenseId)")
 ```
 
-ABAC는 규칙을 정책 엔진(Policy Decision Point, PDP)에 위임하는 구조가 일반적이다. 요청이 들어오면 PDP가 주체(subject)·자원(resource)·행위(action)·환경(environment) 속성을 모아 정책과 대조해 Permit/Deny를 반환한다. Spring Security에서는 `@PreAuthorize`의 SpEL 표현식에 커스텀 빈 메서드를 호출하는 방식으로 제한적 ABAC를 구현하거나, OPA(Open Policy Agent)/AWS Cedar 같은 외부 정책 엔진과 연동해 정책을 코드와 분리하기도 한다.
+정책 결정 지점(Policy Decision Point, PDP)은 주체·자원·행위·환경을 대조한다. 여기서는 `expensePolicy` 빈이 로컬에서 판단한다. OPA(Open Policy Agent)나 Cedar를 사용해 정책을 애플리케이션 밖에서 정의할 수도 있다.
 
 ```java
-@PreAuthorize("@expensePolicy.canApprove(authentication, #expenseId)")
-public void approveExpense(Long expenseId) { ... }
-```
-
-```java
-// ABAC 스타일 정책 평가 예시
+// 단일 테넌트 예시. 요청자는 서버가 인증한 주체로 조회한다.
 public boolean canApprove(Authentication auth, Long expenseId) {
     UserAttributes user = attributeService.getUser(auth.getName());
-    Expense expense = expenseRepository.findById(expenseId).orElseThrow();
+    Expense expense = expenseRepository.findById(expenseId)
+            .orElseThrow();
     boolean sameDept = user.getDept() != null
             && user.getDept().equals(expense.getDept());
     boolean withinLimit = expense.getAmount() <= user.getApprovalLimit();
@@ -58,25 +54,39 @@ public boolean canApprove(Authentication auth, Long expenseId) {
 }
 ```
 
-RBAC를 확장한 중간 형태로 RBAC에 계층(role hierarchy)을 두거나(ADMIN이 MANAGER 권한을 포함), 리소스 소유권 조건을 얹은 형태(예: "자신이 작성한 글만 수정 가능")를 실무에서는 흔히 "RBAC + ownership check"로 부르며, 이는 순수 RBAC와 ABAC의 중간 지점이다.
+역할 계층으로 `ADMIN`이 `MANAGER`의 권한을 상속하게 해도, 대상 지출의 부서와 금액이 맞는지는 별도로 확인해야 한다. “내가 작성한 글만 수정”처럼 리소스 소유권을 함께 보는 설계에서도 역할 판정 뒤 대상의 관계를 검사한다. 예제의 금액과 한도는 같은 통화의 정수 최소 단위다.
 
-예제는 @EnableMethodSecurity와 expensePolicy 빈 등록, 인증된 주체를 전제로 한다. `#expenseId`처럼 이름으로 인자를 참조하려면 `-parameters` 컴파일이나 `@P("expenseId")` 등 이름을 제공하는 설정이 필요하며, 상세 조건은 [[Method Security와 CSRF 방어]]를 참고한다. 금액 비교는 동일 통화의 정수 최소 단위 등 명확한 타입을 사용한다. 인가 실패·속성 조회 오류는 기본 거부하고, 검사 후 실행 사이에 소유권·금액이 바뀌는 TOCTOU를 막으려면 동일 트랜잭션·잠금 또는 조건부 갱신을 사용한다. 테넌트 조건은 리소스 조회 단계에도 적용한다.
+예제는 인증된 주체, `@EnableMethodSecurity`, `expensePolicy` 빈을 전제로 한다. SpEL에서 `#expenseId`를 찾으려면 `-parameters`로 컴파일하거나 `@P("expenseId")` 등으로 인자 이름을 제공한다. [[Method Security와 CSRF 방어]]
 
 ## 실무 관점
-- **선택 기준**: 조직 구조가 비교적 고정적이고 권한 종류가 수십 개 이내면 RBAC로 충분하며 감사와 설명이 쉽다. 권한 조건이 리소스 상태·시간·위치 등 동적 변수에 따라 달라지면(멀티테넌시, 세밀한 데이터 접근 제어) ABAC가 필요해진다. 실무에서는 대부분 RBAC를 기본 골격으로 하고, 예외적인 세밀한 규칙만 ABAC 성격의 정책으로 얹는 하이브리드가 흔하다.
+
+- **정책 선택**은 권한 개수보다 판단에 필요한 정보에 달려 있다. 지출 승인 권한을 직무에 부여하는 데는 RBAC가 맞는다. 결재 시각이나 지출 금액까지 봐야 한다면 그 부분을 속성 정책에 둔다. 사용자·지출 속성을 확인할 수 없으면 승인을 거부한다.
 - **역할 폭발(Role Explosion)**: RBAC만으로 세밀한 조건(부서별+지역별+금액별 등)을 표현하려다 역할 조합이 기하급수적으로 늘어나는 문제가 생긴다. 역할 조합이 많아져 검토와 변경 추적이 어려워지면, 이 시점이 ABAC 도입을 검토할 신호다.
-- **권한 캐싱과 지연 반영**: 권한 정보를 매 요청마다 DB에서 조회하면 비용이 크므로 캐싱(세션, 토큰 클레임, Redis 등)하는 경우가 많은데, 이 경우 권한 변경(강등, 계정 정지)이 즉시 반영되지 않는 문제가 생긴다. 캐시 TTL을 짧게 유지하거나 변경 시 강제 무효화(invalidate) 훅을 두어야 한다.
+- **권한 변경의 반영 시점**. 세션·토큰·Redis에 남은 역할은 강등 전에 읽은 값일 수 있다. 오래된 권한으로 승인을 허용할 수 있는 기간을 정하고, 즉시 철회할 작업은 승인 시점에 다시 검사한다.
 - **최소 권한 원칙(Principle of Least Privilege)**: 기본 역할에 필요 이상의 권한을 몰아주는 실수가 잦다. 특히 초기 개발 편의를 위해 ADMIN 역할을 테스트/운영 계정에 남겨두는 것이 흔한 사고 패턴이다.
 - **감사 로그**: 인가 실패/성공 이력을 남기지 않으면 사고 발생 시 원인 추적이 불가능하다. 특히 ABAC처럼 판단 근거가 복잡한 모델일수록 "왜 허용/거부되었는지" 정책 평가 로그를 남기는 것이 중요하다.
 
 ### 역할은 같지만 요청 조건이 달라지는 경우
 
-두 모델을 비교하기 위해 승인 권한이 있는 `MANAGER` 역할을 유지하고 접속 시간만 바꿔 보자. 역할 정책에는 승인 권한만 설정했다. 속성 정책은 재무팀·사내용 청구서·사내망에 더해 업무 시간인지도 확인한다고 가정한다.
+위 Java 예제와 같이 요청자와 같은 부서의 지출 결재를 처리하고, 금액은 그 사람의 승인 한도 이내라고 하자. `MANAGER` 역할·금액·부서를 고정하고 정책 시간대의 시각만 바꾼다. 표의 오른쪽 열은 역할과 속성 조건을 모두 요구하는 구성이다.
 
 | 요청 | 역할과 권한만 평가 | 위 속성 정책도 평가 |
 |---|---|---|
-| 업무 시간에 같은 청구서 승인 | 허용 | 허용 |
-| 업무 시간 이후에 같은 청구서 승인 | 허용 | 거부 |
+| 17:59에 같은 지출 승인 | 허용 | 허용 |
+| 18:00에 같은 지출 승인 | 허용 | 거부. 코드가 18:00 직전까지만 허용 |
+
+### 승인하기 전에 금액이 달라지면?
+
+승인 한도가 100인 관리자가 지출 42번을 열었다. 금액이 90이고 행 버전이 3이면 정책은 허용한다. 그런데 승인 내용을 저장하기 전에 다른 요청이 금액을 120으로 바꿔 버전을 4로 올렸다. 이제 승인 저장을 시도한다.
+
+<details>
+<summary>금액 90을 승인한 뒤 120으로 바뀌었다. 버전 3을 조건으로 저장하면 어떻게 될까?</summary>
+
+허용은 버전 3의 금액 90에 대한 결과다. 승인 저장 시 테넌트·지출 ID·대기 상태·버전 3을 함께 조건으로 걸면 갱신되는 행은 0개다. 서비스는 현재 금액과 권한을 다시 읽고 판단한다. 같은 ID가 다른 테넌트에도 있다면 조회와 갱신 양쪽을 인증한 테넌트로 제한한다.
+
+</details>
+
+이 조건부 갱신은 금액처럼 판단에 사용한 행 속성이 바뀔 때마다 버전도 올라간다는 전제가 있다. 다른 방법은 같은 트랜잭션에서 대상 행을 잠그고 최신 속성을 확인한 뒤 승인하는 것이다. 관리자의 한도·역할이나 정책 버전은 별도로 바뀔 수 있으므로 그 변경의 반영 시점도 정한다.
 
 ### 정책 판단 결과를 캐시할 때의 경계
 
@@ -103,21 +113,22 @@ A. 코드에 흩어 두면 초기 구현이 빠르고 별도 인프라가 필요
 ### Q. RBAC 환경에서 권한 상승(privilege escalation) 취약점이 흔히 발생하는 지점은 어디인가?
 A. 프런트엔드에서만 역할별 UI를 숨기고 서버 API 엔드포인트에는 역할 검사를 누락하는 경우, 클라이언트가 요청을 직접 조작해 권한 없는 API를 호출할 수 있다. 또한 역할을 클라이언트가 보낸 요청 파라미터(JWT 클레임 등)에서 그대로 신뢰하고 서버 측 재검증을 생략하면, 토큰을 조작해 역할을 위조하는 공격에 노출된다. 모든 인가 판단은 반드시 서버 측에서, 신뢰할 수 있는 소스(DB 조회 또는 서명 검증된 클레임)로 수행해야 한다.
 
-### Q. 멀티테넌시(multi-tenancy) 환경에서 RBAC만으로는 부족한 이유는?
-A. RBAC는 "이 역할이 이 종류의 리소스에 접근 가능한가"는 표현하지만 "어느 테넌트(조직/고객사) 소속 리소스인가"까지는 자연스럽게 표현하지 못한다. 테넌트 ID를 속성으로 취급해 "요청자의 테넌트와 리소스의 테넌트가 일치해야 한다"는 조건을 ABAC 스타일로 추가해야, 같은 MANAGER 역할이라도 다른 테넌트의 데이터에는 접근하지 못하게 막을 수 있다.
+### Q. 두 테넌트에 같은 MANAGER 역할이 있으면 어디까지 승인할 수 있는가?
+A. 테넌트 A에서 부여한 `MANAGER`만으로 B의 지출까지 승인할 수 있게 해서는 안 된다. Apache Casbin의 도메인별 RBAC처럼 역할 할당을 테넌트에 묶고 대상 테넌트에서의 권한을 검사할 수 있다. 역할을 전역으로 관리한다면 요청자와 지출의 테넌트가 일치하는지도 정책에서 검사해야 한다.
 
 ### Q. 권한 변경을 즉시 반영해야 하는 요구사항과 성능(캐싱) 요구사항이 충돌할 때 어떻게 절충하는가?
 A. 매 요청마다 DB에서 권한을 조회하면 정확하지만 지연시간과 DB 부하가 커지고, 캐시나 토큰 클레임에 권한을 굳혀두면 빠르지만 변경 반영이 늦다. 일반적인 절충안은 민감한 작업(결제 승인, 계정 정지 해제 등)만 실시간 DB 조회로 재검증하고, 나머지 일반 요청은 짧은 TTL 캐시나 짧은 만료의 토큰 클레임을 신뢰하는 이원화 전략이다.
 
 ## 관련 개념
-- [[세션 기반 인증과 토큰 기반 인증 비교]]
-- [[Security Filter Chain]]
-- [[SSO와 SAML과 OIDC]]
-- [[JWT 인증]]
+- [세션 기반 인증과 토큰 기반 인증 비교](세션%20기반%20인증과%20토큰%20기반%20인증%20비교.md)
+- [Security Filter Chain](../../Spring/Spring%20Security/Security%20Filter%20Chain.md)
+- [SSO와 SAML과 OIDC](SSO와%20SAML과%20OIDC.md)
+- [JWT 인증](../../Spring/Spring%20Security/JWT%20인증.md)
 
 ## 참고 자료
 
 - [NIST SP 800-162](https://csrc.nist.gov/pubs/sp/800/162/upd2/final) — 주체·자원·행위·환경 속성과 정책을 이용한 ABAC의 정의.
 - [OWASP Authorization](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html) — 요청·객체별 인가 검사와 기본 거부 원칙.
+- [Apache Casbin의 도메인별 RBAC](https://casbin.apache.org/docs/rbac-with-domains/) — 테넌트마다 다른 역할을 부여하고 해당 도메인에서 권한을 검사하는 모델.
 - [Spring Security 7.1 Method Security](https://docs.spring.io/spring-security/reference/7.1/servlet/authorization/method-security.html) — `@EnableMethodSecurity`, `hasRole`, SpEL 및 인자 이름을 해석하는 조건.
 - [OPA Deployment](https://www.openpolicyagent.org/docs/deploy) — 정책 평가를 애플리케이션 가까이 배치하는 구성과 원격 배치의 운영 차이.

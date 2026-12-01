@@ -7,18 +7,18 @@ updated: 2026-12-01
 # HashMap 내부 구조
 
 ## 핵심 정의
-`HashMap`은 키-값(key-value) 쌍을 해시 테이블(hash table) 기반으로 저장하는 자바 컬렉션 프레임워크(Java Collections Framework)의 대표적인 `Map` 구현체다. 키의 `hashCode()` 값을 이용해 버킷(bucket) 위치를 계산하고, 해당 버킷에 데이터를 저장함으로써 평균 O(1)의 삽입/조회 성능을 제공한다. 순서를 보장하지 않고, `null` 키를 하나까지 허용하며, 스레드 안전하지 않다.
+`orders.get(id)`가 주문 한 건을 찾는 과정은 두 단계다. 키의 해시로 배열 안의 버킷(bucket)을 고르고, 그 버킷에서 동등한 키인지 확인해 값을 꺼낸다. 서로 다른 주문 ID가 같은 버킷에 들어가도 값을 구분할 수 있다.
 
-Java 8부터는 버킷 내부 충돌(collision)이 일정 임계값을 넘으면 연결 리스트(linked list)를 레드-블랙 트리(red-black tree)로 변환해 많은 충돌 상황에서 탐색을 O(log n)으로 줄인다. 다만 같은 해시를 갖고 서로 비교 가능한 순서를 제공하지 않는 키는 트리의 여러 가지를 탐색해야 하므로 최악 O(n)이 남는다.
+해시가 고르게 분산되고 키 비교가 상수 비용이면 조회는 평균 O(1)이다. 삽입할 때는 가끔 내부 배열을 확장하지만 연속 삽입 전체에 비용을 나누면 기대 상각 O(1)이다. `HashMap`은 순서를 보장하지 않고 `null` 키를 하나 허용한다. 여러 스레드가 함께 갱신할 때는 [[ConcurrentHashMap|동시 갱신용 맵]]의 계약을 확인한다.
 
 ## 동작 원리 / 구조
 
 ### 저장 구조
 `HashMap`은 내부적으로 `Node<K,V>[] table` 배열을 가지며, 각 배열 인덱스가 하나의 버킷이다.
 
-```
-key.hashCode() → 해시 스프레딩(hash spreading) → index = (table.length - 1) & hash
-```
+1. 키가 `null`이면 저장할 해시는 0이다. 그 밖에는 `key.hashCode()`를 얻는다.
+2. 해시 스프레딩(hash spreading)으로 `hash`를 계산한다.
+3. 버킷 위치는 `(table.length - 1) & hash`다.
 
 OpenJDK 8에서 도입되어 OpenJDK 25에서도 사용하는 해시 스프레딩 함수는 다음과 같다.
 
@@ -29,9 +29,12 @@ static final int hash(Object key) {
 }
 ```
 
-상위 16비트를 하위 비트와 XOR 연산해 낮은 비트의 분산성을 높인다. 배열 크기가 2의 거듭제곱이라 `%` 대신 `&` 연산으로 인덱스를 구해 성능을 확보한다.
+예를 들어 용량이 16이고 두 키의 원래 해시가 `0x00000001`과 `0x00010001`이라면 둘 다 마지막 네 비트가 `0001`이다. 위 함수에서 첫 키는 `1 ^ 0 = 1`, 두 번째는 `0x00010001 ^ 1 = 0x00010000`이 된다. 마스크 `15`를 적용하면 첫 키는 1번, 두 번째 키는 0번 버킷으로 간다. 이렇게 상위 비트 차이가 작은 테이블의 버킷 선택에도 반영될 수 있다.
 
 ### 충돌 처리
+
+OpenJDK 8부터는 한 버킷의 연결 리스트를 조건에 따라 레드-블랙 트리로 바꾼다. 탐색 방향을 한쪽으로 좁힐 수 있으면 버킷에 있는 키 `k`개 중 O(log k)개를 비교한다. 해시가 같고 비교 순서도 없는 키는 여러 가지를 살펴야 해 최악 O(k)다.
+
 같은 버킷에 여러 키가 몰리면(hash collision) 연결 리스트로 체이닝(separate chaining)한다. OpenJDK 25의 구현 상수는 `TREEIFY_THRESHOLD=8`, `MIN_TREEIFY_CAPACITY=64`, `UNTREEIFY_THRESHOLD=6`이다. 일반 `putVal`의 리스트 경로는 기존 8개 노드 뒤에 9번째를 추가할 때 트리화를 요청하며, 용량이 64 미만이면 먼저 확장한다. `compute` 등 삽입 경로마다 임계값 적용 시점은 다를 수 있다. 6은 리사이징으로 트리 버킷을 분할할 때 리스트로 되돌리는 기준이며, 일반 삭제는 트리 모양도 검사하므로 단순히 노드가 6개가 되는 순간 전환한다는 규칙은 아니다. 이는 API 계약이 아닌 구현 세부사항이다.
 
 일반 `put()`이 연결 리스트 버킷에서 트리화를 요청하는 분기다. 매핑 수가 로드 팩터에 따른 확장 기준을 넘지 않는 경우를 가정한다.
@@ -48,10 +51,12 @@ static final int hash(Object key) {
 
 배열을 16개에서 32개 버킷으로 늘리는 경우를 보자. 아래 값은 키의 해시를 스프레딩한 뒤 각 노드에 이미 저장한 해시다.
 
-| 저장된 해시 | 기존 위치 `hash & 15` | 추가 확인 `hash & 16` | 새 위치 `hash & 31` |
+기존 버킷은 `hash & 15`, 새 버킷은 `hash & 31`이다. 마스크에 추가된 비트의 값(`hash & 16`)만 확인하면 기존 위치에 남는지 16칸 이동하는지 알 수 있다.
+
+| 저장된 해시 | 기존 버킷 | 추가 비트 값 | 새 버킷 |
 |---:|---:|---:|---:|
-| 1 | 1 | 0 | 1, 기존 위치에 남음 |
-| 17 | 1 | 16 | 17, 기존 위치에 16을 더함 |
+| 1 | 1 | 0 | 1 |
+| 17 | 1 | 16 | 17 |
 
 새 용량에서도 같은 인덱스가 나오는 키는 같은 버킷에 남는다.
 
@@ -66,6 +71,8 @@ static final int hash(Object key) {
 ### computeIfAbsent는 실패와 부재를 자동 캐싱하지 않는다
 
 `computeIfAbsent`는 키가 없거나 값이 null일 때 계산 함수(mapping function)를 호출한다. 함수가 null을 반환하거나 예외를 던지면 계산 결과를 저장하지 않으므로 다음 호출에서 다시 계산할 수 있다. 조회 결과가 없다는 사실도 캐싱해야 한다면 `Optional.empty()` 같은 null이 아닌 표현과 만료·무효화 정책을 별도로 둔다. 조회 실패를 정상적인 부재로 바꿔 저장하면 복구 뒤에도 실패를 숨길 수 있다.
+
+`{"K": null}`인 맵에서 `getOrDefault("K", 9)`는 `null`, 없는 키 `"Z"`로 호출하면 `9`를 반환한다. 기본값은 키 자체가 없어야 적용된다. 같은 맵에서 `computeIfAbsent("K", k -> 9)`는 계산을 수행해 `"K"`에 `9`를 저장한다. 두 메서드가 기존 `null` 매핑을 해석하는 기준이 다르다.
 
 OpenJDK 25·27의 `computeIfAbsent()`는 기존 키를 찾기 전에 현재 크기가 임계값을 넘었는지 검사한다. 기본 맵에 `put`으로 키 `1`부터 `12`까지 넣은 뒤 `computeIfAbsent(16, k -> k)`를 호출하면 13개 매핑이 16개 버킷에 남을 수 있다. 여기서 반복자를 만든 뒤 이미 존재하는 키 `1`에 `computeIfAbsent`를 호출하면 매핑 수는 같지만 테이블이 확장된다. 두 JDK에서 먼저 만든 반복자가 키 `16`을 두 번 반환했다. 순회 중 기존 값을 확인하는 용도라면 `get()`을 사용한다.
 
@@ -83,13 +90,15 @@ OpenJDK 25는 노드에 저장한 hash를 사용한다. 용량을 두 배로 늘
 OpenJDK 25 소스는 잘 분산된 해시에서 버킷 길이를 평균 약 0.5인 포아송 분포(Poisson distribution)로 근사하며 긴 버킷이 드물다는 근거를 설명한다. 트리 노드는 일반 노드보다 공간 비용이 커서 짧은 버킷에는 리스트를 유지한다. 실제 확률은 해시 분포·용량·삽입 이력에 따라 달라지며 긴 버킷이 생겼다고 악의적 입력임을 뜻하지는 않는다.
 
 ### Q. `capacity`가 2의 거듭제곱이어야 하는 이유는?
-인덱스 계산을 `hash % capacity` 대신 `hash & (capacity - 1)`로 하기 위해서다. 나눗셈 연산보다 비트 AND 연산이 훨씬 빠르며, capacity가 양의 2의 거듭제곱이면 이 마스크는 `Math.floorMod(hash, capacity)`와 같다. Java `%`는 음수 hash에서 음수를 반환할 수 있으므로 단순히 `%`와 항상 동일하다고 하면 틀린다. 사용자가 임의의 초기 용량을 넣어도 내부적으로 가장 가까운 2의 거듭제곱으로 올림 처리된다.
+양의 용량이 2의 거듭제곱이면 `hash & (capacity - 1)`로 버킷을 고르고, 용량을 두 배로 늘릴 때 추가된 한 비트로 이동 여부를 판단할 수 있다. 예를 들어 해시 `-3`과 용량 `16`에서 `-3 & 15`는 `13`이고 `-3 % 16`은 `-3`이다. 마스크 결과는 `Math.floorMod(-3, 16)`과 같다.
 
-### Q. `HashMap`을 순회하는 도중 기존 키의 값만 `put(existingKey, newValue)`로 갱신하면 `ConcurrentModificationException`이 발생하는가?
+### Q. HashMap을 순회하면서 기존 키의 값만 바꾸면 반복자가 실패하는가?
 발생하지 않는다. `HashMap`의 fail-fast 감지는 `modCount`가 바뀌었는지만 확인하는데, `modCount`는 새 매핑 삽입·삭제 등 구조적 변경을 감지하는 구현 카운터다. size 변화와 완전히 같은 개념은 아니며 OpenJDK 25의 `clear()`는 빈 맵에서도 이를 증가시킨다. `putVal()` 내부에서 이미 존재하는 키를 찾아 `e.value = value`로 값만 교체하는 경로는 새 노드를 만들지도, 개수를 바꾸지도 않으므로 `modCount`가 그대로 유지되어 예외가 나지 않는다. 반면 순회 중 새 키를 추가하거나(`put`으로 신규 삽입) 기존 키를 제거하면 즉시 구조적 변경으로 간주되어 보통 다음 `next()`에서 검출되지만 fail-fast는 최선 노력이며 모든 변경의 검출을 보장하지 않는다. 값 교체와 구조적 변경을 구분하지 못하면 "왜 여기선 예외가 안 나지?"라는 혼란으로 이어지기 쉽다.
 
 ### Q. 로드 팩터를 0.75보다 낮추면 어떤 트레이드오프가 생기는가?
-같은 초기 용량에서 로드 팩터를 낮추면 더 적은 원소 수에서 확장하므로 버킷당 평균 노드 수가 줄어 조회 성능(공간 대비 시간)이 좋아진다. 반대로 높이면 메모리는 절약되지만 충돌 확률이 늘어 조회 성능이 저하된다. 0.75는 시간과 공간의 균형점으로 경험적으로 선택된 기본값이다.
+해시가 고르게 퍼진다면 더 일찍 확장해 버킷당 평균 키 수를 줄일 수 있다. 대신 버킷 배열이 더 커져 메모리를 쓰고 전체 순회에서 살펴볼 빈 버킷도 늘 수 있다.
+
+OpenJDK 25.0.2·27.0.1.1에서 초기 용량 16으로 시작해 해시가 모두 1인 서로 다른 키 6개를 `put()`했다. 로드 팩터 0.75일 때 버킷은 16개, 0.25일 때는 32개였지만 두 맵 모두 여섯 키가 한 버킷에 남았다. 같은 해시를 가진 일곱 번째 키를 조회하면 두 맵 모두 `equals()`를 6번 호출하고 `null`을 반환했다.
 
 ### Q. 미리 크게 만든 HashMap에서 대부분 지우면 순회 비용도 원소 수만큼 줄어드는가?
 A. Java SE 25 API의 순회 비용은 `size + capacity`에 비례한다. OpenJDK 25는 일반 `remove()`나 `clear()`에서 테이블을 자동 축소하지 않으므로, 큰 버킷 배열이 남으면 적은 원소를 순회해도 빈 버킷 탐색과 공간 비용이 남는다. 장기간 재사용하는 희소 맵은 과도한 초기 용량을 피하고, 필요하면 동시 접근을 통제한 뒤 새 맵에 옮기는 비용과 효과를 비교한다.
@@ -97,14 +106,14 @@ A. Java SE 25 API의 순회 비용은 `size + capacity`에 비례한다. OpenJDK
 값 교체가 fail-fast 예외를 내지 않는다는 사실은 동시 쓰기의 안전성을 뜻하지 않는다. 다른 스레드의 기존 값 교체에도 별도의 공개·동기화 규칙이 필요하다.
 
 ## 관련 개념
-- [[ConcurrentHashMap]]
-- [[컬렉션 동기화]]
-- [[ArrayList와 LinkedList]]
+- [ConcurrentHashMap](ConcurrentHashMap.md)
+- [컬렉션 동기화](컬렉션%20동기화.md)
+- [ArrayList와 LinkedList](ArrayList와%20LinkedList.md)
 
 ## 참고 자료
 
 - [HashMap API](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/HashMap.html) — Java SE 25 용량·로드 팩터·동시성·fail-fast와 computeIfAbsent의 null·예외.
 - [OpenJDK 25 HashMap 소스](https://raw.githubusercontent.com/openjdk/jdk/jdk-25-ga/src/java.base/share/classes/java/util/HashMap.java) — `putVal`·`resize`·`treeifyBin`·`TreeNode` 탐색과 삭제, `clear`의 배열 유지, `computeIfAbsent`의 사전 확장과 `modCount`.
 - [OpenJDK 27 HashMap 소스](https://raw.githubusercontent.com/openjdk/jdk/jdk-27-ga/src/java.base/share/classes/java/util/HashMap.java) — 키를 조회하기 전 확장하는 `computeIfAbsent` 경로와 반복자의 테이블 접근.
-- [Java SE 25 Map](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/Map.html) — 계산 결과 저장과 동시성 계약의 구현별 구분.
+- [Java SE 25 Map](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/Map.html) — getOrDefault의 키 부재 조건, 계산 결과 저장과 동시성 계약의 구현별 구분.
 - [Java SE 25 Object.equals·hashCode](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Object.html#hashCode()) — 동등한 객체에 대한 동일 해시·호출 간 일관성 계약.

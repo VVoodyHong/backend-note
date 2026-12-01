@@ -27,20 +27,25 @@ updated: 2026-12-01
 
 상품 캐시의 TTL이 5분 남았는데도 메모리가 꽉 찼다고 하자. 이때 먼저 확인할 것은 해당 키가 **제거 후보에 들어가는지**다. 아래 표에서 후보 범위를 찾은 다음, 그 안에서 어떤 기준으로 키를 고르는지 읽는다.
 
-| 정책 | 제거 후보 | 선택 기준·주의점 |
-|---|---|---|
-| `noeviction` | 없음 | 기본 정책. 한도 초과 시 메모리를 더 필요로 하는 쓰기가 오류를 반환하며 읽기는 가능 |
-| `allkeys-lru` / `allkeys-lfu` | TTL 유무와 무관한 키 | 최근 사용 시점 / 사용 빈도를 근사해 선택 |
-| `volatile-lru` / `volatile-lfu` | TTL이 설정된 키 | 해당 후보 안에서 LRU / LFU 적용 |
-| `allkeys-lrm` / `volatile-lrm` | 각각 전체 키 / TTL이 있는 키 | Redis 8.6부터 최근 변경 시점(Least Recently Modified, LRM)을 근사해 선택. 반복 읽기만으로 축출 우선순위가 낮아지지 않음 |
-| `allkeys-random` / `volatile-random` | 전체 키 / TTL이 있는 키 | 무작위 선택 |
-| `volatile-ttl` | TTL이 설정된 키 | 남은 TTL이 짧은 후보를 근사해 선택 |
+정책 이름은 **후보 범위**와 **후보 안에서의 선택 기준**을 함께 나타낸다. `allkeys-`는 TTL 유무와 무관하고, `volatile-`은 TTL이 있는 키만 본다.
+
+| 정책 이름의 뒷부분 | 후보 중에서 고르는 기준 |
+|---|---|
+| `lru` | 가장 오래 사용하지 않은 키 |
+| `lfu` | 적게 사용한 키 |
+| `lrm` (8.6+) | 가장 오래 변경하지 않은 키. 읽기만 반복해도 우선순위는 유지된다. |
+| `random` | 무작위 |
+| `ttl` | 남은 TTL이 짧은 키. `volatile-ttl`만 있다. |
+
+예를 들어 `allkeys-lru`는 전체에서 오래 안 쓴 키를, `volatile-lru`는 TTL이 있는 키 중에서 오래 안 쓴 키를 찾는다. 기본 `noeviction`은 축출하지 않고 한도에서 메모리가 더 필요한 쓰기에 오류를 반환한다. 기존 키 읽기는 가능하다.
 
 LRU(Least Recently Used)와 LFU(Least Frequently Used)는 모든 키를 매번 완전 정렬하는 방식이 아니다. 샘플링과 근사 정보로 CPU·메모리 비용을 줄인다. `volatile-*`에서도 제거할 적합한 키가 없으면 메모리가 필요한 쓰기가 실패할 수 있다. 정책을 설정했다는 이유만으로 쓰기 성공이 보장되지는 않는다.
 
 ### 개별 키를 축출 후보에서 제외하기
 
-Redis Open Source 8.12의 `BLESS SET key NO-EVICT`는 기존 키를 축출 후보에서 제외한다. 보호 키가 많으면 확보할 공간이 줄어 `maxmemory`를 초과한 뒤 메모리가 필요한 쓰기가 실패할 수 있다. `INFO stats`의 `blessed_keys`로 보호 키 수를 확인한다. `BLESS SCAN 0 NO-EVICT`로 현재 DB의 보호 키 조회를 시작하고 반환된 커서가 `0`이 될 때까지 이어간다. OOM으로 `BLESS SET`이 거부되는 상태에서도 `BLESS CLEAR key NO-EVICT`로 보호를 해제할 수 있다. 보호 플래그는 복제와 영속화에는 반영되지만 `DUMP`에 포함되지 않으므로 `DUMP`·`RESTORE` 기반 이관 후에는 대상의 보호 상태를 다시 확인한다.
+Redis Open Source 8.12의 `BLESS SET key NO-EVICT`는 기존 키를 메모리 축출 후보에서 제외한다. TTL은 그대로 작동한다. 다른 키가 없는 Redis 8.12.0에서 `promotion:7`을 보호한 뒤 TTL을 설정하자 기한이 지나 `GET`이 빈 응답을 반환했다. `INFO stats`의 `expired_keys`는 1 늘고 `evicted_keys`는 그대로였으며, `blessed_keys`는 1에서 0으로 줄었다.
+
+보호 키가 많으면 축출로 확보할 공간이 줄어 쓰기가 실패할 수 있다. `BLESS SCAN 0 NO-EVICT`부터 반환 커서가 `0`이 될 때까지 확인해 보호 키를 찾는다. OOM으로 `BLESS SET`이 거부될 때도 `BLESS CLEAR key NO-EVICT`로 보호를 해제할 수 있다. 보호 플래그는 복제·영속화에 반영되지만 `DUMP` 결과에는 빠진다. `DUMP`·`RESTORE`로 옮긴 키의 보호 상태는 대상에서 다시 확인한다.
 
 Redis 8.12.0 구현에서는 축출 시 보호 키만 계속 샘플링되어 공간을 확보하지 못하면, 명령 실행 전 축출 판단에 쓰는 메모리가 `maxmemory`를 25% 이내로 초과할 때 해당 명령을 허용할 수 있다. `noeviction`은 후보 탐색 전에 별도 분기하므로 이 예외가 적용되지 않는다. 새 명령의 할당량을 미리 더해서 판정하는 방식이 아니므로 125%를 컨테이너 메모리 상한으로 사용하지 않는다.
 
@@ -54,21 +59,39 @@ Redis 8.4의 기본 복제본은 `replica-ignore-maxmemory yes`로 자신의 한
 
 ### 관측 명령
 
-```text
+`redis-cli`에서 실행한다. 마지막 줄의 `cache:product:123`은 측정할 키로 바꾼다. 키가 없으면 바이트 수 대신 nil이 돌아온다.
+
+```redis
 INFO memory
 INFO stats
 INFO persistence
 MEMORY USAGE cache:product:123 SAMPLES 5
 ```
 
-| 지표 | 해석 |
+축출 한도를 넘어선 이유를 찾는다면 `INFO memory`로 할당량·RSS·제외 메모리를 먼저 구분한다. 제외량의 필드 이름은 다음과 같다.
+
+```text
+mem_not_counted_for_evict
+```
+
+| 지표 | 무엇을 비교하나 |
 |---|---|
-| `used_memory`, `used_memory_rss` | Redis allocator 할당량과 OS가 보는 RSS를 구분 |
-| `mem_not_counted_for_evict` | 축출 한도 계산에서 제외한 메모리 |
-| `mem_fragmentation_bytes`, `allocator_frag_bytes` | 비율만 보지 않고 실제 추가 바이트·allocator 단편화를 구분 |
-| `evicted_keys`, `expired_keys` | 메모리 정책에 의한 축출과 TTL 만료의 누적 건수; 일정 구간 증가량으로 관측 |
-| `keyspace_hits`, `keyspace_misses` | Redis 키 조회의 적중·미스; 애플리케이션 업무 성공률과는 별개 |
-| `current_cow_size`, `current_cow_peak` | 자식 프로세스가 동작하는 동안의 CoW 메모리 |
+| `used_memory`, `used_memory_rss` | 할당량과 프로세스 RSS |
+| `mem_fragmentation_bytes`, `allocator_frag_bytes` | RSS와 할당량의 차이, 할당기 내부 단편화 |
+| `evicted_keys`, `expired_keys` | 같은 구간의 축출·만료 증가량 |
+| `keyspace_hits`, `keyspace_misses` | Redis 키 조회 적중·미스 |
+| `current_cow_size`, `current_cow_peak` | 자식 프로세스의 현재·최대 CoW 메모리 |
+
+Redis의 적중·미스는 **키를 찾은 횟수**다. Redis 8.12.0에서 있는 키 두 개와 없는 키 한 개를 `MGET` 한 번으로 읽자 적중은 2, 미스는 1 늘었다. 로컬 캐시가 앞에 있으면 Redis에 오지 않은 요청도 있다. [[로컬 캐시와 멀티레벨 캐시#Q. L1 적중률이 80%, L2가 50%면 몇 건이 DB까지 가는가?|전체 요청과 각 계층의 분모]]
+
+같은 조회 미스라도 제거한 이유는 다를 수 있다. 다른 작업이 없는 Redis 8.12.0에서 두 경우를 나눠 관찰했다.
+
+| 키가 사라진 조건 | `INFO stats`의 변화량 |
+|---|---|
+| 짧은 TTL이 실제로 지나 값을 읽음 | `expired_keys +1`, `evicted_keys +0` |
+| `volatile-random`에서 TTL이 600초인 유일한 축출 후보를 메모리 압력으로 제거 | `expired_keys +0`, `evicted_keys +1` |
+
+두 번째 경우 TTL이 없는 키는 그대로였고 메모리 압력이 계속되자 다음 신규 쓰기는 `OOM`이었다. 운영 지표는 인스턴스 전체 누적값이다. 특정 키가 사라진 이유를 한 번의 `GET`이나 전체 카운터 하나만 보고 확정할 수는 없다.
 
 `MEMORY USAGE`는 값의 문자열 길이만이 아니라 키·자료구조의 관리 비용도 포함한다. 중첩 자료구조는 기본적으로 일부 항목을 샘플링해 추정한다. `SAMPLES 0`은 전수 조사하므로 큰 컬렉션에 반복 실행하는 비용을 고려한다.
 
@@ -104,12 +127,12 @@ A. 오히려 `volatile-*`의 제거 후보가 된다. TTL이 남은 락이 축�
 A. 기본 복제본은 독립 축출을 하지 않으며 복제 버퍼와 자료구조 할당량도 다를 수 있다. 원본의 정상 상태만 보고 복제본 용량을 맞추면 재동기화 때 OOM이 날 수 있다. 승격 이후 적용될 정책까지 포함해 메모리 여유와 오류 처리를 확인한다.
 
 ## 관련 개념
-- [[TTL과 캐시 무효화 전략]]
-- [[Redis 자료구조]]
-- [[영속화 RDB와 AOF]]
-- [[Redis Cluster]]
-- [[캐시 스탬피드]]
-- [[분산 락]]
+- [TTL과 캐시 무효화 전략](../캐시%20전략/TTL과%20캐시%20무효화%20전략.md)
+- [Redis 자료구조](Redis%20자료구조.md)
+- [영속화 RDB와 AOF](영속화%20RDB와%20AOF.md)
+- [Redis Cluster](Redis%20Cluster.md)
+- [캐시 스탬피드](../캐시%20전략/캐시%20스탬피드.md)
+- [분산 락](../분산%20캐시%20이슈/분산%20락.md)
 
 ## 참고 자료
 
@@ -117,7 +140,7 @@ A. 기본 복제본은 독립 축출을 하지 않으며 복제 버퍼와 자료
 - [Key Eviction](https://redis.io/docs/latest/develop/reference/eviction/) — 축출 판단·제외 버퍼·정책 선택, Redis 8.6 LRM, 8.12 보호 키와 메모리 여유.
 - [BLESS SET](https://redis.io/docs/latest/commands/bless-set/) — Redis 8.12.0의 축출 보호·쓰기 OOM·복제와 영속화·DUMP/RESTORE 경계.
 - [BLESS SCAN](https://redis.io/docs/latest/commands/bless-scan/) · [BLESS CLEAR](https://redis.io/docs/latest/commands/bless-clear/) — Redis 8.12.0에서 현재 DB의 보호 키 순회와 OOM 상태의 보호 해제.
-- [Redis 8.12.0 evict.c](https://github.com/redis/redis/blob/8.12.0/src/evict.c#L329-L374) · [server.c](https://github.com/redis/redis/blob/8.12.0/src/server.c) — 공유 복제·AOF·슬롯 마이그레이션 버퍼의 제외 범위, 축출 실패 시 보호 키 예외와 명령 실행 전 OOM 판단.
+- [Redis 8.12.0 evict.c](https://github.com/redis/redis/blob/8.12.0/src/evict.c#L329-L374) · [보호 키의 초과 허용 비율](https://github.com/redis/redis/blob/8.12.0/src/evict.c#L39-L42) · [축출 실패 처리](https://github.com/redis/redis/blob/8.12.0/src/evict.c#L813-L818) · [명령 거부 판단](https://github.com/redis/redis/blob/8.12.0/src/server.c#L4948-L4964) — 공유 복제·AOF·슬롯 마이그레이션 버퍼의 제외 범위, 축출 실패 시 보호 키 예외와 명령 실행 전 OOM 판단.
 - [INFO](https://redis.io/docs/latest/commands/info/) — allocator·RSS·축출/만료·CoW 지표.
 - [MEMORY USAGE](https://redis.io/docs/latest/commands/memory-usage/) — 관리 비용 포함과 `SAMPLES`의 추정·전수 조사.
 - [Redis Replication](https://redis.io/docs/latest/operate/oss_and_stack/management/replication/#maxmemory-on-replicas) — 복제본 독립 축출을 기본적으로 하지 않는 이유.

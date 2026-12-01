@@ -9,31 +9,46 @@ updated: 2026-12-01
 ## 핵심 정의
 `Stream API`는 컬렉션이나 배열 등의 원소를 어떤 순서로 걸러 내고 변환해 결과를 만들지 표현하는 API로, Java 8에서 도입됐다. 예를 들어 `filter()`와 `map()`은 처리 단계만 쌓고, `findFirst()` 같은 최종 연산이 호출돼야 결과에 필요한 계산이 실행된다.
 
-최종 연산을 마친 스트림은 소비되므로 다시 읽으려면 소스에서 새 스트림을 만든다. 재사용을 감지하면 `IllegalStateException`을 던질 수 있으며, 감지 여부는 구현과 연산에 따라 달라진다.
-
 ## 동작 원리 / 구조
 
 ### 파이프라인 구성
-스트림 연산은 크게 세 단계로 나뉜다.
+입력 `[1, 2, 4]`에서 첫 짝수를 찾아 10배 값을 돌려주는 순차 파이프라인이다.
 
-1. 소스 생성: `collection.stream()`, `Arrays.stream()`, `Stream.of()` 등
-2. 중간 연산(0개 이상, 체이닝 가능): `filter`, `map`, `sorted`, `distinct`, `limit`, `flatMap` 등 — 스트림을 반환하고 지연 실행된다. 일부 연산은 기존 receiver를 반환할 수 있다.
-3. 최종 연산(정확히 1개): `collect`, `forEach`, `reduce`, `count`, `anyMatch` 등 — 이 시점에 결과에 필요한 계산이 수행되고 스트림이 소비(consume)된다.
+```java
+var result = List.of(1, 2, 4).stream()
+        .filter(n -> n % 2 == 0)
+        .map(n -> n * 10)
+        .findFirst();
+```
 
-순차 스트림에서 `List.of(1, 2, 4).stream().filter(n -> n % 2 == 0).map(n -> n * 10).findFirst()`를 호출한다고 하자. 최종 연산은 첫 결과에 필요한 곳까지만 읽는다.
+`stream()`이 소스를 열고, `filter`와 `map`은 처리 단계를 연결한다. 최종 연산 `findFirst()`가 결과를 요청하면 다음 순서로 진행된다.
 
-| 소스 원소 | `filter` | `map` | `findFirst` |
-|---:|---|---|---|
-| 1 | 홀수라 제외 | 실행 생략 | 결과 대기 |
-| 2 | 짝수라 통과 | 20으로 변환 | `Optional.of(20)`을 반환 |
-| 4 | 앞서 결과를 얻어 탐색 종료 | 실행 생략 | 실행 종료 |
+| 원소 | 적용한 연산 | 다음 동작 |
+|---:|---|---|
+| 1 | `filter`에서 홀수라 제외 | 2로 진행 |
+| 2 | `filter`를 지나 `map`에서 20으로 변환 | 20을 선택하고 종료 |
+| 4 | 연산에 도달하지 않음 | 읽지 않음 |
 
-지연 평가 덕분에 `filter().map().findFirst()` 같은 파이프라인은 요소 하나하나에 대해 filter→map→조건 확인을 수직으로(vertically) 수행하며, 순차 파이프라인에서는 결과가 확정되면 이후 처리를 멈출 수 있다(short-circuiting). 병렬 실행은 이미 진행 중인 다른 분할의 작업까지 즉시 중단하거나 콜백 호출 수를 최소로 제한하지는 않는다. 전체 요소에 대해 filter를 다 끝낸 뒤 map을 시작하는 방식이 아니다. 다만 sorted 같은 상태 유지 연산은 버퍼링할 수 있고, 크기를 아는 소스의 count처럼 결과에 영향 없는 중간 연산을 아예 생략할 수도 있다. `peek`처럼 결과 계산에 필요 없는 콜백은 생략될 수 있다. `findFirst()`와 `findAny()`는 원소가 없으면 빈 `Optional`을 반환하고, 선택한 원소가 `null`이면 `NullPointerException`을 던진다.
+반환값은 `Optional.of(20)`이다. 순차 `filter().map().findFirst()`는 원소 하나씩 조건을 확인하고 변환한다. 결과가 확정되면 뒤 원소의 처리를 멈출 수 있다(short-circuiting). 병렬 실행에서는 다른 분할의 콜백이 이미 진행 중일 수 있다.
+
+처리 단계를 연결하는 것과 실제로 원소를 읽는 시점도 다르다. `Stream.of(1, 2, 3)`으로 만든 `source`에서 홀수를 고르는 `odd = source.filter(n -> n % 2 != 0)`를 연결했다고 하자. OpenJDK 25·27에서 `source.count()`는 원소를 읽기 전이어도 `IllegalStateException`을 던지며, `odd.toList()`는 `[1, 3]`을 반환한다. 입력 하나로 결과를 두 개 만들려면 각각 새 스트림을 연다. 모든 재사용이 예외로 감지된다는 보장은 없다.
+
+중간 연산은 하나도 없어도 되고, 일부는 기존 스트림을 그대로 반환할 수 있다. `sorted` 같은 상태 유지 연산은 원소를 버퍼링할 수 있다. 크기를 아는 소스의 `count()`에서 결과에 영향 없는 중간 연산이 생략되면 `peek`의 콜백도 실행되지 않을 수 있다.
+
+`findFirst()`와 `findAny()`는 원소가 없으면 빈 `Optional`을 반환한다. 선택한 원소가 `null`이면 `NullPointerException`을 던진다.
 
 ### Collector와 reduce
 `collect(Collectors.toList())`, `Collectors.groupingBy()`, `Collectors.joining()` 등은 가변 리듀스(mutable reduction) 연산으로, 내부적으로 공급자(supplier), 누산자(accumulator), 결합자(combiner), 최종 변환 함수(finisher)와 특성(characteristics)으로 구성된 `Collector` 인터페이스를 구현한다. `reduce()`는 항등원과 결합 법칙 등의 계약에 따라 요소를 하나의 결과로 접는다. 타입 자체가 불변이어야 한다는 제약은 없지만, 공유된 가변 초기값을 누적 버퍼로 수정하면 병렬 리듀스 계약을 깨기 쉽다. 공유 초기값을 동기화한 리스트로 바꿔도 분할 결과가 같은 객체에 누적되는 문제는 남는다. 가변 컨테이너는 분할마다 supplier로 생성하는 `collect`를 사용한다.
 
-Java 16부터는 `Collectors.toList()` 대신 더 간결한 `stream.toList()`를 바로 사용할 수 있다(단, 결과 리스트의 구조를 수정할 수 없으며 원소의 깊은 불변성까지 보장하지 않는다. `Collectors.toList()`는 결과의 구체 타입·가변성을 보장하지 않으므로 가변 ArrayList가 필요하면 `toCollection(ArrayList::new)`를 쓴다).
+두 하위 작업이 각각 `[1, 2]`, `[3, 4]`를 더한 뒤 합친다고 하자. `reduce(0, Integer::sum)`이면 3과 7을 더해 10이 된다. 1을 항등원 자리에 잘못 두면 각 분할이 1부터 시작해 4와 8을 합쳐 12가 된다. 같은 잘못된 식을 순차로 실행한 결과는 11이다. 병렬 분할 개수는 고정되지 않으므로 덧셈의 항등원 0을 써야 실행 방식에 관계없이 같은 합을 얻는다.
+
+| 목록을 얻는 방법 | 호출자가 기대할 수 있는 결과 |
+|---|---|
+| `stream.toList()` (Java 16+) | 구조를 수정할 수 없는 리스트. 원소는 같은 참조일 수 있음 |
+| `Collectors.toList()` | 결과의 구체 타입·가변성은 계약에 없음 |
+| `toCollection` 수집기 | 호출자가 지정한 컬렉션을 새로 만듦 |
+
+수집기는 `stream.collect(...)`에 넘긴다. 수정 가능한 `ArrayList`가 필요하면 `Collectors.toCollection`의 인자로 `ArrayList::new`를 지정한다.
 
 ### 병렬 스트림
 병렬 스트림은 `Spliterator`로 데이터를 분할해 처리하고 결과를 결합한다. OpenJDK 25는 호출 스레드가 ForkJoin 워커라면 그 워커의 풀에서 하위 작업을 실행하고, 그 밖에서는 공용 `ForkJoinPool`을 사용한다. Stream API가 실행기를 지정하는 계약은 제공하지 않으므로, 다른 JDK나 배포판에서 특정 풀을 전제하는 코드는 실제 실행 환경에서 확인한다. [[Fork-Join 프레임워크]] 참고. 데이터 소스가 잘 분할 가능(splittable)하고, 요소 수가 충분히 많고, 연산이 무상태(stateless)이며 CPU 바운드일 때 이득을 얻기 쉽다. 실제 손익은 연산 비용과 분할·병합·스케줄링 비용을 측정해 판단한다.
@@ -57,7 +72,7 @@ Java 25 `flatMap`은 실제로 매핑해 소비한 내부 스트림을 닫는다
 ## 심화 Q&A
 
 ### Q. 스트림의 중간 연산이 왜 지연 평가되는가, 그리고 이것이 성능에 어떤 이점을 주는가?
-지연 평가 덕분에 스트림 라이브러리는 각 요소에 대해 모든 중간 연산을 한 번에 수직으로 적용(loop fusion)할 수 있어, 중간 연산마다 전체 컬렉션을 순회하는 오버헤드를 없앤다. 또한 `findFirst()`, `anyMatch()`, `limit()` 같은 단락 평가(short-circuit) 연산과 결합하면 조건을 만족하는 즉시 이후 요소 처리를 생략할 수 있어, 특히 큰 데이터셋에서 불필요한 연산을 크게 줄인다.
+`filter()`와 `map()`처럼 무상태인 단계는 원소 하나에 연이어 적용할 수 있다. 위 순차 예제는 `2`에서 첫 결과 `20`이 나와 `4`를 읽기 전에 끝난다. 반면 정렬되지 않은 `[3, 1, 2]`에서 `sorted().findFirst()`를 호출하면 더 작은 값이 뒤에 있는지 확인하려고 소스 전체를 살펴야 한다. 단락 연산의 효과는 앞 단계가 결과를 얼마나 빨리 넘길 수 있는지에 달려 있다.
 
 ### Q. `map()`과 `flatMap()`의 근본적인 차이는 무엇이며, 언제 `flatMap()`이 필요한가?
 `map()`은 요소를 1:1로 변환해 `Stream<Stream<T>>`처럼 중첩 구조가 생길 수 있는 반면, `flatMap()`은 각 요소를 하나의 스트림으로 변환한 뒤 그 결과들을 평탄화(flatten)해 하나의 스트림으로 합친다. 예를 들어 `List<List<String>>`을 `List<String>`으로 펼치거나, 한 사용자 객체가 가진 여러 주문 목록을 전체 주문 스트림으로 합칠 때 `flatMap()`을 쓴다. 매핑 함수가 `null`을 돌려준 경우에는 빈 내부 스트림으로 처리한다. 전달하는 함수 자체는 `null`을 허용하지 않는다.
@@ -75,16 +90,16 @@ Java 25 `flatMap`은 실제로 매핑해 소비한 내부 스트림을 닫는다
 `Collector`는 스트림을 최종적으로 하나의 결과로 모으는 최종 연산 도구인 반면, `Gatherer`는 중간 연산 자체를 커스텀할 수 있게 해준다. 기존에도 flatMap·mapMulti의 1:다 변환과 sorted·distinct 같은 상태 유지 연산은 있었다. 부족했던 것은 임의의 중간 연산을 재사용 가능한 표준 확장 객체로 정의하는 방법이었다. Gatherer는 이런 1:다, 다:다, 상태 유지 중간 연산을 표준 API 안에서 선언적으로 구성할 수 있게 한다.
 
 ### Q. 최종 연산을 끝내면 Files.lines의 파일도 자동으로 닫히는가?
-A. 아니다. `Stream`은 `AutoCloseable`이지만 최종 연산은 자동 close가 아니다. `Files.lines(path)`처럼 I/O 자원을 소유한 스트림은 try-with-resources로 닫는다. 반대로 컬렉션에서 만든 일반 스트림에는 통상 닫아야 할 외부 자원이 없다. 단락 연산으로 일부만 읽었어도 자원 정리는 동일하다. 여러 `onClose` 핸들러는 스트림을 닫을 때 등록 순서로 모두 실행된다. 첫 실패가 전파되며 나머지 실패는 suppressed 예외로 붙는다. 같은 예외 인스턴스는 자기 자신에게 첨부하지 않는다.
+A. `Files.lines(path)`의 파일을 닫으려면 `AutoCloseable`인 스트림을 `try-with-resources`로 관리한다. 최종 연산은 처리 결과를 만들며 스트림의 `close()`는 별도로 호출된다. 반대로 컬렉션에서 만든 일반 스트림에는 통상 닫아야 할 외부 자원이 없다. 단락 연산으로 일부만 읽었어도 자원 정리는 동일하다. 여러 `onClose` 핸들러는 스트림을 닫을 때 등록 순서로 모두 실행된다. 첫 실패가 전파되며 나머지 실패는 suppressed 예외로 붙는다. 같은 예외 인스턴스는 자기 자신에게 첨부하지 않는다.
 
 ### Q. toList 결과를 읽기 전용 설정으로 공유하면 깊은 불변성까지 확보되는가?
 A. `Stream.toList()`는 리스트의 변경 연산을 막지만 내부 가변 객체를 복사하거나 불변으로 만들지 않는다. 또한 `Collectors.toUnmodifiableList()`는 null을 거부하지만 `Stream.toList()`는 null 요소를 담을 수 있어 단순 치환할 때 의미가 달라진다. 구조의 수정 가능성, null 정책, 원소의 변경 가능성을 각각 확인한다.
 
 ## 관련 개념
-- [[ArrayList와 LinkedList]]
-- [[컬렉션 동기화]]
-- [[ConcurrentHashMap]]
-- [[Fork-Join 프레임워크]]
+- [ArrayList와 LinkedList](ArrayList와%20LinkedList.md)
+- [컬렉션 동기화](컬렉션%20동기화.md)
+- [ConcurrentHashMap](ConcurrentHashMap.md)
+- [Fork-Join 프레임워크](../동시성과%20멀티스레딩/Fork-Join%20프레임워크.md)
 
 ## 참고 자료
 

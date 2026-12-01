@@ -3,6 +3,12 @@ filters:
     - 'file.inFolder("backend-note")'
     - file.ext == "md"
     - note.category != null
+formulas:
+  connected: >-
+    file.links.map(value.asFile()).filter(value && value.inFolder("backend-note")
+    && value.properties.category
+    && value.properties.category.split("/")[0] != category.split("/")[0])
+    .map(value.asLink(value.name)).unique()
 properties:
   file.name:
     displayName: 노트
@@ -10,6 +16,8 @@ properties:
     displayName: 분류
   note.updated:
     displayName: 문서 수정일
+  formula.connected:
+    displayName: 다른 분야의 연결 노트
 views:
   - type: table
     name: 전체 노트
@@ -25,3 +33,11 @@ views:
     order:
       - file.name
       - updated
+  - type: table
+    name: 다른 분야로 이어 읽기
+    filters:
+      and:
+        - '!formula.connected.isEmpty()'
+    order:
+      - file.name
+      - formula.connected

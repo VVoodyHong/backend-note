@@ -7,27 +7,33 @@ updated: 2026-12-01
 # Actuator와 헬스체크
 
 ## 핵심 정의
-Spring Boot Actuator는 실행 중인 애플리케이션을 관찰하고 관리하는 기능 모음이다. HTTP로 노출한 `/actuator/health`, `/actuator/metrics`, `/actuator/env` 같은 엔드포인트는 각각 헬스 상태, 메트릭, 환경 설정을 보여 준다. 스레드 덤프도 별도 엔드포인트에서 볼 수 있다.
+Spring Boot Actuator는 실행 중인 애플리케이션을 관찰하고 관리한다. HTTP로 노출한 `/actuator/health`는 헬스 상태를, `/actuator/metrics`는 메트릭을 보여 준다. 환경 설정과 스레드 덤프는 별도 엔드포인트다.
 
 헬스체크에서 `HealthIndicator`는 DB·메시지 브로커·디스크 같은 각 구성 요소의 상태를 제공한다. `health` 엔드포인트는 이를 취합해 `UP`·`DOWN`·`OUT_OF_SERVICE`·`UNKNOWN` 등으로 응답한다. 쿠버네티스나 로드밸런서는 필요한 검사 결과를 보고 프로세스를 재시작할지, 해당 인스턴스에 요청을 보낼지 결정한다.
 
 ## 동작 원리 / 구조
 
-프로브 그룹은 아래 YAML의 `include` 설정을 예로 든다.
+아래 YAML은 readiness 그룹에 DB와 Redis를 추가한다. 다른 상태가 모두 `UP`인 채 **DB만 `DOWN`**이 되면 같은 인스턴스의 세 엔드포인트는 다음과 같이 응답한다. HTTP 상태는 기본 매핑 기준이다.
 
-```mermaid
-flowchart LR
-    R["HealthContributorRegistry<br/>DB·Redis·DiskSpace·프로브 상태 등"] --> H["HealthEndpoint"]
-    H --> A["/actuator/health<br/>전체 상태 집계"]
-    H -->|liveness 그룹| L["/actuator/health/liveness<br/>livenessState"]
-    H -->|readiness 그룹| D["/actuator/health/readiness<br/>readinessState + DB + Redis"]
-```
+| `/actuator/health` 아래 경로 | 이 설정에서 보게 되는 결과 |
+|---|---|
+| 기본 경로 | 전체 집계에 DB가 들어가므로 `DOWN` · 503 |
+| `/liveness` | 포함된 `livenessState`가 유지되어 `UP` · 200 |
+| `/readiness` | 명시적으로 포함한 DB 때문에 `DOWN` · 503 |
 
 - 각 `HealthIndicator`는 `health()` 메서드에서 `Health.up()`/`Health.down()` 등으로 상태와 세부 정보(details)를 반환한다.
 - StatusAggregator가 상태들을 우선순위로 집계한다. 기본 순서는 DOWN > OUT_OF_SERVICE > UP > UNKNOWN이다. HealthAggregator는 예전 API 명칭이므로 현재 코드에 그대로 사용하지 않는다.
 - **헬스 그룹(health groups)**: `management.endpoint.health.group.<name>.include=db,redis` 형태로 특정 인디케이터만 묶어 별도 하위 경로(`/actuator/health/<name>`)로 노출할 수 있다.
-- **Liveness/Readiness 프로브**: `LivenessStateHealthIndicator`, `ReadinessStateHealthIndicator`가 `ApplicationAvailability`의 상태를 반영해 각각 `/actuator/health/liveness`, `/actuator/health/readiness`로 노출된다. Spring Boot 2.3에서 도입되었고 쿠버네티스 환경 감지 시 자동 활성화되며, Spring Boot 4부터는 `management.endpoint.health.probes.enabled`가 기본값으로 활성화되어 별도 설정 없이도 두 경로가 노출된다.
+- **Liveness와 Readiness 프로브** — 두 헬스 지표는 `ApplicationAvailability`에서 각각 생존·준비 상태를 읽는다. 표준 경로는 `/actuator/health/liveness`와 `/actuator/health/readiness`다. Boot 2.3에 도입된 프로브는 쿠버네티스 환경을 감지하면 기본 활성화됐다. Boot 4에서는 환경과 관계없이 다음 설정이 기본이다.
+
+  ```properties
+  management.endpoint.health.probes.enabled=true
+  ```
 - liveness는 기본적으로 외부 의존성(DB 등)을 포함하지 않는다. 애플리케이션 프로세스 자체의 정상 여부만 판단해야 불필요한 재시작을 방지할 수 있다는 설계 의도 때문이다. readiness는 트래픽 수신 가능 여부이므로 필요에 따라 외부 의존성 체크를 그룹에 포함시킨다.
+
+아래 Spring Boot 4.1.1·4.2.0 예에서는 `spring-boot-starter-actuator`와 `db`·`redis` 헬스 인디케이터가 필요하다. 등록되지 않은 이름을 그룹에 포함하면 기본 멤버십 검증에서 기동에 실패한다.
+
+`prometheus`를 HTTP로 노출하려면 `micrometer-registry-prometheus`도 의존성에 추가한다. 노출 목록은 이미 구성된 엔드포인트에 적용된다. [Prometheus 자동 구성](https://raw.githubusercontent.com/spring-projects/spring-boot/v4.2.0/module/spring-boot-micrometer-metrics/src/main/java/org/springframework/boot/micrometer/metrics/autoconfigure/export/prometheus/PrometheusMetricsExportAutoConfiguration.java)
 
 ```yaml
 management:
@@ -49,14 +55,38 @@ management:
 
 ## 실무 관점
 - 기본적으로 `show-details`는 `never`이므로 세부 원인(details)이 응답에 담기지 않는다. 운영 트러블슈팅을 위해 `when-authorized`(설정된 health roles에 따라 인가된 사용자에게) 또는 내부망 한정으로 `always`를 설정하는 경우가 많다. 외부에 무분별하게 노출하면 내부 인프라 정보(DB 호스트 등) 유출 위험이 있다.
-- 쿠버네티스 `livenessProbe`에 외부 의존성(DB, 캐시)을 포함한 헬스 그룹을 잘못 연결하면, DB가 일시적으로 느려질 때 정상 파드까지 연쇄적으로 재시작되는 장애 패턴이 흔하다. liveness는 반드시 프로세스 자체 상태만 보도록 분리해야 한다.
-- `management.endpoints.web.exposure.include`는 기본적으로 `health`만 노출한다. `*`로 전체 개방하는 것은 운영 환경에서 지양하고, 필요한 엔드포인트만 명시적으로 열어야 한다.
+- DB나 캐시를 liveness에 포함하면 외부 장애가 났을 때 프로세스가 정상인 파드도 재시작될 수 있다. Liveness는 프로세스 자체 상태를 본다. 외부 의존성을 readiness에 넣을지는 요청을 계속 받아도 되는지로 판단한다.
+- 웹에 기본 노출되는 엔드포인트는 `health`다. 운영 환경에서는 필요한 항목을 명시한다. 다음 예는 `info`도 노출한다.
+
+  ```properties
+  management.endpoints.web.exposure.include=health,info
+  ```
 - **노출과 인증은 별도 설정**: Boot 4.1.1의 endpoint `access`는 사용 가능한 작업, `web.exposure`는 HTTP 노출, `SecurityFilterChain`은 요청자의 인증·인가를 제어한다. `access=unrestricted`나 `include` 자체가 인증 정책은 아니다. 사용자 정의 체인을 하나라도 등록하면 Boot의 기본 보안 구성이 물러나므로 관리 경로와 일반 API를 모두 보호하는 체인이 필요하다. `health.show-details=when-authorized`도 상세 정보 표시 조건일 뿐 엔드포인트 접근 제한을 대신하지 않는다.
 - `HealthIndicator`를 커스텀으로 만들 때 외부 호출에 타임아웃을 걸지 않으면, 그 자체가 헬스체크 응답 지연 및 스레드 점유로 이어져 오히려 헬스체크가 장애의 원인이 될 수 있다.
-- **관리 포트 분리** — 관리 서버가 정상이어도 서비스 포트나 요청 풀이 고장 날 수 있다. `management.endpoint.health.probes.add-additional-paths=true`는 관리 포트 분리 여부와 관계없이 애플리케이션 포트의 `/livez`·`/readyz`를 추가한다. Servlet 컨텍스트 경로가 `/shop`이면 이 경로도 `/shop/readyz`처럼 바뀐다. 관리 포트를 분리했을 때 표준 헬스 경로는 관리 포트에서 `management.server.base-path`와 `management.endpoints.web.base-path`를 따른다.
-- **프로브 추가 경로 재정의** — 그룹의 `additional-path`는 기본 추가 경로를 대신한다. 예를 들어 `management.endpoint.health.group.readiness.additional-path=management:/traffic`이고 관리 서버의 기본 경로가 `/ops`이면, 추가 readiness 경로는 관리 포트의 `/ops/traffic`이 된다. 표준 readiness 그룹 경로는 계속 사용할 수 있다. 실제 프로브가 호출할 포트·경로와 보안 설정을 맞춘다.
+- **관리 포트 분리** — 관리 포트에서 상태 점검이 성공해도 실제 서비스 포트가 요청을 받지 못할 수 있다. 다음 설정은 애플리케이션 포트에도 `/livez`와 `/readyz`를 추가한다. 관리 포트를 분리하지 않은 경우에도 쓸 수 있다.
+
+  ```properties
+  management.endpoint.health.probes.add-additional-paths=true
+  ```
+
+  서비스 컨텍스트 경로가 `/shop`이면 준비 상태는 `/shop/readyz`에서 확인한다. 관리 포트에 다음처럼 별도 기본 경로를 주면 표준 헬스 주소는 `/ops/actuator/health`가 된다.
+
+  ```properties
+  management.server.base-path=/ops
+  management.endpoints.web.base-path=/actuator
+  ```
+- **프로브의 추가 경로** — readiness 그룹에 `additional-path`를 지정하면 기본 추가 경로를 대신한다. 아래 설정에서 관리 서버의 기본 경로가 `/ops`라면 관리 포트의 `/ops/traffic`으로 조회한다. 표준 readiness 그룹 경로도 계속 쓸 수 있다.
+
+  ```yaml
+  management:
+    endpoint:
+      health:
+        group:
+          readiness:
+            additional-path: "management:/traffic"
+  ```
 - **공유 의존성의 readiness**: 기본 readiness 그룹에는 외부 인디케이터가 자동 포함되지 않는다. 공용 DB를 모든 파드의 readiness에 넣으면 DB 장애 때 모든 파드가 트래픽 대상에서 제외될 수 있다. DB 없이 제공할 수 있는 기능, 호출자 오류 처리와 대체 응답을 고려해 포함 여부를 정한다. readiness 실패가 항상 최선의 장애 대응은 아니다.
-- 긴 기동에는 Kubernetes startupProbe를 검토한다. Boot는 초기 Starting에서 liveness=BROKEN, readiness=REFUSING_TRAFFIC이고 컨텍스트 refresh 뒤 Started에서는 liveness=CORRECT이지만 runner 완료 전 readiness는 계속 REFUSING_TRAFFIC이다. 둘이 기동 내내 같은 상태인 것은 아니다.
+- 기동 중인 인스턴스에서 포트가 열렸다는 사실과 트래픽을 받을 준비가 됐다는 사실은 다르다. Boot에서 컨텍스트 refresh 전에는 liveness가 `BROKEN`, readiness가 `REFUSING_TRAFFIC`이다. refresh 후 Runner 실행 중에는 liveness가 `CORRECT`로 바뀌지만 readiness는 그대로다. [[내장 WAS]]의 예에서는 이때 일반 요청이 이미 200을 반환했다. 기동에 긴 시간이 필요한 파드는 Kubernetes `startupProbe`의 허용 시간도 함께 정한다.
 - **시작 단계와 운영 지표** — `SpringApplication`에 `BufferingApplicationStartup`을 설정하면 `startup` 엔드포인트를 노출할 수 있다. `/actuator/startup`의 `GET`은 종료된 단계의 스냅샷을 반환하고, `POST`는 반환한 단계를 버퍼에서 비운다. `management.endpoints.access.max-permitted=read-only`에서는 조회를 허용하고 비우기 작업을 제한한다. `/actuator/metrics`의 Micrometer 카운터는 별도 레지스트리에 있어 시작 타임라인을 비워도 유지된다.
 
 ### 상태 집계와 HTTP 응답 코드의 경계
@@ -77,8 +107,14 @@ A. 외부 의존성 장애가 liveness까지 실패시키면 정상 프로세스
 ### Q. `HealthIndicator`가 예외를 던지면 어떻게 처리되는가?
 A. AbstractHealthIndicator는 doHealthCheck에서 발생한 Exception을 잡아 DOWN으로 만드는 기본 구현을 제공한다. HealthIndicator 인터페이스를 직접 구현한 코드의 모든 예외까지 같은 방식으로 변환된다고 가정하지 않는다. 사용자 검사는 실패를 Health로 변환하고 외부 호출에 명시적 타임아웃을 둔다.
 
-### Q. 헬스체크의 캐싱(`management.endpoint.health.cache.time-to-live`)은 왜 필요한가?
-A. 기본 health 캐시 TTL은 0ms다. 엔드포인트 캐시는 입력 없는 read operation에 적용되는 기능이므로 그룹·경로·인증 정보를 포함한 모든 HTTP 호출에 동일한 캐시가 적용된다고 가정하지 않는다. 실제 호출 경로와 측정 결과를 확인한다. 비싼 외부 검사를 별도로 캐싱한다면 상태 변화 감지 지연을 프로브 주기와 함께 평가한다.
+### Q. 헬스체크 결과를 캐시하면 장애를 얼마나 늦게 발견할 수 있는가?
+A. 기본 health 캐시 TTL은 0ms다. 5초를 설정하는 예는 다음과 같다.
+
+```properties
+management.endpoint.health.cache.time-to-live=5s
+```
+
+엔드포인트 캐시는 입력 없는 읽기 연산에 적용된다. 그룹·경로·인증 정보가 달라지는 호출에서는 실제 프로브 경로로 캐시 사용 여부를 확인한다. 외부 검사를 따로 캐싱한다면 상태 변화를 늦게 감지할 수 있는 시간에 프로브 주기도 포함한다.
 
 ### Q. 여러 `HealthIndicator` 중 하나가 `UNKNOWN`을 반환하면 전체 상태에 어떤 영향을 주는가?
 A. 기본 `StatusAggregator`의 우선순위(`DOWN > OUT_OF_SERVICE > UP > UNKNOWN`)에 따라 `UNKNOWN`은 `UP`보다 낮은 우선순위를 가지므로, 다른 인디케이터가 모두 `UP`이면 전체 상태는 `UP`으로 집계된다. `UNKNOWN`을 장애 신호로 쓰고 싶다면 커스텀 `StatusAggregator`로 우선순위를 재정의해야 한다.
@@ -90,9 +126,9 @@ A. Boot의 `/env`·`/configprops`는 설정값을 기본적으로 마스킹한�
 A. 헬스체크는 등록된 `HealthIndicator`가 검사하는 범위 내에서만 상태를 판단한다. 예를 들어 스레드 풀이 고갈되어 새 요청을 받지 못하는 상황이나, 특정 외부 API(헬스 인디케이터로 등록되지 않은 의존성)가 응답 지연 중인 경우는 기본 헬스체크로는 감지되지 않는다. 헬스체크는 "필요조건"이지 "충분조건"이 아니므로, 실제 트래픽 기반 메트릭(응답 지연, 에러율)과 함께 모니터링해야 한다.
 
 ## 관련 개념
-- [[내장 WAS]]
-- [[자동 구성 원리]]
-- [[Kubernetes 프로브와 안전한 종료]]
+- [내장 WAS](내장%20WAS.md)
+- [자동 구성 원리](자동%20구성%20원리.md)
+- [Kubernetes 프로브와 안전한 종료](../../인프라와%20운영/오케스트레이션/Kubernetes%20프로브와%20안전한%20종료.md)
 
 ## 참고 자료
 

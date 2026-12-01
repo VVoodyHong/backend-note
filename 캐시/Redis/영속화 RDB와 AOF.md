@@ -14,17 +14,28 @@ AOF(Append Only File)는 쓰기로 발생한 변경을 로그에 기록하고, �
 
 ## 동작 원리 / 구조
 
-**RDB: 시점 스냅샷**
+### 같은 재고를 두 파일에서 복구하면?
+
+`stock:7`의 값이 5일 때 AOF의 기본 파일(base)을 완성하고 `BGSAVE`를 시작한다. 자식이 RDB를 쓰는 동안 부모가 `INCRBY stock:7 3`을 처리하면 실행 중인 서버에서는 곧바로 8이 보인다. RDB 작성과 AOF 동기화까지 모두 끝난 뒤 복구하면 파일별로 값이 어떻게 달라질까?
+
+| 복구에 사용한 파일 | 재고를 복원하는 과정 | 최종 값 |
+|---|---|---:|
+| 완성된 `dump.rdb` | 자식이 시작할 때 보았던 5를 읽음 | 5 |
+| 완전한 Multi-Part AOF | manifest에 따라 base의 5를 읽고 증분 파일(incremental)의 변경 +3을 재생 | 8 |
+
+### RDB가 보존하는 시점
 
 - 마지막 저장 이후 경과 시간과 변경 수를 함께 보는 `save <초> <변경수>` 조건(Redis 8.4 기본: `3600 1`, `300 100`, `60 10000` 중 하나 충족)을 만족하면 자동으로 스냅샷을 만들거나, `BGSAVE`로 수동 트리거한다.
 - 스냅샷 생성 시 메인 프로세스가 `fork()`로 자식 프로세스를 만들고, 자식이 Copy-on-Write(CoW) 메모리 위에서 전체 데이터를 파일로 직렬화하는 동안 부모는 정상적으로 요청을 처리한다.
-- 장점은 파일이 작고 로딩(재시작 시 복구)이 AOF보다 빠르다는 것. 단점은 마지막 저장 시점 이후의 데이터는 장애 시 모두 유실된다는 것.
+- `BGSAVE`로 완성한 파일에는 자식 프로세스가 생긴 시점의 데이터가 들어간다. 부모가 파일 작성 중에 처리한 쓰기는 다음 스냅샷에 반영할 수 있다. 복구 시간과 파일 크기는 데이터셋과 비교 대상 AOF의 형식·길이에 따라 달라진다.
 
 RDB는 키의 TTL을 절대 만료 시각으로 저장한다. Redis 8.12.0에서 독립 노드가 RDB를 읽어 재시작할 때 이미 만료 시각을 지난 키는 건너뛰고, 아직 유효한 키는 기존 만료 시각까지 남은 만큼 유지한다. 정지 중 경과 시간과 서버 시계가 복구 후 남은 TTL에 영향을 준다.
 
 복제된 키는 원본에서 만료 삭제를 처리해 복제 스트림으로 보낸다. 복제본의 `GET`은 자체 시계로 이미 만료된 값을 숨길 수 있다. 원본의 삭제가 도착하기 전에는 복제본의 `DBSIZE`에 그 키가 포함될 수 있다. 복제본이 승격하면 이어받은 만료 시각으로 직접 만료를 처리한다.
 
-**AOF: 명령 로그 재실행**
+스트림의 업무 확인도 스냅샷 시점으로 돌아간다. Redis 8.12.0에서 그룹 G의 소비자 A가 `1-0`을 받은 직후 RDB를 저장하고, 그 뒤 `XACK`로 미확인 건수를 1에서 0으로 줄였다. AOF를 끄고 후속 스냅샷 없이 그 RDB로 재시작하자 미확인 건수가 다시 1이었다. 새 메시지를 요청하는 `>`는 아무것도 받지 못했지만 다른 소비자가 `XAUTOCLAIM`으로 `1-0`을 회수했다. Redis 밖에서 이미 커밋된 업무 효과는 그대로이므로 같은 이벤트를 다시 적용할지 구분해야 한다. [[Redis Pub-Sub와 Streams#그룹 생성 위치와 복구 루프|미확인 메시지를 다시 읽는 방법]]
+
+### AOF의 기록과 재실행
 
 - 쓰기 명령이 실행될 때마다 AOF 버퍼에 기록되고, `appendfsync` 정책에 따라 디스크로 flush된다.
 
@@ -38,20 +49,21 @@ RDB는 키의 TTL을 절대 만료 시각으로 저장한다. Redis 8.12.0에서
 - Redis 7.0부터는 Multi-Part AOF 구조를 사용한다. base 파일(RDB 또는 AOF 포맷의 스냅샷)과 이후의 incremental 파일들을 manifest 파일이 추적하며, rewrite 시 새 incremental 파일로 원자적으로 전환한다.
 
 ```mermaid
-flowchart LR
-    M["manifest가 복구에 사용할 파일과 순서를 지정"] --> B["먼저 base로 기본 상태 복원<br/>RDB 또는 AOF 형식"]
-    B --> I["이어서 manifest에 기록된<br/>incremental 파일을 순서대로 재생"]
-    I --> S["마지막 기록 시점의 상태"]
-    W["새 쓰기 명령"] --> A["현재 활성 incremental에 추가"]
+flowchart TD
+    accTitle: 기본 파일과 증분 AOF로 재고 8을 복구하는 과정
+    accDescr: Redis가 manifest의 순서로 기본 파일에서 상품 7의 재고 5를 읽고 증분 파일에서 3을 더한 명령을 재생한다. 이후 stock:7을 읽으면 8이다.
+    M["manifest에서 파일 순서 확인"] --> B["base 로드<br/>stock:7 = 5"]
+    B --> I["incremental 재생<br/>INCRBY stock:7 3"]
+    I --> S["복구 후 GET stock:7 → 8"]
 ```
 
-**RDB + AOF 혼합**
+### RDB와 AOF를 함께 쓸 때
 
 Redis 4.0부터 `aof-use-rdb-preamble` 옵션으로 AOF rewrite 시 base 파일을 RDB 포맷(더 작고 로딩이 빠름)으로 만들고, 그 이후 변경분을 AOF로 기록하는 하이브리드 방식을 지원한다. Redis 8.4에서 이 옵션의 기본값은 yes이고 AOF 자체의 기본 활성화는 별도(`appendonly no`)다. 재시작 시 base(RDB) 로드 후 incremental(AOF) 재실행으로 복구한다.
 
 ### RDB에서 AOF로 전환하고 백업하기
 
-RDB로 운영하던 데이터를 AOF로 바꿀 때는 설정 파일에 `appendonly yes`만 적고 곧바로 재시작하지 않는다. RDB 백업을 확보한 뒤 살아 있는 인스턴스에서 AOF를 활성화해 현재 데이터로 로그를 만들고, `INFO persistence`의 `aof_rewrite_in_progress=0`·`aof_rewrite_scheduled=0`·`aof_last_bgrewrite_status=ok`를 확인한다. 다음 시작에도 적용될 설정을 저장하고 복구 데이터를 검증한다. 런타임 CONFIG 변경과 시작 설정의 일치가 필요하다.
+RDB로 운영하던 데이터를 AOF로 바꿀 때는 설정 파일에 `appendonly yes`만 적고 곧바로 재시작하지 않는다. RDB 백업을 확보한 뒤 살아 있는 인스턴스에서 AOF를 활성화해 현재 데이터로 로그를 만들고, `INFO persistence`의 `aof_rewrite_in_progress=0`, `aof_rewrite_scheduled=0`으로 진행 중이거나 예약된 재작성이 없는지 확인한다. 마지막 재작성 결과도 `aof_last_bgrewrite_status=ok`여야 한다. 다음 시작에도 적용될 설정을 저장하고 복구 데이터를 검증한다. 런타임 CONFIG 변경과 시작 설정의 일치가 필요하다.
 
 Redis 7.0+ Multi-Part AOF 백업은 base 하나가 아니라 `appenddirname` 안의 manifest와 관련 파일 집합을 대상으로 한다. 일반 파일 복사 중 rewrite가 파일 집합을 바꾸면 불완전한 백업이 될 수 있어, 자동·수동 rewrite와 복사 시점을 조정하고 완료 후 기존 rewrite 설정을 복원한다.
 
@@ -108,11 +120,11 @@ Redis는 시작 시 AOF 파일의 무결성을 검사하며, 마지막 명령이
 Redis 8.10.2와 8.12.0에서는 `MULTI` 도중 명령을 읽다가 파일이 끝나면 첫 복구 뒤 파일에 미완료 트랜잭션의 일부가 남을 수 있다. 이 상태에서 쓰기를 재개하면 다음 재시작 시 미완료 트랜잭션을 정리하면서 이후 승인한 쓰기까지 유실될 수 있다. 원본 파일을 보존하고 쓰기를 재개하기 전에 복구본의 AOF 검사와 재시작 후 데이터 검증을 마친다.
 
 ## 관련 개념
-- [[Redis 자료구조]]
-- [[싱글 스레드 모델과 이벤트 루프]]
-- [[Redis Cluster]]
-- [[리플리케이션]]
-- [[Redis 메모리와 축출 정책]]
+- [Redis 자료구조](Redis%20자료구조.md)
+- [싱글 스레드 모델과 이벤트 루프](싱글%20스레드%20모델과%20이벤트%20루프.md)
+- [Redis Cluster](Redis%20Cluster.md)
+- [리플리케이션](../../데이터베이스/복제와%20분산/리플리케이션.md)
+- [Redis 메모리와 축출 정책](Redis%20메모리와%20축출%20정책.md)
 
 ## 참고 자료
 
@@ -121,7 +133,7 @@ Redis 8.10.2와 8.12.0에서는 `MULTI` 도중 명령을 읽다가 파일이 끝
 - [Redis Persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/) — RDB/AOF 전환, 7.0+ Multi-Part AOF 백업, Restoring a Backup 절의 복구 순서와 8.10+ preload-file 시작 설정.
 - [Redis EXPIRE](https://redis.io/docs/latest/commands/expire/) — RDB의 절대 만료 시각, 복제 스트림과 승격 이후 만료 처리.
 - [Redis 8.12.0 복제본 만료 처리](https://github.com/redis/redis/blob/8.12.0/src/db.c#L3103-L3130) — 복제본 조회의 논리 만료와 원본에서 전파하는 삭제.
-- [Redis 8.4 redis.conf](https://github.com/redis/redis/blob/8.4/redis.conf) — save·appendonly·appendfsync·preamble·truncated·stop-writes-on-bgsave-error 설정과 기본값.
+- [Redis 8.4 redis.conf](https://github.com/redis/redis/blob/8.4/redis.conf) — save, appendonly, appendfsync, preamble, truncated, stop-writes-on-bgsave-error 설정과 기본값.
 - [Redis 8.4 AOF Source](https://raw.githubusercontent.com/redis/redis/8.4/src/aof.c) — flushAppendOnlyFile의 fsync 진행 중 write 지연 동작.
 - [Redis 8.10.2 AOF 로더](https://github.com/redis/redis/blob/8.10.2/src/aof.c#L2018-L2050) — 불완전한 MULTI 처리와 명령 도중 EOF의 잘라내기 위치.
 - [Redis 8.12.0 AOF 로더](https://github.com/redis/redis/blob/8.12.0/src/aof.c#L2061-L2102) — 트랜잭션 도중 정상 EOF와 짧은 읽기에서의 잘라내기 위치.

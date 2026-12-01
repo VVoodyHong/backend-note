@@ -8,22 +8,34 @@ updated: 2026-12-01
 # 리소스 Requests와 Limits
 
 ## 핵심 정의
-Pod가 배치될 노드를 찾을 때 Kubernetes 스케줄러(scheduler)는 요청량(requests)으로 그 Pod가 필요로 하는 자원을 계산한다. 노드 선택에는 어피니티, 테인트, 볼륨 토폴로지 같은 제약도 적용한다. 배치 이후 CPU·메모리 한도(limits)는 Linux 커널의 자원 제어 기능(cgroups)이 적용한다. 메모리 요청량만큼을 미리 따로 떼어 둔다고 가정하면, 노드 배치와 실행 중 메모리 부족을 같은 문제로 보게 된다.
-
-CPU·메모리의 requests와 limits 조합이 Pod의 QoS(Quality of Service) 클래스를 결정하고, 노드 자원이 부족할 때 어떤 Pod가 먼저 축출(evict)되는지, 어떤 Pod가 CPU 스로틀링(throttling)이나 OOMKill 대상이 되는지를 좌우한다.
+Kubernetes에서 요청량(requests)은 스케줄러가 Pod를 어느 노드에 배치할지 계산하는 기준이다. 한도(limits)는 배치된 컨테이너가 쓸 수 있는 CPU·메모리를 제한한다. CPU 한도가 `500m`인 컨테이너가 느려졌을 때와 노드에 공간이 없어 Pod가 배치되지 않을 때는 서로 다른 주체를 확인한다.
 
 ## 동작 원리 / 구조
 
 ### CPU와 메모리의 제어 방식 차이
-CPU와 메모리는 커널 수준에서 압축 가능한(compressible) 자원이냐 아니냐가 달라 처리 방식이 다르다.
+Linux에서는 커널의 cgroups가 한도를 적용한다. CPU는 실행 시간을 나눌 수 있고, 메모리는 할당할 바이트를 실제로 확보해야 한다. 노드 전체에 메모리가 부족해 kubelet이 Pod를 축출하는 경우에는 컨테이너 한도와 노드 상태를 함께 본다.
 
 | 구분 | CPU | 메모리 |
 |---|---|---|
-| 압축 가능 여부 | 가능(느려질 뿐 죽지 않음) | 불가능 |
-| limit 초과 시 | cgroup CFS bandwidth로 스로틀링(사용 가능 시간을 나눠 지연시킴) | 회수·할당 실패 또는 OOM kill; 즉시 종료 보장은 아님 |
+| 사용량을 조절하는 방법 | 실행 가능한 CPU 시간을 나눠 쓴다. | 이미 쓰는 메모리를 시간 몫으로 나눌 수 없어 회수 가능한 페이지부터 회수한다. |
+| 한도에 도달하면 | CPU 할당 시간을 소진한 작업이 다음 할당까지 기다릴 수 있다. | 회수·할당 실패·OOM 종료가 가능하다. 한도에 닿았을 때의 결과는 메모리 상태에 달려 있다. |
 | 측정 단위 | millicore(예: `500m` = 0.5 core) | 바이트(`Mi`, `Gi`) |
 
+CPU의 `400m`은 0.4 CPU다. **메모리** 칸에도 같은 `400m`을 쓰면 무엇을 요청한 걸까? Kubernetes v1.37.2의 `resource.Quantity`로 읽으면 `m`은 기준 단위의 1,000분의 1이다.
+
+| 메모리에 쓴 값 | 파서가 읽은 바이트 수 |
+|---|---:|
+| `400m` | 0.4 |
+| `400M` | 400,000,000 |
+| `400Mi` | 419,430,400 |
+
+이 표는 입력 수량의 의미를 보여 준다. 컨테이너가 0.4바이트 단위로 메모리를 할당받는다는 뜻으로 읽으면 안 된다. 메모리 400MiB를 의도했다면 매니페스트에 `400Mi`라고 쓴다.
+
+Linux cgroup v2에서 Kubernetes v1.37의 MemoryQoS 기능을 사용할 수 있다. 기본 kubelet 설정은 `memory.high`를 통한 메모리 스로틀링과 메모리 보호를 적용하지 않는다. 노드가 실제로 어느 설정을 쓰는지 확인한 뒤 압박 지표를 해석한다.
+
 ### 스케줄러가 사용하는 Pod의 유효 요청량
+
+요청량은 컨테이너가 시작할 때 그만큼의 메모리를 미리 할당한다는 뜻이 아니다. 스케줄러는 요청량과 노드의 할당 가능량을 비교하며 어피니티, 테인트, 볼륨 토폴로지 같은 배치 제약도 적용한다.
 
 Kubernetes v1.37.2에서 컨테이너별 requests만 사용하면, 리소스마다 초기화 단계와 정상 실행 단계의 요청량 중 최댓값을 선택한다. 일반 init 컨테이너는 순서대로 실행되고, 이미 시작한 재시작 가능 init 컨테이너(native sidecar)는 다음 단계에도 요청량을 더한다.
 
@@ -38,16 +50,24 @@ Kubernetes v1.37.2에서 컨테이너별 requests만 사용하면, 리소스마�
 ### QoS 클래스 결정 규칙
 ```mermaid
 flowchart TD
-    A{컨테이너별 리소스만 설정할 때:\n모든 컨테이너에\nCPU/메모리 requests=limits\n둘 다 설정?} -->|Yes| B[Guaranteed]
-    A -->|No| C{CPU·메모리 중 하나라도\nrequests/limits가 설정됨?}
-    C -->|Yes| D[Burstable]
-    C -->|No, CPU·메모리 모두 없음| E[BestEffort]
+    accTitle: 컨테이너별 CPU와 메모리 설정에 따른 Pod QoS
+    accDescr: 모든 컨테이너에서 CPU와 메모리 각각의 요청량과 한도가 같은 양수면 Guaranteed다. 이 조건을 충족하지 못해도 CPU나 메모리 요청량 또는 한도 중 하나가 양수면 Burstable이다. 그런 값이 하나도 없으면 BestEffort다.
+    R["모든 컨테이너의<br/>CPU · 메모리"] --> A{"모두 요청량과<br/>한도가 같은 양수?"}
+    A -->|예| B[Guaranteed]
+    A -->|아니요| C{"양수인 설정이<br/>하나라도 있나?"}
+    C -->|예| D[Burstable]
+    C -->|아니요| E[BestEffort]
 ```
-- **Guaranteed**: 메모리 사용량이 requests를 넘지 않도록 구성되지만 노드 압박에서 절대 보호되지는 않는다. 컨테이너별로 CPU/메모리 requests와 limits가 정확히 같아야 한다.
-- **Burstable**: requests보다 더 쓸 수 있지만(limits까지), 축출 순서는 requests 초과 여부, Pod Priority, requests 대비 사용량에 달려 있다.
-- **BestEffort**: CPU·메모리 requests/limits가 모두 없는 경우. 스케줄러가 여유 자원을 신뢰성 있게 계산할 수 없어 노드에 자원이 몰리기 쉽고, 메모리 부족 시 가장 먼저 축출 대상이 된다.
+위 도식은 개별 컨테이너에 CPU·메모리를 지정할 때 적용한다. v1.34부터 도입된 Pod 수준 리소스를 사용하면 Pod에 지정한 값도 QoS 판정에 쓰인다. Pod를 생성한 뒤에는 실행 중에 QoS 클래스를 바꿀 수 없다.
 
-QoS 클래스는 Pod 생성 시점에 한 번 결정되면 **Pod 생명주기 동안 불변**이다.
+메모리 압박이 계속될 때 kubelet은 요청량 초과 여부, Pod 우선순위(Priority), 사용량에서 요청량을 뺀 양 순으로 축출 대상을 고른다. 다음은 같은 노드에 있는 두 Pod가 모두 요청량을 초과한 예다.
+
+| Pod와 우선순위 | 메모리 요청 → 사용 | 초과량 |
+|---|---|---:|
+| A · BestEffort · 100 | 0 → 100Mi | 100Mi |
+| B · Burstable · 0 | 200Mi → 240Mi | 40Mi |
+
+둘 다 요청량을 넘었으므로 우선순위가 낮은 B가 먼저 선택된다. 두 Pod의 우선순위까지 같다면 초과한 바이트 수를 비교한다. 예를 들어 `20Mi` 요청에 `60Mi`를 쓰는 Pod와 `500Mi` 요청에 `600Mi`를 쓰는 Pod를 비교하면, 후자가 `100Mi`를 초과해 먼저 선택된다. 디스크가 부족할 때는 해당 저장소의 사용량과 요청량 등 그 자원에 맞는 기준을 적용한다.
 
 ### 네임스페이스 단위 가드레일
 ```yaml
@@ -75,22 +95,24 @@ spec:
     requests.memory: 40Gi
     limits.cpu: "40"
 ```
-`LimitRange`는 requests/limits를 명시하지 않은 Pod에 기본값을 주입하고 상한/하한을 강제하며, `ResourceQuota`는 네임스페이스 전체가 소비할 수 있는 총량을 제한한다. 새 `LimitRange`가 기존 Pod의 requests/limits를 소급해 바꾸지는 않는다.
+이 예에서 CPU·메모리 설정을 모두 생략한 일반 컨테이너에는 `LimitRange`가 요청량 `100m / 128Mi`와 한도 `500m / 512Mi`를 채운다. `ResourceQuota`는 이 값을 포함해 네임스페이스의 요청량·한도 합계를 검사한다. `LimitRange`로 개별 값의 하한·상한을 강제하려면 `min`·`max`도 지정한다. 기본값은 이후 생성하는 Pod에 적용된다.
 
 Pod 수의 `pods` quota에는 `Succeeded`·`Failed` 상태가 들어가지 않는다. API에 보관 중인 완료 Pod까지 제한하려면 `count/pods`를 쓴다. `Terminating`·`NotTerminating` 범위는 Pod의 `spec.activeDeadlineSeconds` 설정 유무로 나뉜다. 삭제 중인 Pod의 `deletionTimestamp`는 이 범위 판정에 쓰이지 않는다.
 
 ### In-place Pod Resize
-과거에는 requests/limits를 바꾸려면 Pod를 삭제 후 재생성해야 했다. In-place Pod Resize 기능은 실행 중인 Pod의 CPU/메모리 값을 컨테이너 재시작 없이 변경할 수 있게 하며, Kubernetes 1.27에서 알파로 도입되어 1.33에서 베타로 기본 활성화됐고 1.35에서 정식(stable) 기능으로 승격됐다. `spec.containers[*].resources`가 desired 값을 나타내고 실제 적용된 값은 `status.containerStatuses[*].resources`에 별도로 노출된다. 단, 이 리사이즈로 인해 QoS 클래스 자체가 바뀌는 변경(예: Burstable → Guaranteed)은 API 서버가 거부하므로, 그 경우는 여전히 롤링 업데이트가 필요하다.
+Kubernetes v1.35에서 정식 기능이 된 제자리 크기 조정(in-place resize)은 기존 Pod의 CPU·메모리 설정을 바꾼다. 요청한 값은 `spec.containers[*].resources`, kubelet이 실제로 반영한 값은 `status.containerStatuses[*].resources`에서 확인한다. 노드 용량이 부족하면 두 값이 한동안 다를 수 있다.
 
-QoS 도식은 컨테이너 단위 CPU·메모리 설정을 기준으로 한다. v1.34+ Pod-level resources를 쓰면 Pod 수준 설정도 QoS 판정에 영향을 주므로 별도로 확인한다. v1.37 MemoryQoS 기능의 존재와 memory.high 기반 throttling 활성화는 다르며 기본 kubelet은 메모리 throttling/protection을 켜지 않는다. request는 해당 limit 이하이어야 한다. Linux CPU quota period의 kubelet 기본값은 100ms이며 CPU 관측 평균 구간과 다르다. in-place resize도 resizePolicy=RestartContainer면 재시작하며 부족한 노드 용량·지원 제한으로 보류될 수 있다. VPA는 별도로 설치한다. VPA 1.8.1의 `InPlaceOrRecreate`는 제자리에서 반영할 수 없으면 축출로 전환할 수 있다. `InPlace`는 VPA 기능 게이트를 활성화하고 축출 없이 재시도한다. 각 모드의 적용 범위는 [[오토스케일링#VPA (Vertical Pod Autoscaler)]]를 참고한다.
+- 자원별 `resizePolicy[*].restartPolicy`가 `NotRequired`면 실행 중인 컨테이너에 적용하고, `RestartContainer`면 적용할 때 컨테이너를 재시작한다. 두 경우 모두 같은 Pod 안에서 일어난다.
+- QoS 클래스가 달라져야 한다면 새 Pod가 필요하다. 별도로 설치하는 VPA 1.8.1은 설정한 모드에 따라 축출 후 재생성하거나 제자리 조정을 재시도한다. [[오토스케일링#VPA (Vertical Pod Autoscaler)]]
 
 ## 실무 관점
-- **requests 미설정의 연쇄 문제**: CPU·메모리 requests/limits가 모두 없으면 BestEffort가 되어 스케줄링 예측 가능성이 떨어질 뿐 아니라, 나중에 VPA(Vertical Pod Autoscaler)가 값을 채워 넣으려 할 때 QoS 클래스가 바뀌면서 Pod가 리사이즈가 아니라 삭제 후 재생성되는 부작용도 있다. 처음부터 대략적인 값이라도 명시하는 것이 원칙이다.
-- **limits만 걸고 requests를 생략하는 실수**: 다른 admission 기본값이 없다면 해당 리소스의 requests를 limits와 동일하게 설정하므로 의도치 않게 Guaranteed에 준하는 예약을 하게 되거나, 반대로 컨테이너 간 값이 어긋나 예상과 다른 스케줄링 결과가 나올 수 있다.
-- **CPU limits와 지연시간(latency) 문제**: CPU limits를 걸면 CFS bandwidth 스로틀링 때문에 순간적인 버스트 트래픽에서 실제 사용량이 limit 이하인데도 스케줄링 주기(기본 100ms) 단위로 인위적으로 지연이 발생하는 현상이 있다. 지연에 민감한 서비스는 CPU limits를 아예 걸지 않거나(requests만 설정), 넉넉한 값으로 설정하는 편을 택하기도 한다.
-- **JVM과 메모리 limits의 상호작용**: JVM 힙 크기를 컨테이너 메모리 limits 대비 너무 크게 잡으면 OOMKilled가 발생한다. 최신 JDK는 cgroup 인지(container-aware) 기능으로 컨테이너 메모리 한도를 자동 인식해 힙 기본값을 산정하지만, 메타스페이스·스레드 스택·네이티브 메모리까지 고려해 native memory·direct buffer·GC·부하를 측정해 힙과 전체 메모리 한도 사이의 여유를 정한다. 보편적으로 안전한 고정 힙 비율은 없다.
-- **HPA와 VPA의 충돌**: 같은 메트릭(CPU 사용률)을 HPA(수평)와 VPA(수직)가 동시에 기준으로 삼으면 VPA가 requests를 바꾸는 것 자체가 HPA의 목표 사용률 계산(사용량/requests)을 흔들어 오실레이션이 발생할 수 있다. HPA는 커스텀 메트릭(RPS 등)이나 `AverageValue` 타입을, VPA는 별도 리소스 최적화 목적으로 분리해 사용하는 것이 권장된다.
-- **LimitRange/ResourceQuota 운영**: 멀티테넌트 클러스터에서 팀별 네임스페이스에 ResourceQuota를 걸지 않으면 한 팀의 리소스 과다 사용이 클러스터 전체 스케줄링 가능 용량을 잠식할 수 있다. 신규 네임스페이스 생성 템플릿에 기본 LimitRange/ResourceQuota를 포함시키는 것이 실무적으로 안전하다.
+### CPU 한도만 적으면 어떻게 배치될까?
+
+컨테이너 하나가 있는 Pod에 `limits.cpu: 500m`만 지정했다고 하자. Pod 수준 설정과 별도의 admission 기본값이 없으면 Kubernetes가 CPU 요청량에도 `500m`를 채운다. 스케줄러는 CPU 요청량을 수용할 노드를 찾고, 메모리 요청량과 한도는 비어 있으므로 이 Pod의 QoS는 **Burstable**이다. 생성된 Pod의 `spec.containers[].resources`와 `status.qosClass`에서 결과를 확인할 수 있다.
+
+- **CPU 지연**은 커널이 시간을 배분하는 주기 단위로 생긴다. 1분 평균 사용량이 `500m` 아래여도 일부 주기에서는 예산을 모두 쓸 수 있다. 요청 지연과 스로틀링된 주기 수를 같은 시간대에서 비교한다.
+- **수평·수직 확장을 함께 쓸 때** CPU 사용률은 사용량을 요청량으로 나눈 값이다. VPA가 요청량을 두 배로 올리면 같은 부하에서도 HPA가 보는 CPU 사용률은 절반으로 낮아진다. 수평 확장의 기준이 요청 처리량이라면 RPS를, CPU 절대 사용량이라면 `AverageValue`를 검토한다.
+- **네임스페이스 예산**은 팀이 만들 수 있는 Pod들의 요청량·한도 합계를 제한한다. 팀별 기본값과 상한을 적용할 때는 앞의 `LimitRange`와 `ResourceQuota`를 함께 읽는다.
 
 ### JVM heap 밖의 메모리와 메모리 볼륨
 
@@ -113,13 +135,20 @@ Kubernetes v1.37에서 kubelet이 이 자원을 측정하는 구성이라면 컨
 ## 심화 Q&A
 
 ### Q. requests < limits와 requests = limits 전략 중 어느 것이 적합한가?
-A. 정답은 워크로드 중요도에 달려 있다. 결제, 인증처럼 장애 시 사람이 즉시 대응해야 하는 서비스는 Guaranteed 구성과 Pod Priority·복제·장애 분산을 함께 검토한다. 반대로 트래픽 변동이 크고 순간적인 버스트가 허용되는 웹 서버/워커는 requests를 평균 사용량 근처로, limits는 여유 있게 설정한 Burstable이 클러스터 전체 자원 활용도를 높인다. Guaranteed를 모든 워크로드에 일괄 적용하면 피크 기준으로 자원을 예약하는 셈이라 클러스터 비용이 크게 늘어난다.
+먼저 같은 부하에서 **배치에 필요한 용량**과 **피크에 허용할 사용량**을 나눠 본다. CPU를 평소 200m, 짧은 피크에 600m 쓰는 앱에서 요청량과 한도를 모두 200m로 두면 노드에 여유가 있어도 CPU 한도가 피크를 늦출 수 있다. 둘 다 600m로 두면 스케줄러는 배치 때마다 600m를 계산한다. 요청량 200m와 더 큰 한도는 피크에 여지를 주지만 여러 Pod의 피크가 겹칠 때를 시험해야 한다.
+
+CPU 한 쌍만 보고 Pod의 QoS를 정할 수는 없다. 메모리와 다른 컨테이너의 설정도 확인한다. 지연이 중요한 업무라면 실제 피크의 스로틀링·대기와 노드 여유를 측정하고, 복제와 장애 분산은 별도로 설계한다.
 
 ### Q. 메모리 limits 초과가 OOMKill로 이어지는 이유와 예외는 무엇인가?
 A. 메모리는 CPU처럼 시간 몫만 줄여 이미 사용 중인 데이터를 없앨 수 없다. 커널은 reclaim 등을 시도하고 할당을 충족할 수 없으면 cgroup 내 프로세스를 OOM kill할 수 있으므로 limit 도달 순간 항상 즉시 종료되는 것은 아니다. exit code 137은 SIGKILL 종료를 뜻하므로 그것만으로 OOM을 확정하지 않고 reason=OOMKilled·커널/cgroup 이벤트를 함께 확인한다.
 
 ### Q. CPU limits로 인한 스로틀링을 CPU 사용률 지표만 보고는 왜 눈치채기 어려운가?
-A. CFS bandwidth 컨트롤러는 스케줄링 주기(기본 100ms) 단위로 할당된 쿼터를 다 쓰면 그 주기가 끝날 때까지 스레드를 완전히 멈춘다. 평균 CPU 사용률은 낮게 보여도(예: limit의 50%), 순간적으로 멀티스레드 요청이 몰리는 짧은 구간에서 쿼터를 소진해 수십~수백 ms 단위로 정지하는 마이크로 스톨(microstall)이 반복될 수 있다. 이는 평균 지표에는 드러나지 않고 `container_cpu_cfs_throttled_periods_total` 같은 스로틀링 전용 메트릭을 봐야 감지된다.
+평균 사용률을 구하는 구간보다 커널이 CPU 시간을 배분하는 주기가 훨씬 짧기 때문이다. 예를 들어 Linux에서 주기 100ms, 한도 `500m`, 별도 버스트 허용량이 없으면 한 주기의 예산은 CPU 시간 50ms다. 코어 두 개에서 스레드가 25ms씩 동시에 실행되면 벽시계로 25ms가 지나 이미 예산을 쓸 수 있다. 이후 실행할 일이 남았어도 다음 주기까지 기다릴 수 있다. 요청이 지연된 구간에서 아래 두 카운터의 증가량을 비교한다. 첫째는 한도 때문에 실행이 제한된 주기 수, 둘째는 전체 주기 수다.
+
+```text
+container_cpu_cfs_throttled_periods_total
+container_cpu_cfs_periods_total
+```
 
 ### Q. In-place Pod Resize에서 QoS와 실제 적용 여부를 어떻게 확인하는가?
 A. v1.37 문서는 resize가 기존 QoS를 유지해야 한다고 명시한다. Burstable도 requests가 이미 스케줄링에 반영되므로 “여유분만 썼기 때문”으로 설명하면 틀린다. 원하는 spec 변경 후 status.containerStatuses의 resources와 resize 조건·observedGeneration을 확인한다. QoS 변경이 필요한 경우 새 Pod로 교체한다.
@@ -133,17 +162,20 @@ A. 먼저 quota가 제한하는 리소스와 Pod에 최종 적용되는 requests
 `kubectl describe quota`의 사용량·상한과 실제 오류의 `must specify`·`exceeded quota`를 대조한다. quota 위반은 API admission에서 403으로 거부되며, 노드 용량 부족으로 이미 생성된 Pod가 Pending인 상황과 다르다. Deployment 객체 생성은 성공했어도 하위 Pod 생성이 거부될 수 있으므로 워크로드의 상태·이벤트까지 확인한다. ResourceQuota는 네임스페이스 예산이며 그만큼의 노드 자원을 미리 확보하는 예약도 아니다.
 
 ## 관련 개념
-- [[Kubernetes 프로브와 안전한 종료]]
-- [[Kubernetes 핵심 오브젝트]]
-- [[오토스케일링]]
-- [[Kubernetes ConfigMap과 Secret]]
+- [Kubernetes 프로브와 안전한 종료](Kubernetes%20프로브와%20안전한%20종료.md)
+- [Kubernetes 핵심 오브젝트](Kubernetes%20핵심%20오브젝트.md)
+- [오토스케일링](오토스케일링.md) — CPU 요청량을 바꾸면 HPA의 사용률 분모와 복제본 계산이 어떻게 달라지는지 본다.
+- [Kubernetes ConfigMap과 Secret](Kubernetes%20ConfigMap과%20Secret.md)
 
 ## 참고 자료
 
 - [Kubernetes Swap Memory Management](https://kubernetes.io/docs/concepts/cluster-administration/swap-memory-management/) — Kubernetes v1.37 Linux의 `failSwapOn`, `NoSwap` 기본값, `LimitedSwap`과 관측 지표.
 - [Kubernetes Resource Management](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/) — v1.37 문서·requests/limits·defaulting·Pod-level resources; 메모리 emptyDir 집계·sizeLimit·언어 GC와 파일 수명 구분.
 - [Kubernetes v1.37.2 Pod 리소스 계산](https://github.com/kubernetes/kubernetes/blob/v1.37.2/staging/src/k8s.io/component-helpers/resource/helpers.go) — `PodRequests`와 `AggregateContainerRequests`의 init·사이드카 합산, Pod-level requests와 오버헤드.
-- [Kubernetes Node pressure eviction](https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/) — requests 초과·priority·사용량 순서.
+- [Kubernetes Node pressure eviction](https://kubernetes.io/docs/concepts/scheduling-eviction/node-pressure-eviction/#pod-selection-for-kubelet-eviction) — v1.37의 메모리 압박 시 요청량 초과, 우선순위, 초과 사용량에 따른 축출 순서.
+- [Kubernetes v1.37.2 kubelet 축출 비교](https://github.com/kubernetes/kubernetes/blob/v1.37.2/pkg/kubelet/eviction/helpers.go#L693-L732) — 메모리 사용량과 요청량의 차이 비교.
+- [cAdvisor의 Prometheus 지표](https://github.com/google/cadvisor/blob/master/docs/storage/prometheus.md) — CFS에서 집계한 전체 실행 주기 수와 제한된 주기 수.
+- [Linux CFS Bandwidth Control](https://docs.kernel.org/scheduler/sched-bwc.html) — Linux의 CPU 시간 할당량, 주기와 스로틀링.
 - [Kubernetes In-place resize](https://kubernetes.io/docs/tasks/configure-pod-container/resize-container-resources/) — v1.35 stable·v1.37 제약·resizePolicy.
 - [VPA 1.8.1 API](https://raw.githubusercontent.com/kubernetes/autoscaler/vertical-pod-autoscaler-1.8.1/vertical-pod-autoscaler/docs/api.md) — 제자리 변경과 축출을 제어하는 `updateMode`.
 - [Kubernetes Pod QoS](https://kubernetes.io/docs/concepts/workloads/pods/pod-qos/) — v1.37·Pod-level 조건·MemoryQoS 선택 설정.

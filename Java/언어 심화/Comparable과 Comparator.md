@@ -25,6 +25,7 @@ public class Employee implements Comparable<Employee> {
         this.department = department;
         this.middleName = middleName;
     }
+    public String getName() { return name; }
     public String getDepartment() { return department; }
     public int getSalary() { return salary; }
     public String getMiddleName() { return middleName; }
@@ -45,26 +46,34 @@ Comparator<Employee> byDeptThenSalaryDesc =
     Comparator.comparing(Employee::getDepartment)
               .thenComparing(Comparator.comparingInt(Employee::getSalary).reversed());
 
+var employees = new ArrayList<>(List.of(
+        new Employee("수진", 5000, "영업", null),
+        new Employee("지수", 4000, "개발", null),
+        new Employee("민수", 5000, "개발", null)));
 employees.sort(byDeptThenSalaryDesc);
+System.out.println(employees.stream().map(Employee::getName).toList());
+// [민수, 지수, 수진]
 ```
 
-위 예제의 연봉 순서는 같은 연봉의 서로 다른 직원을 동등하게 비교한다. 이런 자연 순서는 `equals`와 일관되지 않으므로, 직원의 유일성을 보존할 `TreeSet`에는 식별자를 포함한 비교 기준을 별도로 설계해야 한다.
+자연 순서는 연봉만 비교하고, `byDeptThenSalaryDesc`는 부서 이름을 먼저 비교한 뒤 같은 부서에서만 연봉을 내림차순으로 비교한다. `List.sort`는 두 직원의 비교 결과가 `0`이어도 둘 다 남긴다. `TreeSet`은 그 비교 결과를 중복 판단에도 사용한다.
 
 `compareTo`/`compare`는 계약에 따라 음수/0/양수를 반환하며, 절대적인 크기가 아니라 부호(sign)만 의미를 가진다. `a.compareTo(b) < 0`은 "a가 b보다 앞선다"는 뜻이다. 부호의 반대칭성, 추이성, `compare(a,b)==0`일 때 제3의 값과 비교한 부호가 같다는 조건도 지켜야 한다.
 
-```mermaid
-flowchart LR
-    A["TreeSet/TreeMap 삽입"] --> B{"Comparator 지정됨?"}
-    B -->|Yes| C["Comparator.compare(a, b)로 순서 결정"]
-    B -->|No| D["a.compareTo(b)로 순서 결정 (Comparable 필수)"]
-    C --> E["레드-블랙 트리 위치 결정"]
-    D --> E
-```
+### 비교 결과가 0인 직원을 목록과 집합에 넣기
+
+위 직원 가운데 수진과 민수만, 수진을 먼저 넣는다고 하자. 두 사람의 연봉은 모두 5000이다. 연봉만 비교하는 위 `compareTo`를 쓰면 다음 결과가 나온다.
+
+| 같은 두 직원을 넣은 위치 | 비교 결과가 0일 때 | 남는 직원 수 |
+|---|---|---:|
+| `List`에 추가한 뒤 자연 순서로 정렬 | 두 직원의 기존 순서를 유지 | 2 |
+| 자연 순서의 `TreeSet`에 차례로 추가 | 두 번째 `add`가 `false` 반환 | 1 |
+
+같은 연봉의 직원들을 집합에서도 구분해야 한다면 비교의 마지막 기준에 고유한 직원 ID를 둔다.
 
 ## 실무 관점
 - 도메인 객체가 명확한 하나의 기본 정렬 기준(예: 날짜, ID)을 가진다면 `Comparable`을 구현해 `TreeSet`/`TreeMap`, `Collections.sort(list)`에서 별도 인자 없이 정렬되게 한다. 상황마다 다른 기준으로 정렬해야 한다면(관리자 화면에서는 이름순, 리포트에서는 매출순) `Comparator`를 그때그때 생성해서 넘긴다.
 - `compareTo`의 결과와 `equals()`의 결과는 반드시 일관되어야 한다는 강제 규칙은 없지만, "일관성 있게 만드는 것을 강력히 권장"한다(`compareTo`가 0이면 `equals`도 `true`). 이 일관성이 깨지면 `TreeSet`/`TreeMap`은 `equals()`가 아니라 `compareTo() == 0`을 기준으로 중복을 판단하므로, `equals()`로는 다른 객체인데 `TreeSet`에 넣으면 하나만 남는 혼란스러운 상황이 생긴다.
-- `int`를 반환하는 getter를 `Comparator.comparing`의 키 추출기로 쓰면 참조형 결과에 맞추는 박싱 변환이 필요하다. `comparingInt()`/`comparingLong()`/`comparingDouble()`은 기본형 경로로 이 변환을 피한다. 반면 이미 저장된 `Integer` 참조를 반환하는 getter는 그 참조를 사용할 뿐 매 추출마다 새로 박싱하지 않는다. 박싱 변환도 캐시·JIT에 따라 새 객체 할당으로 이어지지 않을 수 있으므로 실제 할당과 정렬 비용을 측정한다.
+- `int` 연봉을 `Comparator.comparing`으로 비교하면 참조형 키로 박싱한다. `comparingInt`는 기본형 키를 직접 비교한다. `long`과 `double`에도 각각 `comparingLong`, `comparingDouble`이 있다. 이미 저장된 `Integer`를 반환하는 getter는 그 참조를 쓴다. 캐시와 JIT가 실제 할당량을 바꿀 수 있으므로 성능 차이는 측정한다.
 - 뺄셈으로 `compare`를 구현하는 `(a, b) -> a.getValue() - b.getValue()` 패턴은 오버플로(overflow) 위험이 있다. `int` 범위 경계 근처 값에서 부호가 뒤집혀 정렬이 깨질 수 있으므로 `Integer.compare()`나 `Long.compare()`를 쓰는 것이 안전하다.
 
 ## 심화 Q&A
@@ -73,10 +82,19 @@ flowchart LR
 `TreeSet`은 원소의 중복 여부를 `equals()`가 아니라 `compareTo() == 0`으로 판단한다. 예를 들어 이름이 다르지만 우연히 같은 정렬 키(예: 생일)를 가진 두 객체를 `TreeSet`에 넣으면, `equals()`로는 서로 다른 객체임에도 `compareTo()`가 0을 반환해 두 번째 삽입이 무시된다. `List` 기반 코드에서는 정상 동작하다가 `TreeSet`/`TreeMap`으로 자료구조를 바꾸는 순간 이런 데이터 유실이 드러나는 경우가 실무에서 흔하다.
 
 ### Q. Comparator.comparing()으로 만든 정렬 기준이 null 값을 만나면 어떻게 처리해야 하는가?
-키 추출 결과가 `null`일 수 있다면 `Comparator.nullsFirst()`/`Comparator.nullsLast()`로 감싸야 한다. 그렇지 않으면 내부적으로 `Comparable.compareTo()`를 호출하는 시점에 `NullPointerException`이 발생한다. `Comparator.comparing(Employee::getMiddleName, Comparator.nullsLast(Comparator.naturalOrder()))`에서 안쪽 `nullsLast()`는 이름이 `null`인 경우에 적용된다. 직원 객체 자체가 `null`일 수 있다면 완성한 `Comparator<Employee>`도 `Comparator.nullsLast(...)`로 감싼다.
+같은 직원 목록에서 중간 이름이 비어 있는 사람을 맨 뒤에 두려면 이름을 비교하는 단계에 `nullsLast`를 적용한다.
+
+```java
+Comparator<String> byName = Comparator.nullsLast(Comparator.naturalOrder());
+var byMiddleName = Comparator.comparing(Employee::getMiddleName, byName);
+```
+
+이름이 `null`이면 `byName`이 뒤로 보낸다. 키 추출 결과를 자연 순서 비교기에 바로 넘기면 `NullPointerException`이 발생한다.
+
+`Employee` 객체 자체도 `null`이면 완성한 `Comparator<Employee>`를 `Comparator.nullsLast(...)`로 한 번 더 감싼다.
 
 ### Q. thenComparing()을 여러 번 연결할 때 순서가 결과에 어떤 영향을 주는가?
-`thenComparing()`은 앞선 비교 결과가 0(동률)일 때만 다음 기준을 적용한다. 따라서 가장 우선순위가 높은 정렬 기준을 첫 `comparing()`에, 그다음 우선순위를 이어지는 `thenComparing()`에 순서대로 배치해야 한다. 순서를 바꾸면 "부서 우선, 그다음 연봉" 정렬과 "연봉 우선, 그다음 부서" 정렬처럼 완전히 다른 결과가 나온다.
+`thenComparing()`은 앞 기준이 동률일 때만 적용된다. `(B,5), (A,4), (A,8)`에서 부서는 오름차순, 같은 부서의 연봉만 내림차순으로 정렬하면 `A8 → A4 → B5`다. 부서와 연봉을 모두 오름차순으로 묶은 뒤 마지막에 `reversed()`를 호출하면 부서까지 뒤집혀 `B5 → A8 → A4`가 된다.
 
 ### Q. 뺄셈 기반 compare 구현이 위험한 구체적인 사례는?
 `(a, b) -> a.getValue() - b.getValue()`에서 `a.getValue()`가 `Integer.MIN_VALUE`에 가깝고 `b.getValue()`가 양수라면 뺄셈 결과가 `int` 범위를 넘어 오버플로가 나 부호가 뒤집힌다. 이 경우 실제로는 `a`가 더 작은데 `compare`가 양수를 반환해 정렬 순서가 뒤바뀌거나, 정렬 알고리즘의 비교 일관성 가정이 깨져 `IllegalArgumentException("Comparison method violates its general contract!")` 같은 런타임 예외가 발생할 수 있다(일부 정렬 구현은 발견한 계약 위반에 예외를 던질 수 있지만 모든 위반을 검출하는 검증기는 아니다).
@@ -88,15 +106,15 @@ flowchart LR
 `TreeMap`/`TreeSet`은 레드-블랙 트리(Red-Black Tree) 기반이라 삽입/조회/삭제가 `O(log n)`이며, `compareTo`/`compare` 호출 비용이 삽입마다 트리 높이만큼 반복된다. `HashMap`/`HashSet`은 평균 `O(1)`로 더 빠르지만 순서를 보장하지 않는다. 정렬된 순회(range query, `firstKey()`, `ceilingKey()` 등)가 필요 없다면 `HashMap`이, 항상 정렬된 상태를 유지해야 하거나 범위 검색이 필요하면 `TreeMap`이 적합하다.
 
 ### Q. nullsLast를 쓴 Comparator에 reversed를 붙이면 null은 계속 뒤에 있는가?
-A. 전체 비교기를 뒤집으면 null의 순서도 뒤집힌다. `Comparator.nullsLast(naturalOrder()).reversed()`는 null을 먼저 둔다. 내림차순이면서 null을 뒤에 두려면 `Comparator.nullsLast(reverseOrder())`처럼 값 비교기만 뒤집고 null 정책을 바깥에 둔다. 객체 자체의 null과 keyExtractor가 반환하는 null은 서로 다른 단계에서 처리한다.
+`nullsLast`가 붙은 오름차순 비교기 전체에 `reversed()`를 적용하면 `1, 2, null`은 `null, 2, 1` 순서가 된다. 숫자만 뒤집으려면 값 비교기에 먼저 `reverseOrder()`를 적용한 뒤 바깥을 `nullsLast`로 감싼다. 같은 세 값이 `2, 1, null`로 정렬된다.
 
 ### Q. TreeSet에 넣은 객체의 정렬 필드를 변경하면 자동으로 재배치되는가?
-A. 아니다. 비교 기준이 바뀌어도 기존 트리 위치는 자동으로 갱신되지 않아 조회·삭제가 실패하거나 정렬 순서가 깨질 수 있다. 정렬 키를 불변으로 만들거나 값 변경 전에 제거한 뒤 새 상태로 다시 삽입한다. 비교기 자체가 외부의 가변 우선순위 설정을 읽는 경우에도 같은 문제가 생긴다.
+A. `TreeSet`에 넣은 원소의 정렬 키를 바꿔야 하면 기존 키로 제거한 뒤 새 키로 다시 삽입한다. 키만 바꾸면 트리의 위치는 그대로라 조회·삭제가 실패하거나 순서가 깨질 수 있다. 키를 불변으로 두면 위치가 바뀔 일이 없다. 비교기 자체가 외부의 가변 우선순위 설정을 읽는 경우에도 같은 문제가 생긴다.
 
 ## 관련 개념
-- [[equals와 hashCode]]
-- [[HashMap 내부 구조]]
-- [[Stream API]]
+- [equals와 hashCode](../언어%20핵심/equals와%20hashCode.md)
+- [HashMap 내부 구조](../컬렉션과%20스트림/HashMap%20내부%20구조.md)
+- [Stream API](../컬렉션과%20스트림/Stream%20API.md)
 
 ## 참고 자료
 

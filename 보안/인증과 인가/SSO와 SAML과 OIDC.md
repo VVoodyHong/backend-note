@@ -8,44 +8,48 @@ updated: 2026-12-01
 # SSO와 SAML과 OIDC
 
 ## 핵심 정의
-싱글 사인온(Single Sign-On, SSO)은 사용자가 한 번 로그인한 뒤 신뢰 관계를 맺은 여러 앱에 접근할 수 있게 하는 인증 모델이다. 새 앱을 열면 서비스 제공자(Service Provider, SP)가 로그인 여부를 직접 관리하는 대신 신원 제공자(Identity Provider, IdP)의 인증 결과를 신뢰할 수 있는지 확인한다. 이 구조를 연합 인증(federated authentication)이라 한다. SAML과 OIDC는 두 주체가 인증 결과를 교환하는 방법을 정의한다.
-
-SAML(Security Assertion Markup Language) 2.0은 2005년 확정된 XML 기반 표준으로, IdP가 서명된 XML 문서(Assertion)를 브라우저를 통해 SP에 전달하는 방식이다. OIDC(OpenID Connect)는 OAuth 2.0 위에 얹은 JSON 기반 인증 표준으로, IdP가 서명된 JWT 형태의 `id_token`을 발급한다. OAuth2/OIDC의 위임 인가 관점 세부 동작은 [[OAuth2와 소셜 로그인]]을 참고하고, 이 노트는 기업 환경의 SSO 연합 인증 관점에 집중한다.
+싱글 사인온(Single Sign-On, SSO)을 사용하면 사내 포털에 로그인한 사람이 비용 정산 앱을 열 때 같은 신원 제공자(Identity Provider, IdP)의 인증 결과를 재사용할 수 있다. 정산 앱은 그 결과를 검증한 뒤 **자기 앱의 로그인 세션**을 만든다. 이렇게 서로 신뢰하는 시스템 사이에서 인증을 맡기는 방식을 연합 인증(federated authentication)이라 한다.
 
 ## 동작 원리 / 구조
 
+### 사내 앱을 열 때 어떤 요청이 브라우저를 지나가는가?
+
 ```mermaid
 sequenceDiagram
-    participant U as User(Browser)
-    participant SP as Service Provider(사내 앱)
-    participant IdP as Identity Provider
-
-    U->>SP: 앱 접근 시도
-    SP->>U: 인증 안 됨 -> IdP로 리다이렉트 (AuthnRequest 또는 Authorization Request)
-    U->>IdP: 리다이렉트
-    IdP->>U: 로그인 화면(요청 조건이 기존 세션 재사용을 허용하면 생략)
-    U->>IdP: 필요시 자격 증명 입력
-    IdP-->>U: SAML Response 또는 OIDC authorization code
-    U->>SP: 응답 전달
-    opt OIDC Authorization Code Flow
-        SP->>IdP: code + PKCE verifier (및 client 인증)
-        IdP-->>SP: ID Token + Access Token
+    accTitle: 사내 앱의 로그인 세션이 만들어지는 과정
+    accDescr: 브라우저가 IdP의 응답을 사내 앱에 전달한다. OIDC 코드 방식에서는 앱이 서버 간에 코드를 교환한다. 검증이 끝나면 앱이 별도의 로컬 세션을 만든다.
+    participant U as 브라우저
+    participant SP as 사내 앱
+    participant I as IdP
+    U->>SP: 앱 접근
+    SP-->>U: IdP로 리다이렉트
+    U->>I: 인증 요청
+    opt 새 로그인이 필요한 경우
+        U->>I: IdP 화면에서 사용자 인증
     end
-    SP->>SP: 응답·서명·issuer/audience·요청 연계 검증, 로컬 세션 생성
+    I-->>U: SAML Response 또는 OIDC code
+    U->>SP: 응답 전달
+    opt OIDC 코드 교환
+        SP->>I: code와 PKCE verifier
+        I-->>SP: ID Token과 Access Token
+    end
+    SP->>SP: 응답 검증 및 로컬 세션 생성
     SP-->>U: 로그인 완료
 ```
 
-| 구분 | SAML 2.0 | OIDC |
-|---|---|---|
-| 포맷 | XML (서명된 Assertion, base64 인코딩) | JSON (JWT 형태 id_token) |
-| 기반 프로토콜 | 독자 표준 | OAuth 2.0 확장 |
-| 전송 방식 | 브라우저 리다이렉트/POST 바인딩 | HTTP redirect + REST(token endpoint) |
-| 토큰/메타데이터 크기 | 상대적으로 큼(수 KB XML) | claim·서명 크기에 따라 달라짐 |
-| 키/메타데이터 갱신 | IdP 메타데이터 XML에 인증서를 등록, 신뢰하는 메타데이터 갱신과 키 overlap 필요; 자동화 가능 | JWKS 엔드포인트에서 공개키를 동적으로 조회, 자동 회전에 유리 |
-| 모바일/SPA 지원 | 브라우저 SSO 중심; 모바일은 외부 브라우저·broker 통합 필요 | Authorization Code + PKCE로 자연스럽게 지원 |
-| 대표 사용처 | 레거시 엔터프라이즈 IdP, 규제 산업, B2B 연합 | 신규 서비스, 모바일 앱, API, SPA |
+앱의 인증 요청은 SAML의 `AuthnRequest` 또는 OIDC의 Authorization Request다. 요청 조건이 기존 IdP 세션의 재사용을 허용하면 로그인 화면과 자격 증명 입력을 건너뛴다. OIDC 코드 교환에서는 등록한 방식에 따라 클라이언트도 인증한다. 앱은 각 프로토콜에 맞게 서명, 발급자, 수신 대상, 보낸 요청과의 연계를 검증한 뒤 로컬 세션을 만든다.
 
-프로토콜 선택은 연동할 IdP, 고객의 지원 요구, 기존 인증 체계에 따른다. 실무에서 SP를 만들 때는 특정 프로토콜에 종속되지 않도록 Spring Security의 `saml2Login()`과 `oauth2Login()`처럼 프로토콜을 추상화한 설정 계층을 쓰는 것이 일반적이다.
+### 사내 앱이 받는 인증 결과 비교
+
+SAML(Security Assertion Markup Language) 2.0의 브라우저 SSO에서는 서비스 제공자(Service Provider, SP)인 사내 앱이 XML 형식의 인증 응답을 검증한다. OIDC(OpenID Connect)는 OAuth 2.0에 인증을 더한다. 코드 방식에서는 앱이 서버 간 교환으로 받은 ID 토큰을 검증한다. API를 대신 호출할 권한은 [[OAuth2와 소셜 로그인]]에서 다룬다.
+
+| 같은 로그인에서 확인할 것 | SAML 2.0 Web Browser SSO 예 | OIDC 코드 방식 예 |
+|---|---|---|
+| 브라우저가 앱으로 가져오는 값 | 인증에 관한 XML Assertion을 담은 SAML Response | 일회용 인가 코드 |
+| 앱이 검증하는 인증 결과 | 신뢰한 IdP의 서명과 Assertion의 대상·시각·요청 조건 등 | 코드 교환으로 받은 ID Token의 서명·발급자·대상·요청 조건 등 |
+| 검증 키를 얻는 곳 | 신뢰하기로 한 IdP 메타데이터의 인증서 등 | 신뢰한 발급자의 JWKS 등 |
+
+기업 고객이 어느 방식을 지원하는지에 따라 Spring Security의 `saml2Login()` 또는 `oauth2Login()`을 구성한다. 아래 YAML은 인증 요청에 서명할 사내 앱의 키와, 응답 검증에 쓰는 IdP 인증서를 서로 다른 위치에 설정한 SAML 예다.
 
 ```yaml
 # Spring Security SAML2 SP 설정 예시
@@ -72,8 +76,8 @@ spring:
 서명 검증만으로 로그인 응답을 수락하지 않는다. OIDC는 issuer·audience·exp와 요청의 state/nonce 및 PKCE를 사용 흐름에 맞게 검증한다. SAML은 신뢰하는 IdP 서명, Destination/Recipient, Audience, 시간 조건과 assertion 재사용 차단을 확인한다. SP가 시작한 로그인은 InResponseTo로 원래 요청에 연결하고, IdP가 시작한 unsolicited 응답은 별도 허용 정책으로 다룬다. YAML은 키/인증서 파일을 실제 제공해야 하는 SP 설정 발췌다.
 
 ## 실무 관점
-- **SCIM과 세트로 도입**: 로그인만 연합하고 사용자 생성/삭제/역할 변경을 수동으로 관리하면 퇴사자 계정이 SP마다 남아있는 사고로 이어진다. 엔터프라이즈 SSO는 실무적으로 SAML/OIDC(인증) + SCIM(사용자 생명주기 동기화) + MFA/감사 로그(컴플라이언스)를 함께 갖추는 것이 표준 요구사항이다.
-- **인증서 롤오버 장애**: SAML은 IdP 서명 인증서가 만료되기 전에 새 인증서를 메타데이터에 겹쳐서(overlap window) 배포하고, 모든 SP가 새 인증서를 갱신해야 한다. 이 절차를 누락하면 특정 시점에 다수 SP의 SSO가 동시에 끊기는 장애가 발생한다. OIDC는 JWKS 엔드포인트를 통해 키 ID(kid) 기반으로 클라이언트가 자동으로 새 키를 가져오므로 이런 수동 롤오버 부담이 적다.
+- **로그인과 계정 수명**. SAML이나 OIDC로 로그인을 연합해도 퇴사자의 계정은 각 SP에 남을 수 있다. SCIM으로 사용자·그룹 변경을 동기화할지, MFA와 감사 기록을 어디서 맡을지 별도로 정한다.
+- **서명 키 교체**. SAML은 메타데이터에 기존 키와 새 키를 함께 배포해 각 SP가 새 서명을 검증할 시간을 둔다. OIDC도 새 `kid`에 맞는 키를 JWKS에서 얻지 못하면 검증할 수 없다. 어느 쪽이든 발급자가 키를 전환하기 전에 검증자의 갱신 경로를 확인한다.
 - **XML 서명 취약점**: SAML 구현체에서 XML Signature Wrapping, XML 엔티티 확장(XXE) 같은 취약점이 반복적으로 보고되어 왔다. 직접 파서를 구현하기보다 검증된 라이브러리(Spring Security SAML2, OpenSAML 등)를 최신 버전으로 유지하는 것이 중요하다.
 - **리다이렉트 URI/ACS URL 불일치**: OIDC의 redirect_uri, SAML의 Assertion Consumer Service(ACS) URL이 IdP에 등록된 값과 정확히 일치하지 않으면 로그인이 실패한다. 로컬(http)과 운영(https) 환경 값을 혼용하는 실수가 흔하다.
 - **선택 기준**: 신규 서비스이고 모바일/API 지원이 필요하면 OIDC를 기본으로 하고, 고객사가 사내 IdP(ADFS, 레거시 Okta/PingFederate 구성 등)로 SAML만 지원한다면 SP 쪽에서 SAML도 함께 구현해야 하는 경우가 많다. 두 프로토콜 모두 지원하되 내부 세션/토큰 모델은 통일하는 것이 유지보수에 유리하다.
@@ -82,7 +86,16 @@ spring:
 
 OIDC Core 1.0 errata set 2에서 사용자를 안정적으로 구별하는 기준은 검증된 `iss`와 `sub`의 조합이다. `sub`는 발급자 내부에서 유일하며 다른 사용자에게 재할당되지 않지만, 다른 IdP의 같은 문자열까지 같은 사용자를 뜻하지 않는다. 이메일과 `preferred_username`은 유일성·불변성이 보장되지 않는다.
 
-따라서 이메일이 같다는 이유로 신규 연합 계정을 기존 관리자 계정에 자동 연결하지 않는다. `email_verified=true`도 해당 IdP가 검증 시점의 이메일 제어권을 확인했다는 뜻이지, 다른 IdP 계정과 동일인이라는 보장은 아니다. 로컬 계정과 연합 신원의 매핑을 따로 보관하고, 계정 연결에는 기존 계정 소유 확인이나 신뢰한 조직의 별도 연결 절차를 둔다.
+같은 이메일 주소가 있는 두 로그인 응답을 비교해 보자. 이 예의 두 발급자는 모두 서비스가 신뢰하며, 각 ID Token 검증을 통과했다.
+
+| 검증한 발급자 | `sub` | 로컬 서비스의 판단 |
+|---|---|---|
+| A | `42` | A의 42에 연결된 계정 조회 |
+| B | `42` | B의 42는 별도 신원. 계정 연결에는 소유 확인 필요 |
+
+여기서 A와 B의 `iss`는 각각 `https://login.a.example`과 `https://login.b.example`이고, 이메일은 둘 다 `user@example.com`이다.
+
+`email_verified=true`는 해당 발급자가 이메일 제어권을 확인했다는 뜻이다. 서로 다른 발급자의 계정을 연결할 때는 기존 계정 소유 확인이나 신뢰한 조직의 별도 연결 절차가 필요하다.
 
 UserInfo를 추가로 조회했다면 응답의 `sub`가 이미 검증한 ID Token의 `sub`와 정확히 같은지 확인해야 한다. 불일치한 프로필을 로그인 사용자에게 붙여서는 안 된다. Pairwise subject identifier를 쓰는 IdP에서는 같은 사람도 클라이언트의 sector에 따라 다른 `sub`를 받을 수 있으므로, 서비스 간 계정 병합을 `sub` 문자열 비교만으로 구현하지 않는다.
 
@@ -91,9 +104,11 @@ UserInfo를 추가로 조회했다면 응답의 `sub`가 이미 검증한 ID Tok
 민감한 작업에서 최근 재인증을 요구한다면 ID Token의 발급 시각인 `iat`만 보지 않는다. OIDC Core 1.0 errata set 2의 `auth_time`은 사용자가 실제 인증한 시각이다. Refresh Token으로 새 ID Token을 받으면 `iat`는 새 발급 시각이지만, 포함된 `auth_time`은 원래 인증 시각이어야 한다. 토큰 갱신 성공을 사용자가 방금 재인증했다는 증거로 취급하지 않는다.
 
 ```text
-09:00  로그인            auth_time = 09:00
-09:40  ID Token 재발급    auth_time = 09:00   iat = 09:40
-09:42  민감 작업 요청     마지막 인증으로부터 42분 경과
+09:00  사용자 로그인
+09:40  ID Token 재발급
+       auth_time = 09:00
+       iat       = 09:40
+09:42  민감 작업 요청
 ```
 
 최근 10분 이내 인증을 요구하는 서비스라면 이 예에서 재인증이 필요하다. 토큰은 2분 전에 발급됐다.
@@ -102,16 +117,29 @@ UserInfo를 추가로 조회했다면 응답의 `sub`가 이미 검증한 ID Tok
 
 ### OIDC 로그아웃의 적용 범위
 
-애플리케이션(Relying Party, RP)의 로컬 세션을 지워도 OpenID Provider(OP)의 브라우저 세션이 남으면 다음 로그인 요청에서 사용자 입력 없이 인증될 수 있다. RP-Initiated Logout을 지원한다면 로컬 세션을 종료하고, OP의 `end_session_endpoint`로 로그아웃을 요청한다. 로그아웃 뒤 복귀 주소는 OP에 미리 등록한 `post_logout_redirect_uri`를 사용한다.
+애플리케이션(Relying Party, RP)의 세션을 지워도 OpenID Provider(OP)의 브라우저 세션이 남으면 다음 로그인 때 사용자 입력 없이 인증될 수 있다. RP-Initiated Logout에서는 RP가 브라우저를 OP의 `end_session_endpoint`로 보낸다. RP가 리다이렉트 전에 자기 세션부터 종료할지, OP의 통지를 받아 종료할지는 RP가 정한다.
 
-여러 RP의 로컬 세션을 끝내려면 OP의 로그아웃 통지와 각 RP의 처리가 필요하다. Front-Channel Logout은 브라우저를 경유하므로 iframe에서 쿠키 등 사이트 데이터가 제한되면 실패할 수 있다. Back-Channel Logout은 OP가 RP에 서명된 Logout Token을 직접 전달한다. RP는 서명·`iss`·`aud`·`iat`·`exp`를 검증한다. `events`에는 Back-Channel Logout 이벤트가 있어야 하고, `nonce`는 없어야 한다. 명세는 다른 용도의 JWT와 혼동을 줄이도록 헤더의 `typ`에 `logout+jwt`를 명시할 것을 권장한다. `sid`가 있으면 해당 OP 세션에 연결된 로컬 세션을 찾아 폐기하고, `sid` 없이 `sub`만 있으면 해당 `iss`와 `sub`에 연결된 RP 세션 전체가 대상이다.
+OP가 로그아웃 뒤 사용자를 앱으로 돌려보내려면 `post_logout_redirect_uri`가 사전 등록값과 정확히 일치해야 한다. OP에 `id_token_hint`를 함께 보내는 것이 권장된다. 힌트가 없을 때는 OP가 다른 수단으로 복귀 대상의 정당성을 확인할 수 있어야 한다.
 
-두 브라우저나 기기에서 로그인한 상태로 단일 세션 종료와 사용자 전체 종료를 각각 시험한다. 명세는 로그아웃한 세션에서 `offline_access` 없이 발급한 Refresh Token의 폐기를 권장한다. `offline_access`를 허용해 발급한 토큰은 일반적으로 유지한다. 이미 발급된 Access Token의 사용 가능 여부는 리소스 서버의 토큰 만료·폐기 정책에 달려 있다. [[세션 기반 인증과 토큰 기반 인증 비교]]에서 세션과 토큰의 수명 경계를 이어서 다룬다.
+여러 RP의 로컬 세션을 끝내려면 OP의 통지를 각 RP가 처리해야 한다. Front-Channel Logout은 브라우저를 경유한다. iframe에서 쿠키 등 사이트 데이터 접근이 제한되면 세션을 찾지 못할 수 있다. Back-Channel Logout은 OP가 서명된 Logout Token을 RP에 직접 보낸다.
+
+RP는 서명과 발급자(`iss`), 수신 대상(`aud`), 발급·만료 시각(`iat`, `exp`)을 검증한다. Logout Token에는 토큰 ID(`jti`)와 로그아웃을 나타내는 `events`가 필요하다. `nonce`는 허용하지 않는다. 최근에 같은 `jti`를 처리했는지 추가로 검사할 수 있다. 명세는 토큰 용도를 나타내는 헤더 `typ: logout+jwt`도 권장한다.
+
+검증한 통지의 `sid`는 해당 OP 세션에 연결된 로컬 세션을, `sid` 없이 들어온 `sub`는 같은 `iss`와 `sub`의 RP 세션 전체를 가리킨다.
+
+같은 발급자의 같은 사용자에게 노트북 세션 S1, 휴대폰 세션 S2가 있고 앱이 둘을 구분해 저장했다고 하자. 각각 두 세션이 모두 열려 있는 상태에서 시작해 통지의 적용 범위를 비교한다.
+
+| RP가 검증한 통지 | 노트북 S1 | 휴대폰 S2 |
+|---|---|---|
+| S1의 `sid`로 세션 지정 | 종료 | 유지 |
+| `sid` 없이 해당 사용자의 `sub`만 지정 | 종료 | 종료 |
+
+검증에 성공한 통지가 이미 종료한 세션을 지정해도 로그아웃은 성공으로 처리한다. 만료된 통지나 RP의 중복 검사에서 거부된 토큰은 이 단계에 도달하지 않는다. 로그아웃한 세션에서 `offline_access` 없이 발급한 Refresh Token은 폐기가 권장되며, 오프라인 접근용으로 발급한 토큰은 일반적으로 유지한다. 이미 발급된 Access Token의 사용 가능 여부는 리소스 서버의 만료·폐기 정책에 달려 있다. [[세션 기반 인증과 토큰 기반 인증 비교]]
 
 ## 심화 Q&A
 
 ### Q. SAML과 OIDC 중 하나가 기술적으로 완전히 대체하지 못하고 공존하는 이유는?
-A. 기술적 우위와 별개로 이미 구축된 설치 기반(installed base)이 크기 때문이다. 대기업과 공공기관, 고등교육 연합 인증망 다수가 SAML 기반으로 이미 운영 중이고 이를 교체하는 비용이 크다. 반면 모바일/API/SPA 같은 신규 아키텍처는 SAML이 구조적으로 대응하기 어려워 OIDC Authorization Code + PKCE가 표준화된 선택지다. 결과적으로 B2B SaaS는 두 프로토콜을 모두 지원해야 시장을 놓치지 않는 상황이 된다.
+A. 기존 기업 IdP와 SaaS가 SAML 메타데이터, 서명 키, 속성 매핑으로 연동되어 있다면 OIDC로 옮길 때 양쪽 설정과 사용자 식별자 매핑도 바뀐다. 기존 연동을 유지하는 비용과 전환 비용을 함께 본다. 네이티브 앱 로그인에는 외부 브라우저를 쓰는 OIDC 인가 코드 흐름과 PKCE를 적용할 수 있다. B2B SaaS가 지원할 프로토콜은 고객 IdP와 필요한 로그인 경로로 정한다.
 
 ### Q. SAML 기반 SSO에서 인증서 만료 시 흔히 발생하는 장애 패턴과 예방법은?
 A. IdP가 서명 키를 바꿨는데 SP가 새 키를 신뢰하지 않으면 로그인이 실패한다. SAML 메타데이터의 인증서를 공개 웹 PKI 인증서처럼 만료일만으로 검증하는지는 구현 정책에 달려 있어 만료 즉시 전부 실패한다고 일반화하지 않는다. 메타데이터 신뢰·유효기간·자동 갱신과 구/신 키 overlap을 함께 관리한다.
@@ -134,14 +162,15 @@ A. `id_token`은 "이 사용자가 인증되었다"는 신원 증명이지 리�
 A. SAML Web Browser SSO는 브라우저 중심 프로파일이라 모바일 앱에는 broker나 서버 측 세션 교환 같은 통합이 필요하다. 임베디드 WebView가 필수인 것은 아니다. OIDC/OAuth 네이티브 앱에서는 RFC 8252에 따라 외부 브라우저와 Authorization Code + PKCE를 사용해 앱이 사용자 자격 증명을 직접 다루지 않도록 한다.
 
 ## 관련 개념
-- [[OAuth2와 소셜 로그인]]
-- [[JWT 인증]]
-- [[RBAC와 ABAC 권한 모델]]
-- [[TLS Handshake 과정]]
+- [OAuth2와 소셜 로그인](../../Spring/Spring%20Security/OAuth2와%20소셜%20로그인.md)
+- [JWT 인증](../../Spring/Spring%20Security/JWT%20인증.md) — 서명 키를 찾은 뒤 토큰 발급자와 수신 대상을 검증하는 경로를 따라간다.
+- [RBAC와 ABAC 권한 모델](RBAC와%20ABAC%20권한%20모델.md)
+- [TLS Handshake 과정](../../네트워크/HTTP와%20HTTPS/TLS%20Handshake%20과정.md)
 
 ## 참고 자료
 
 - [OIDC Core 1.0 errata set 2](https://openid.net/specs/openid-connect-core-1_0.html) — Core 1.0 errata 2의 code flow·ID token·iss/sub·UserInfo·pairwise sector·이메일 식별자·auth_time/acr/max_age·refresh 재인증 계약.
+- [RFC 7644, SCIM 2.0](https://www.rfc-editor.org/rfc/rfc7644.html#section-1) — 서비스 사이의 사용자·그룹 생성과 변경.
 - [OIDC RP-Initiated Logout 1.0](https://openid.net/specs/openid-connect-rpinitiated-1_0.html) — OP 로그아웃 요청과 등록된 복귀 주소.
 - [OIDC Front-Channel Logout 1.0](https://openid.net/specs/openid-connect-frontchannel-1_0.html) — 브라우저를 통한 로그아웃 통지와 서드파티 사이트 데이터 제한.
 - [OIDC Back-Channel Logout 1.0 errata set 1](https://openid.net/specs/openid-connect-backchannel-1_0.html) — Logout Token 검증·sid/sub별 로컬 세션 종료 범위.

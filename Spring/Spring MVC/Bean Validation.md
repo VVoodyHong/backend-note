@@ -1,6 +1,7 @@
 ---
 category: "Spring/Spring MVC"
 tags: ["spring", "spring-mvc", "bean-validation", "jakarta-validation", "hibernate-validator"]
+aliases: ["Jakarta Validation"]
 updated: 2026-12-01
 ---
 
@@ -9,22 +10,26 @@ updated: 2026-12-01
 ## 핵심 정의
 빈 검증(Bean Validation, Jakarta Validation)은 객체의 필드, 메서드 인자, 반환값에 선언한 제약을 검사하는 명세다. Spring MVC에서 요청 본문 DTO의 필드를 검증하는 경로와 메서드 인자나 반환값에 직접 붙인 제약을 검증하는 경로는 진입 조건과 예외 타입이 다르다.
 
-예를 들어 `@Valid`를 붙인 요청 DTO는 그 객체의 제약을 검사한다. 단순 `@RequestParam`에는 `@Valid`만 붙여도 값의 범위가 생기지 않으므로 필요한 제약을 선언한다. 아래 예제는 `spring-boot-starter-validation`을 명시적으로 추가해 Hibernate Validator를 사용한다.
+`@Valid`를 붙인 요청 DTO는 객체 내부의 제약을 검사한다. `@RequestParam`의 값 범위를 검사하려면 `@Min`처럼 인자에 직접 제약을 붙인다. 아래 예는 `spring-boot-starter-validation`과 Hibernate Validator를 사용한다.
 
 ## 동작 원리 / 구조
 
-그림은 본문 변환에 성공한 뒤 `CreateUserRequest` 객체를 검증하는 경로다. 컨트롤러에 별도 `BindingResult`가 없는 아래 예제의 조건을 따른다.
+그림은 `POST /users`의 본문을 `CreateUserRequest`로 바꾼 뒤 검증하는 경로다. 별도 `BindingResult`가 없고 검증이 본문 인자에 적용된 경우를 가정한다.
 
 ```mermaid
 flowchart TD
-    A["POST /users 본문"] --> B["HandlerMethodArgumentResolver<br/>본문을 DTO로 변환"]
-    B --> C["@Valid / @Validated 감지"]
+    accTitle: POST /users 본문 검증 결과
+    accDescr: 본문을 DTO로 변환한 뒤 Valid 또는 Validated를 보고 검증한다. 제약을 만족하면 컨트롤러를 호출한다. 위반하면 MethodArgumentNotValidException이 예외 처리로 넘어간다.
+    A["POST /users"] --> B["본문 → DTO"]
+    B --> C["@Valid · @Validated"]
     C --> D["LocalValidatorFactoryBean"]
-    D --> E["Hibernate Validator 실행"]
-    E -->|위반 없음| F[컨트롤러 메서드 실행]
-    E -->|위반 발생| G["MethodArgumentNotValidException"]
-    G --> H["HandlerExceptionResolver / @ExceptionHandler"]
+    D --> E["Hibernate Validator"]
+    E -->|통과| F["컨트롤러 호출"]
+    E -->|위반| G["검증 예외"]
+    G --> H["예외 응답"]
 ```
+
+`HandlerMethodArgumentResolver`가 본문 인자를 준비한다. 검증이 실패하면 `MethodArgumentNotValidException`이 `HandlerExceptionResolver` 경로로 전달된다.
 
 주요 제약 어노테이션 예시:
 
@@ -67,13 +72,21 @@ public class UserController {
 2. 실제 검증은 `LocalValidatorFactoryBean`이 감싸고 있는 `jakarta.validation.Validator` 구현체(Hibernate Validator)가 수행한다.
 3. Spring MVC의 개별 객체 검증은 `@RequestBody`와 `@ModelAttribute` 모두 `MethodArgumentNotValidException`으로 처리된다. 이 예외는 `BindException`의 하위 타입이다. 메서드 인자에 직접 제약을 붙이면 `HandlerMethodValidationException`을 사용하는 내장 메서드 검증이 우선한다. Framework 7.0.9·7.1.0에서는 `@Valid @RequestBody List<DTO>`의 요소 검증도 이 경로를 선택한다.
 4. 해당 객체 인자 바로 뒤에 Errors/BindingResult를 두면 그 객체의 오류를 직접 처리할 수 있다. 다른 인자의 메서드 검증 실패까지 모두 흡수하는 것은 아니다.
-5. 예외가 던져진 경우 `@ExceptionHandler(MethodArgumentNotValidException.class)`나 `@ControllerAdvice`에서 이를 잡아 일관된 에러 응답 포맷으로 변환하는 것이 일반적인 패턴이다.
+5. 입력 본문 검증이 실패하면 `MethodArgumentNotValidException`을 처리하는 `@ExceptionHandler`에서 오류 응답을 만든다. 여러 컨트롤러가 공유할 포맷이면 그 핸들러를 `@ControllerAdvice`에 둔다.
+
+Framework 7.0.9·7.1.0의 기본 MVC 검증에서 같은 사용자 등록 본문은 문제가 발견되는 단계에 따라 다르게 처리됐다. 컨트롤러 클래스에는 AOP 검증용 `@Validated`를 붙이지 않았다.
+
+1. **JSON 문법 오류** — DTO를 만들기 전에 `HttpMessageNotReadableException`이 발생한다. 인자 뒤에 `BindingResult`를 선언해도 이 변환 오류를 받을 수 없다.
+2. **올바른 JSON, 빈 `username`** — DTO는 생성되고 `@Valid` 검증에서 실패한다. 바로 뒤에 `BindingResult`가 있으면 컨트롤러가 오류를 받고, 없으면 `MethodArgumentNotValidException`이 발생한다.
+3. **본문 없음** — `@Valid @RequestBody(required = false)`는 `null`을 전달한다. 같은 인자에 `@NotNull`까지 붙이면 MVC 내장 메서드 검증이 `HandlerMethodValidationException`으로 거부한다.
 
 메서드 검증(Method Validation)의 실행 경계는 빈 종류에 따라 다르다. 일반 빈에서는 클래스에 `@Validated`를 붙이고 `MethodValidationPostProcessor`가 만든 프록시를 거쳐야 인자·반환값 제약 검사가 실행된다. 기본적으로 `ConstraintViolationException`을 사용한다. Spring Framework 6.1부터 MVC는 컨트롤러의 메서드 인자와 반환값을 내장 검증하고 `HandlerMethodValidationException`으로 위반을 전달한다.
 
 MVC·WebFlux에서 컨트롤러 클래스에 `@Validated`가 있으면 내장 메서드 검증을 건너뛴다. 직접 선언한 메서드 제약은 일반 빈과 같은 AOP 검증 구성이 있어야 실행된다. 개별 요청 본문 바인딩의 검증은 별도 경로다.
 
-Framework 7.0.9·7.1.0의 WebFlux 내장 메서드 검증은 컨트롤러의 인자를 검사한다. 예를 들어 `@RequestParam @Min` 위반은 `HandlerMethodValidationException`이다. `@Valid @RequestBody Mono<DTO>`는 본문을 구독해 디코딩한 객체를 검사하므로, 다른 인자가 메서드 검증을 통과해도 본문 위반은 `WebExchangeBindException`으로 전달된다. WebFlux의 내장 경로에서는 `@NotBlank`가 붙은 직접 반환값과 `@Valid`가 붙은 `Mono<DTO>`의 응답 값이 그대로 전달될 수 있다. 직접 반환값 제약은 AOP 메서드 검증에서 적용할 수 있고, Publisher가 내보내는 값은 응답 파이프라인에서 검증할 수 있다.
+Framework 7.0.9·7.1.0에서 WebFlux 내장 메서드 검증은 핸들러 인자의 `@RequestParam @Min` 위반을 `HandlerMethodValidationException`으로 알린다. `@Valid @RequestBody Mono<DTO>`는 본문을 구독해 디코딩한 객체를 검사한다. 다른 인자가 통과해도 본문 위반은 `WebExchangeBindException`으로 전달된다.
+
+이 내장 경로에서는 `@NotBlank`를 붙인 직접 반환값이나 `@Valid`를 붙인 `Mono<DTO>` 응답 값이 그대로 전달될 수 있다. 직접 반환값에는 AOP 메서드 검증을 적용하고, Publisher가 내보낸 값은 응답 파이프라인에서 검사할 수 있다.
 
 일반 빈의 AOP 검증은 기본적으로 ConstraintViolationException을 던지지만, MethodValidationPostProcessor의 adaptConstraintViolations=true를 설정하면 MethodValidationException으로 결과를 변환할 수 있다. 예제의 age와 apiKey는 null을 허용하며 필수 입력이라면 NotNull/NotBlank를 추가한다.
 
@@ -108,20 +121,32 @@ A. 명세는 현재 검증 경로에서 이미 방문한 인스턴스의 cascade
 A. 비밀번호와 비밀번호 확인 필드가 일치하는지처럼 두 개 이상의 필드를 함께 봐야 판단 가능한 제약은 필드 하나만으로 표현할 수 없다. 이런 경우 클래스 전체를 대상으로 하는 커스텀 `ConstraintValidator<MyConstraint, MyDto>`를 만들어 클래스 레벨 어노테이션으로 적용한다. 필드 레벨 검증은 각 필드가 독립적으로 위반 여부를 판정하지만, 클래스 레벨 검증은 여러 필드 값을 함께 참조해 하나의 위반 결과를 만든다는 점이 다르다.
 
 ### Q. `@NotNull`, `@NotEmpty`, `@NotBlank`를 잘못 선택하면 어떤 실무 문제가 생기는가?
-A. `@NotNull`은 null만 막고 빈 문자열(`""`)이나 공백 문자열(`"   "`)을 통과시킨다. `@NotEmpty`는 null과 빈 문자열/빈 컬렉션을 막지만 공백만 있는 문자열은 통과시킨다. `@NotBlank`는 CharSequence가 null이 아니고 Character.isWhitespace 기준의 공백이 아닌 문자를 포함해야 한다. trim()과 모든 유니코드 문자의 판정이 같다고 가정하지 않는다. 사용자 입력 문자열 필드에 `@NotNull`만 적용하면 공백 문자열이 그대로 저장되어 이후 비즈니스 로직(예: 이름 표시)에서 빈 값이 노출되는 데이터 품질 문제로 이어지는 경우가 흔하다.
+회원 이름 필드에 같은 값을 넣어 세 제약을 비교해 보자. Jakarta Validation 3.1과 Hibernate Validator 9.1.6.Final에서 확인한 문자열 결과다.
+
+| 입력 | NotNull | NotEmpty | NotBlank |
+|---|---|---|---|
+| `null` | 거부 | 거부 | 거부 |
+| `""` | 통과 | 거부 | 거부 |
+| 일반 공백 | 통과 | 통과 | 거부 |
+| 줄 바꿈 방지 공백 | 통과 | 통과 | 통과 |
+
+두 공백 행은 각각 문자 한 개(`U+0020`, `U+00A0`)를 넣은 결과다.
+
+`@NotBlank`는 Java의 `Character.isWhitespace` 기준을 쓴다. 화면상 비어 보이는 모든 이름을 막아야 한다면 허용 문자와 정규화 기준을 별도로 정하고, 실제 입력 문자로 검증한다.
 
 ### Q. 컨트롤러 메서드의 `@RequestParam`에 `@Min` 같은 제약을 걸었을 때, 위반 시 발생하는 예외가 서비스 계층의 `@Validated` 메서드 검증과 다른 이유는 무엇인가?
 A. 서비스 빈은 `MethodValidationPostProcessor`가 만든 프록시에서 검증한다. MVC의 내장 메서드 검증은 요청 인자를 해석한 뒤 실행되어 `HandlerMethodValidationException`에 인자별 결과를 담는다. 정수 `@RequestParam`에 문자열이 들어오면 타입 변환에서 먼저 실패해 `MethodArgumentTypeMismatchException`이 발생한다. 컨트롤러에 클래스 수준 `@Validated`가 있다면 어떤 검증 경로가 실제로 구성됐는지 확인한다.
 
 ## 관련 개념
-- [[DispatcherServlet 요청 처리 흐름]]
-- [[Filter와 Interceptor]]
+- [DispatcherServlet 요청 처리 흐름](DispatcherServlet%20요청%20처리%20흐름.md)
+- [Filter와 Interceptor](Filter와%20Interceptor.md)
 
 ## 참고 자료
 
 적용 범위: Jakarta Validation 3.1, Spring Framework 6.1–7.1 MVC 검증. MVC·WebFlux 구현은 Framework 7.0.9·7.1.0 및 Hibernate Validator 9.1.3.Final·9.1.6.Final 기준.
 
 - [MVC Validation](https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-validation.html) — 인자 검증·메서드 검증·BindingResult.
+- [RequestResponseBodyMethodProcessor 7.1.0 소스](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-webmvc/src/main/java/org/springframework/web/servlet/mvc/method/annotation/RequestResponseBodyMethodProcessor.java) — 본문부터 변환한 뒤 객체 검증을 수행하는 순서와 본문 필수 조건.
 - [HandlerMethod 7.1.0 소스](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-web/src/main/java/org/springframework/web/method/HandlerMethod.java) — 직접 제약·컨테이너 요소 검증과 클래스 수준 `@Validated`의 내장 검증 분기.
 - [WebFlux InvocableHandlerMethod 7.1.0](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-webflux/src/main/java/org/springframework/web/reactive/result/method/InvocableHandlerMethod.java) — 내장 인자 검증 후 메서드 호출·결과 반환 경로.
 - [WebFlux AbstractMessageReaderArgumentResolver 7.1.0](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-webflux/src/main/java/org/springframework/web/reactive/result/method/annotation/AbstractMessageReaderArgumentResolver.java) — 디코딩 시 검증과 `WebExchangeBindException`.

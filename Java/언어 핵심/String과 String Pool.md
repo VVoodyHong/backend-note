@@ -15,7 +15,7 @@ JVM은 문자열 상수 풀(String Constant Pool)을 이용해 같은 내용의 
 - 리터럴로 생성한 문자열(`String s = "abc"`)은 String Pool을 먼저 조회해 동일한 값이 있으면 그 참조를 재사용하고, 없으면 새로 만들어 풀에 등록한다.
 - `new String("abc")`는 리터럴과 구별되는 새 `String` 인스턴스를 만든다. intern()은 같은 내용의 기존 대표가 있으면 그것을 반환하고 없을 때만 현재 인스턴스를 등록하므로 반환값을 사용해야 한다. 생성자 인자인 리터럴 자체는 별도로 인터닝된다.
 - HotSpot의 인터닝된 String 객체는 Java 7부터 일반 힙에 저장된다. StringTable이라는 관리 테이블 자체와 문자열 객체의 저장 위치는 구분하며, 도달 불가능한 문자열의 정리 시점은 컬렉터에 달려 있어 Full GC로 한정하지 않는다.
-- Java 9부터는 **Compact Strings**가 기본 적용되어, 문자열 내용이 Latin-1 범위(대부분의 영숫자)면 `char[]`(2바이트/문자) 대신 `byte[]`(1바이트/문자)로 저장해 메모리 사용량을 줄인다.
+- HotSpot의 **Compact Strings**(Java 9+)는 문자열 전체가 Latin-1로 표현되면 내부 `byte[]`에 코드 단위당 1바이트로 저장한다. 한 글자라도 범위를 벗어나면 같은 배열 형식에 UTF-16 코드 단위당 2바이트로 저장한다.
 
 ```java
 String a = "hello";
@@ -29,23 +29,18 @@ System.out.println(a == d);        // true, intern()으로 풀 참조를 가져�
 System.out.println(a.equals(c));   // true, 내용 비교
 ```
 
-```mermaid
-flowchart TB
-    subgraph Heap["Heap 영역"]
-        subgraph Pool["String Constant Pool"]
-            P1["'hello' 인스턴스"]
-        end
-        H1["new String('hello') 인스턴스"]
-    end
-    A["String a = 'hello'"] --> P1
-    B["String b = 'hello'"] --> P1
-    C["String c = new String('hello')"] --> H1
-    D["c.intern()"] --> P1
-```
+네 대입이 끝나면 네 변수는 내용이 `hello`인 두 `String` 인스턴스를 나눠 가리킨다.
+
+| 객체 | 그 객체를 가리키는 변수 |
+|---|---|
+| 풀에 있는 대표 인스턴스 | `a`, `b`, `d` |
+| `new String(...)`으로 만든 인스턴스 | `c` |
+
+`c.intern()`이 반환한 참조는 `d`에 들어간다. 그 뒤에도 `c`는 처음 생성한 객체를 계속 가리킨다.
 
 ## 실무 관점
-- 문자열 비교는 항상 `equals()`를 써야 한다. `==`는 참조 비교이므로 리터럴끼리는 우연히 통과하지만 `new String()`이나 런타임에 조합된 문자열(`substring`, `+` 연산 결과 등)에서는 예기치 않게 `false`가 나오는 버그가 흔하다.
-- 반복문 안에서 `+`로 문자열을 이어 붙이면 매번 새 `String` 객체가 생성되어 `O(n^2)` 비용이 든다. 대량의 문자열 조합에는 `StringBuilder`(단일 스레드)나 `StringBuffer`(스레드 안전, thread-safe)를 사용한다. Java 9+ javac는 일반적인 런타임 + 연결을 invokedynamic/StringConcatFactory로 변환하지만, 반복문 내부의 누적 연산까지는 최적화하지 않는다.
+- 같은 사용자 이름인지 확인할 때는 `equals()`로 내용을 비교한다. 위의 `a == b`가 참인 것은 같은 내용의 리터럴에 대한 언어 보장이다. 같은 내용을 새로 만든 `c`와 비교하면 `a.equals(c)`는 참이어도 `a == c`는 거짓이다.
+- 길이 1인 조각을 반복해서 붙여 접두부를 매번 복사하면 `n`번의 누적 복사 비용은 Θ(n²)이다. 한 표현식에서 `a + b + c`를 계산하는 경우와 루프를 돌며 결과를 다시 붙이는 경우는 [[String 연산과 StringBuilder 최적화]]에서 비교한다.
 - `intern()`을 과도하게 호출하면 String Pool이 비대해져 오히려 GC 부담이 늘 수 있다. 대량의 동적 문자열(예: 사용자 입력, 외부 데이터)을 무분별하게 `intern()`하는 것은 지양한다.
 - 로그, 캐시 키 등에서 동일 문자열이 매우 자주 반복 생성되는 경우에만 제한적으로 `intern()`이나 자체 캐시를 고려한다.
 - `String.format()`, 정규식 컴파일(`Pattern.compile`)은 비용이 크므로 반복 호출 경로(hot path)에서는 미리 컴파일하거나 대안(문자열 결합, 수동 파싱)을 검토한다.
@@ -62,7 +57,9 @@ Compact Strings가 내부 저장 공간을 줄여도 `length()`·`charAt`·`subs
 
 Java 26의 `equalsFoldCase()`와 `compareToFoldCase()`는 로케일과 독립적인 Unicode 전체 대소문자 접기(case folding)를 적용한다. 예를 들어 `"Fuß".equalsFoldCase("FUSS")`는 `true`, `equalsIgnoreCase()`로 같은 값을 비교하면 `false`다. NFC로 합성 문자를 맞추는 정규화는 별도로 적용한다.
 
-`new String(bytes, StandardCharsets.UTF_8)`은 잘못된 UTF-8을 예외로 거부하지 않고 대체 문자로 바꾼다. 깨진 입력을 거부해야 하면 `CharsetDecoder`의 `onMalformedInput(REPORT)`·`onUnmappableCharacter(REPORT)` 정책으로 디코딩한다. `getBytes(Charset)`은 잘못된 문자 시퀀스와 해당 문자셋에서 표현할 수 없는 문자를 기본 대체 바이트로 바꾼다. 손실 없는 출력이 계약이면 `CharsetEncoder`의 REPORT 정책을 사용한다. 인코딩을 지정했다는 사실과 유효성·무손실을 검증했다는 사실을 구분한다.
+`new String(bytes, StandardCharsets.UTF_8)`은 잘못된 UTF-8 바이트를 대체 문자로 바꾼다. 그런 입력을 거부하려면 `CharsetDecoder`의 `onMalformedInput`을 `REPORT`로 설정한다. 문법상 유효해도 해당 문자셋에서 대응하지 못하는 입력에는 `onUnmappableCharacter` 정책을 쓴다.
+
+반대로 `getBytes(Charset)`은 잘못된 문자 시퀀스나 출력 문자셋에 없는 문자를 대체 바이트로 바꾼다. 변환 손실을 호출자가 알아야 한다면 `CharsetEncoder`의 해당 정책을 `REPORT`로 설정한다.
 
 ## 심화 Q&A
 
@@ -76,18 +73,21 @@ Java 26의 `equalsFoldCase()`와 `compareToFoldCase()`는 로케일과 독립적
 Java 7 이전에는 PermGen 크기 제한(`-XX:MaxPermSize`) 때문에 대량의 `intern()` 호출이 `OutOfMemoryError: PermGen space`를 유발하는 경우가 있었다. Heap으로 이동한 뒤로는 일반 힙의 회수 대상이 되어 참조가 끊긴 풀 문자열이 회수될 수 있고, 메모리 관리가 유연해졌다. 다만 여전히 대량의 고유 문자열을 `intern()`하면 heap 사용량 증가와 GC 부담으로 이어질 수 있다.
 
 ### Q. Compact Strings는 어떤 문제를 해결하는가?
-과거 `String`은 내부적으로 항상 `char[]`(문자당 2바이트, UTF-16)를 사용했는데, 실제 애플리케이션에서 다루는 문자열 대부분은 Latin-1 범위(영문/숫자/기본 기호)라 절반의 바이트가 낭비됐다. Java 9부터는 내용에 따라 `byte[]`(1바이트/문자, Latin-1)와 인코딩 플래그를 함께 저장해, Latin-1 저장 배열의 바이트 수를 UTF-16 대비 절반으로 줄인다. 헤더를 포함한 객체 전체 메모리가 절반이라는 뜻은 아니다. 개발자 코드 변경 없이 JVM 내부에서 투명하게 적용된다.
+같은 길이 2인 문자열을 비교해 보자. Compact Strings가 켜진 HotSpot에서 `"AB"`는 내부 내용 배열에 2바이트를 쓰고 `"A한"`은 4바이트를 쓴다. 뒤의 문자열은 한 글자가 Latin-1 범위를 벗어나 두 코드 단위를 모두 UTF-16으로 저장한다. 두 문자열의 `length()`는 모두 2이다. 여기서 센 것은 내용 배열의 데이터만이며 객체 헤더와 배열 헤더는 별도다.
 
 ### Q. `String`이 불변으로 설계된 이유와 String Pool의 관계는?
 문자열이 가변이었다면 여러 참조가 같은 풀 인스턴스를 공유하는 구조에서 한 참조의 변경이 다른 모든 참조에 영향을 미쳐 심각한 부작용이 발생한다. 불변성은 String Pool을 통한 참조 공유를 안전하게 만드는 전제 조건이며, 동시에 해시코드 캐싱(`String`은 `hashCode()`를 최초 계산 후 캐싱), 스레드 안전성, `HashMap` 키로서의 신뢰성도 함께 확보해준다.
 
 ### Q. 대량의 문자열 결합 시 `+` 연산자 대신 `StringBuilder`를 써야 하는 이유를 성능 관점에서 설명하면?
-반복문에서 `result = result + s`를 반복하면 매 반복마다 새 연결 결과가 필요하고 이전 내용을 복사하는 비용이 누적되어 총 비용이 `O(n^2)`에 가까워진다. `StringBuilder`는 내부 `char[]`/`byte[]` 버퍼가 부족해지면 필요 최소 용량과 `(기존 용량 * 2) + 2`를 고려해 확장(`ArrayList`의 1.5배 증가와는 다른 공식)하며 재사용하므로 전체 비용이 상각(amortized) `O(n)`에 수렴한다.
+길이가 1인 조각을 `n`번 연결하면 매 반복에서 유지하는 접두부 길이가 0, 1, 2, …로 늘어난다. 매번 접두부를 복사하는 구현에서 누적 복사 비용은 Θ(n²)이다. `StringBuilder`는 같은 가변 버퍼의 끝에 조각을 추가하고 필요할 때만 확장하므로 이 예에서 전체 비용은 상각 O(n)이다. 한 표현식의 연결과 반복 연결 비용은 [[String 연산과 StringBuilder 최적화]]에서 이어서 비교한다.
+
+### Q. 같은 JVM에서 클래스를 서로 다른 로더가 정의하면 문자열 리터럴도 별개인가?
+두 로더가 같은 `State.class`를 각자 정의하고, 그 안에 `PAID` 상수와 `return "PAID";`인 메서드가 있다고 하자. 두 로더에서 꺼낸 enum 상수를 `==`로 비교하면 `false`다. 각기 다른 `State` 클래스의 상수이기 때문이다. 두 메서드가 반환한 문자열을 `==`로 비교하면 `true`다. 같은 JVM에서 두 리터럴은 인터닝된 같은 문자열을 가리킨다. [[JVM 구조와 클래스 로더#Q. 동일한 이름의 클래스를 서로 다른 클래스 로더가 각각 로드하면 어떤 문제가 생기는가?|정의 로더가 다른 두 클래스의 타입 비교]]와 연결해 보면 무엇을 비교하는지가 분명해진다.
 
 ## 관련 개념
-- [[불변 객체]]
-- [[equals와 hashCode]]
-- [[Optional]]
+- [불변 객체](불변%20객체.md)
+- [equals와 hashCode](equals와%20hashCode.md)
+- [Optional](Optional.md)
 
 ## 참고 자료
 

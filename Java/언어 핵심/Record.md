@@ -40,7 +40,9 @@ public record Range(int min, int max) {
 }
 ```
 
-- Java 21에서 **Record Patterns**(JEP 440)와 **Pattern Matching for switch**(JEP 441)가 함께 정식화되어, `switch`나 `instanceof`에서 record를 분해(deconstruct)해 컴포넌트를 바로 꺼낼 수 있다.
+- Java 21에서 **Record Patterns**(JEP 440)와 **Pattern Matching for switch**(JEP 441)가 정식 기능이 됐다. 레코드 패턴은 컴포넌트를 꺼내고, 패턴을 쓰는 `switch`는 타입별로 분기한다.
+
+Java 21 이상 JShell에서 아래 블록을 실행한 뒤 `area(new Rectangle(2, 3))`를 평가하면 `6.0`이 나온다. 일반 소스 파일에서는 아래 타입 선언과 `area()`를 클래스 안에 둘 수 있다.
 
 ```java
 sealed interface Shape permits Circle, Rectangle {}
@@ -69,7 +71,7 @@ double area(Shape shape) {
 ## 심화 Q&A
 
 ### Q. record와 일반 불변 클래스(`final` 클래스 + `private final` 필드 수동 구현)의 실질적 차이는?
-동작 자체는 유사하지만 record는 `equals()`/`hashCode()`/`toString()`을 컴파일러가 컴포넌트 전체 기준으로 자동 생성해 실수 여지를 없앤다. 대신 상속이 완전히 금지되고 접근자 이름 규칙(`x()`)이 고정되어 있어 커스터마이징 폭이 좁다. 세밀한 제어(일부 필드만 `equals` 대상으로 삼기, 상속 구조 필요)가 필요하면 일반 불변 클래스가 더 적합하다.
+record에서 직접 선언하지 않은 `equals()`·`hashCode()`·`toString()`은 컴포넌트를 기준으로 생성된다. 접근자 이름은 `x()`처럼 컴포넌트명으로 정해지고, record는 `java.lang.Record`를 상속하는 `final` 클래스다. 메서드를 직접 재정의할 수는 있으므로, 값을 재구성했을 때의 동등성 계약은 커스텀 코드에서도 확인한다.
 
 ### Q. record는 왜 다른 클래스를 상속할 수 없는가?
 record는 "이 타입은 정확히 선언된 컴포넌트들로 표현되는 값이다"라는 강한 보장(canonical representation)을 언어 차원에서 제공하려는 설계 의도를 가진다. 상속을 허용하면 하위 클래스가 상태를 추가하거나 `equals`/`hashCode` 의미를 훼손할 수 있어 이 보장이 깨진다. 그래서 record는 암묵적으로 `final`이며 다른 클래스 확장이 금지되고, 인터페이스 구현만 허용된다.
@@ -78,7 +80,7 @@ record는 "이 타입은 정확히 선언된 컴포넌트들로 표현되는 값
 컴팩트 생성자는 파라미터 목록을 다시 쓰지 않고 검증/정규화 로직만 작성하면, 컴파일러가 로직 실행 후 암묵적으로 각 파라미터를 동일한 이름의 필드에 대입하는 코드를 자동 삽입한다. 즉 개발자는 "무엇을 검증/변형할지"만 신경 쓰면 되고 대입 자체는 컴파일러가 보장한다.
 
 ### Q. Record Patterns와 sealed 타입을 함께 쓸 때 얻는 이점은 무엇인가?
-`sealed` 인터페이스는 허용된 구현체 목록을 컴파일 타임에 고정하므로, `switch`에서 모든 구현체를 다루면 `default` 분기 없이도 컴파일러가 완전성(exhaustiveness)을 검증해준다. 여기에 Record Patterns를 결합하면 `case Circle(double r) ->`처럼 타입 분기와 값 분해(destructuring)를 한 번에 표현할 수 있어, 방문자 패턴(visitor pattern)이나 `instanceof` 연쇄보다 훨씬 간결하고 안전한 분기 처리가 가능하다.
+`sealed` 계층의 허용 타입을 모두 다루면 컴파일러가 `default` 없이도 `switch`의 완전성(exhaustiveness)을 확인한다. Record Pattern인 `case Circle(double r) ->`는 타입을 확인하면서 컴포넌트 `r`을 꺼낸다.
 
 ### Q. record를 JPA 엔티티로 사용할 수 없는 근본적인 이유는?
 Jakarta Persistence 3.2의 엔티티 타입 제약이 record를 허용하지 않는다. record는 추가 생성자를 선언할 수 있지만 반드시 canonical 생성자로 위임해야 하며, final 클래스·컴포넌트 필드는 엔티티 계약과 맞지 않는다. 같은 명세의 embeddable record 지원과 엔티티 지원은 구분해야 한다. 대신 조회 전용 DTO 프로젝션이나 QueryDSL/JPQL의 생성자 표현식 대상으로는 record가 적합하다.
@@ -87,15 +89,45 @@ Jakarta Persistence 3.2의 엔티티 타입 제약이 record를 허용하지 않
 캐시 타임스탬프, 계산된 파생 값처럼 "정체성 비교에는 포함하고 싶지 않은" 컴포넌트가 있는 경우 자동 생성된 `equals()`가 원하는 동등성 기준과 맞지 않을 수 있다. 이때는 `equals()`/`hashCode()`를 직접 재정의해 원하는 필드만 비교 대상으로 삼을 수 있지만, 이렇게 되면 record가 주는 "보일러플레이트 제거"라는 이점이 줄어들므로 애초에 일반 클래스로 설계하는 것이 더 명확할 수 있다.
 
 ### Q. 컴팩트 생성자에서 접근자로 읽으면 정규화한 인자가 보이는가?
-A. 컴포넌트 필드는 컴팩트 생성자 본문이 정상 종료한 뒤 인자로부터 대입된다. 따라서 본문에서는 `name`처럼 인자를 검증·정규화해야 하며, `name()`으로 아직 할당되지 않은 필드를 읽는 코드는 기본값을 볼 수 있다. `items = List.copyOf(items)`처럼 인자를 교체하면 그 결과가 필드에 저장된다. 생성자 안에서 this를 콜백에 넘기는 것도 피한다.
+컴팩트 생성자에서 `name`은 매개변수이고 `name()`은 컴포넌트 필드를 읽는다. 새 `UserName("  지수  ")`를 만들 때 실제 순서는 다음과 같다.
+
+```java
+record UserName(String name) {
+    UserName {
+        name = name.strip();
+        System.out.println(name);   // 지수
+        System.out.println(name()); // null
+    }
+}
+```
+
+본문이 정상 종료하면 컴파일러가 정리한 인자 `"지수"`를 필드에 대입한다. 그래서 생성이 끝난 객체에서 `name()`을 호출하면 `"지수"`가 나온다. 생성자 안에서는 인자를 검증하고, 아직 초기화 중인 `this`를 외부 콜백에 넘기지 않는다. `items = List.copyOf(items)`로 목록 인자를 교체할 때도 같은 순서를 따른다.
+
+`Serializable`을 구현한 record는 복원할 때도 정규 생성자를 호출한다. 예전 데이터에 없던 `int level`을 추가하면 기본값 0이 생성자에 전달된다. [[직렬화와 Serializable#레코드와 직렬화|새 검증이 이 값을 거부할 때의 결과]]
 
 ### Q. 자동 equals는 컴포넌트 접근자의 반환값을 비교하는가?
-A. 아니다. JLS 25는 접근자 호출 대신 컴포넌트 필드를 직접 기준으로 삼는다. 접근자가 값을 가공하면 복사 불변식과 어긋날 수 있다. 기본형 비교도 단순한 `==`로 일반화하지 않는다. double 컴포넌트는 대응 래퍼의 compare 의미를 사용하므로 NaN끼리는 같고 +0.0과 -0.0은 구분된다. 직접 equals를 재정의할 때 해시와 복사 불변식까지 함께 검토한다.
+A. 기본 `equals()`는 접근자를 호출하지 않고 컴포넌트 필드를 비교한다. 배열은 내용이 같아도 서로 다른 배열 객체이면 동등하지 않다. 다음 예의 복사는 외부 변경을 막지만, 기본 동등성은 그대로 둔다.
+
+```java
+record Bytes(byte[] payload) {
+    Bytes { payload = payload.clone(); }
+    @Override public byte[] payload() { return payload.clone(); }
+}
+
+byte[] original = {1};
+var a = new Bytes(original);
+var b = new Bytes(new byte[]{1});
+original[0] = 9;
+System.out.println(a.payload()[0]);   // 1, 배열 복사로 보호됨
+System.out.println(a.equals(b));      // false, 저장된 배열 두 개는 다른 객체
+```
+
+이 예에서는 `new Bytes(a.payload())`도 `a`와 같지 않아 record의 복사 계약을 만족하지 못한다. 내용이 동등성의 기준이면 record의 `equals()`와 `hashCode()`를 재정의해 `Arrays.equals()`·`Arrays.hashCode()`를 호출하거나 내용으로 동등성을 비교하는 불변 타입을 컴포넌트로 쓴다. `double` 컴포넌트에는 래퍼 타입의 비교 의미가 적용되어 NaN끼리는 같고 `+0.0`과 `-0.0`은 구분된다.
 
 ## 관련 개념
-- [[불변 객체]]
-- [[equals와 hashCode]]
-- [[제네릭]]
+- [불변 객체](불변%20객체.md)
+- [equals와 hashCode](equals와%20hashCode.md)
+- [제네릭](제네릭.md)
 
 ## 참고 자료
 

@@ -12,55 +12,51 @@ updated: 2026-12-01
 
 `ThreadPoolExecutor`는 스레드 풀(thread pool)의 워커를 재사용하고 대기 작업은 큐에 둔다. 풀 크기와 큐 크기를 정해 동시에 실행할 작업 수와 밀렸을 때 대기할 작업 수를 조절한다.
 
-Java 21부터는 플랫폼 스레드 풀 대신 작업마다 가상 스레드(virtual thread)를 생성하는 `Executors.newVirtualThreadPerTaskExecutor()`도 표준 API로 제공되어, I/O 바운드 워크로드에서는 풀링 자체가 필요 없는 새로운 선택지가 생겼다.
+Java 21부터 `Executors`의 `newVirtualThreadPerTaskExecutor()`는 작업마다 [[가상 스레드]]를 하나 만든다. 오래 기다리는 I/O 작업에서 스레드를 재사용할 필요가 줄어든다. 동시에 사용할 DB 연결 수와 같은 제한은 별도로 둔다.
 
 ## 동작 원리 / 구조
 
-`ThreadPoolExecutor`의 핵심 파라미터와 동작 순서:
+작업을 한 건 기다리게 하고 최대 두 건을 동시에 실행하는 풀을 만든다. 아래 표에서는 이 설정에 A, B, C, D를 차례로 제출한다.
 
 ```java
-new ThreadPoolExecutor(
-    corePoolSize,      // 기본 유지 스레드 수
-    maximumPoolSize,   // 최대 스레드 수
-    keepAliveTime,     // core 초과 스레드의 유휴 대기 시간
-    TimeUnit.SECONDS,
-    workQueue,         // 작업 대기 큐
-    threadFactory,     // 스레드 생성 전략
-    rejectedExecutionHandler // 큐/풀이 가득 찼을 때 정책
-);
+static ThreadPoolExecutor newPool() {
+    return new ThreadPoolExecutor(
+        1, 2,                       // 기본 워커 1, 최대 워커 2
+        30, TimeUnit.SECONDS,       // 기본 수를 넘는 워커의 유휴 기한
+        new ArrayBlockingQueue<>(1),
+        Executors.defaultThreadFactory(),
+        new ThreadPoolExecutor.AbortPolicy());
+}
 ```
 
-작업 제출 시 처리 순서(중요, 흔히 오해하는 부분):
+A와 C가 네 번째 제출 시점까지 끝나지 않고, 풀은 계속 실행 중이라고 가정한다.
 
-실행 중인 풀에 순서대로 작업을 제출한다. `corePoolSize = 1`, `maximumPoolSize = 2`, 큐 용량은 1이고 `AbortPolicy`를 쓴다. `A`와 `C`는 네 번째 제출까지 종료되지 않는다고 가정한다.
+| 제출 | 실행 중 / 대기 큐 | 제출 결과 |
+|---|---|---|
+| A | A / 비어 있음 | 첫 워커가 A를 맡는다. |
+| B | A / B | 큐에 B를 넣는다. |
+| C | A·C / B | 큐가 꽉 차 두 번째 워커가 C를 맡는다. |
+| D | A·C / B | 큐와 워커가 모두 차 D를 거부한다. |
 
-| 제출 | 워커에 맡긴 작업 | 큐에서 대기 | 판단 |
-|---|---|---|---|
-| `A` | `A` | 비어 있음 | 코어 수까지 워커를 생성해 `A`를 맡김 |
-| `B` | `A` | `B` | 코어 수에 도달했고 큐에 공간이 있어 `B`를 저장 |
-| `C` | `A`, `C` | `B` | 큐가 차서 두 번째 워커를 생성해 `C`를 맡김 |
-| `D` | `A`, `C` | `B` | 큐와 워커가 모두 차서 `RejectedExecutionException` 발생 |
+`C`는 이미 큐에서 기다리던 `B`보다 먼저 실행을 시작할 수 있다. 이때 `D`를 제출한 호출자는 `AbortPolicy`에서 던진 `RejectedExecutionException`을 받는다.
 
-`C`는 이미 큐에서 기다리던 `B`보다 먼저 실행을 시작할 수 있다.
+실행 중인 풀은 코어 워커 수에 도달하면 먼저 작업 큐의 `offer()`를 시도한다. 유한 버퍼 큐에서 자리가 없거나 `SynchronousQueue`에 즉시 받을 워커가 없어 `offer()`가 실패하면 `maximumPoolSize` 범위에서 새 워커를 만들 수 있다. 기본 `LinkedBlockingQueue`는 상한이 `Integer.MAX_VALUE`여서 실제로는 큐가 차기 전에 메모리가 부족해질 수 있다. 큐에 작업을 계속 받아들이는 동안에는 포화를 계기로 한 워커 증설도 일어나지 않는다.
 
-주의할 점은 **큐가 가득 차기 전까지는 `maximumPoolSize`까지 스레드가 늘어나지 않는다**는 것이다. `corePoolSize`만큼 스레드를 채우면 이후 작업은 무조건 큐로 먼저 간다. 무제한 큐(`LinkedBlockingQueue` 기본 생성자)를 쓰면 상한이 Integer.MAX_VALUE라 보통 메모리 고갈 전에는 가득 차지 않으므로 `maximumPoolSize`는 사실상 의미가 없어지고, 부하가 몰릴 때 큐가 무한정 쌓이며 메모리 부족(OOM)으로 이어질 수 있다.
+### Executors 팩토리 메서드의 워커와 대기열
 
-**Executors 팩토리 메서드**와 실질 구성:
+공장 메서드별로 제출한 작업이 어디서 기다리는지도 달라진다.
 
-| 메서드 | core/max | 큐 | 특징 |
-|---|---|---|---|
-| `newFixedThreadPool(n)` | n / n | 무제한 `LinkedBlockingQueue` | 스레드 수 고정, 큐 무제한이라 OOM 위험 |
-| `newCachedThreadPool()` | 0 / Integer.MAX_VALUE | `SynchronousQueue` | 필요할 때마다 무한정 스레드 생성 가능, 폭주 위험 |
-| `newSingleThreadExecutor()` | 1 / 1 | 무제한 큐 | 순차 처리 보장 |
-| `newScheduledThreadPool(n)` | n이 실질 동시 실행 한도 | 무제한 지연 큐 | 지연·주기 실행. `maximumPoolSize`를 높여도 큐 포화를 기준으로 늘어나지 않음 |
-| `newVirtualThreadPerTaskExecutor()` | 풀링 없음 | 없음 | 작업마다 가상 스레드 생성, I/O 바운드에 적합 |
+- `newFixedThreadPool(n)`은 워커 `n`개 뒤에 용량을 따로 제한하지 않은 `LinkedBlockingQueue`를 둔다. `newSingleThreadExecutor()`는 워커 한 개가 대기 작업을 하나씩 실행한다.
+- `newCachedThreadPool()`은 코어 워커가 0개다. `SynchronousQueue`로 바로 인계할 워커가 없으면 `Integer.MAX_VALUE` 한도까지 새 워커를 만든다.
+- `newScheduledThreadPool(n)`은 지연·주기 작업을 무제한 지연 큐에 예약하고 코어 워커 `n`개로 실행한다. `maximumPoolSize`를 높여도 큐가 차서 워커가 늘어나는 경로는 열리지 않는다.
+- `newVirtualThreadPerTaskExecutor()`는 작업마다 가상 스레드를 시작한다. 실행기 안에 워커 풀이나 대기 큐를 두지 않는다.
 
 `RejectedExecutionHandler`의 4가지 기본 정책: `AbortPolicy`(예외 던짐, 기본값), `CallerRunsPolicy`(종료 전에는 제출 스레드가 실행, shutdown 후에는 버림), `DiscardPolicy`(조용히 버림), `DiscardOldestPolicy`(큐 head를 버리고 다시 제출 시도; FIFO가 아니면 가장 오래된 작업과 다를 수 있음).
 
 ## 실무 관점
-- `Executors.newFixedThreadPool`/`newCachedThreadPool`을 그대로 프로덕션에 쓰지 말라는 조언이 많다. 무제한 큐(OOM 위험) 또는 무제한 스레드 생성(리소스 고갈 위험) 문제가 있어, 실무에서는 `ThreadPoolExecutor`를 직접 생성해 큐 용량과 거부 정책을 명시하는 것이 안전하다. `Executors` 팩토리 메서드 자체가 폐기(deprecated)된 것은 아니지만, 정적 분석 도구(SpotBugs 등)가 이 패턴에 경고를 주는 경우가 많다.
+- `newFixedThreadPool`에서 소비가 밀리면 대기 작업 수가, `newCachedThreadPool`에서 받을 워커가 부족하면 플랫폼 스레드 수가 늘어난다. 둘 중 무엇이 늘고 있는지 먼저 확인한다. 작업 수와 워커 수 모두에 상한이 필요하면 위 예제처럼 큐 용량과 거부 정책을 함께 정한다.
 - Spring 환경에서는 `ThreadPoolTaskExecutor`(`@Async` 처리용)가 `corePoolSize`, `maxPoolSize`, `queueCapacity`, `keepAliveSeconds`를 설정으로 노출한다. `queueCapacity`를 기본값(무제한에 가까운 `Integer.MAX_VALUE`)으로 두면 `maxPoolSize`가 무의미해지는 동일한 함정이 있다.
-- CPU 바운드 작업은 `corePoolSize`를 `Runtime.getRuntime().availableProcessors()` 근처로, I/O 바운드 작업은 대기 시간 비율에 따라 코어 수보다 훨씬 크게 잡는 것이 일반적인 튜닝 방향이다. 다만 I/O 바운드라면 가상 스레드 도입을 우선 검토하는 것이 선택지다.
+- CPU 연산이 대부분이면 JVM이 인식한 프로세서 수를 워커 수의 출발점으로 삼는다. I/O 대기가 길면 더 많은 작업을 겹쳐 실행할 수 있다. 워커를 늘리기 전에는 DB 연결처럼 실제 자원의 대기 시간을 살핀다.
 - 스레드 풀을 애플리케이션 종료 시 `shutdown()`/`shutdownNow()`로 명시적으로 종료하지 않으면 스레드가 살아남아 애플리케이션이 종료되지 않거나 리소스가 누수된다. `awaitTermination()`으로 정상 종료를 기다리는 그레이스풀 셧다운(graceful shutdown) 로직이 필요하다.
 - `submit()`으로 제출한 작업의 예외는 일반적으로 반환 `Future`에 보관된다. 작업이나 실행기에서 따로 기록하지 않으면 `get()` 등으로 관측하기 전에는 드러나지 않는다. 반면 `ThreadPoolExecutor` 워커에서 직접 실행하는 일반 `Runnable`의 미처리 RuntimeException·Error는 워커를 종료시키고 `UncaughtExceptionHandler`로 전달될 수 있다. `execute(new FutureTask<>(...))`처럼 작업 자체가 예외를 보관하거나 `CallerRunsPolicy`가 제출 스레드에서 실행하는 경우는 구분한다. 이 차이를 모르면 예외가 로그에도 안 남고 사라지는 상황을 겪는다.
 - 스레드 풀 크기를 무작정 늘리는 것이 항상 성능을 개선하지는 않는다. CPU 코어 수에 비해 지나치게 많은 CPU 바운드 스레드는 스케줄링 비용을 늘릴 수 있다. DB 커넥션 풀이 병목인 상태에서 실행 스레드만 늘리면, 실행기 큐에서 기다리던 작업이 커넥션 획득을 기다리는 스레드로 바뀔 수 있다. 하류 처리량은 그대로인데 대기 중인 스레드와 메모리 사용만 늘 수 있으므로 두 풀의 용량과 타임아웃을 함께 설계한다.
@@ -72,7 +68,19 @@ Java SE 25의 `ExecutorService.close()`는 기다리던 스레드가 인터럽�
 
 `ScheduledThreadPoolExecutor`에서 `scheduleAtFixedRate()`는 최초 예정 시각에 주기를 더해 다음 실행 시각을 정하고, `scheduleWithFixedDelay()`는 앞선 실행이 끝난 시점부터 일정 시간을 기다린다. 같은 주기 작업의 실행끼리는 겹치지 않으며, 앞선 실행의 효과는 다음 실행에 전달된다. 한 번의 예외는 다음 실행을 막으므로 마지막 성공 시각과 반환된 Future의 실패를 관측한다.
 
-취소한 지연 작업은 기본적으로 지연 시간이 만료될 때까지 큐에 남을 수 있다. 장기 예약의 생성·취소가 잦다면 `setRemoveOnCancelPolicy(true)`를 검토한다(Java SE 25 기본값 false). `shutdown()` 기본 정책은 이미 예약된 일회성 작업의 실행은 허용하고, 주기 작업의 후속 실행은 취소한다. 먼 미래의 일회성 예약도 종료를 지연시킬 수 있으므로 필요한 경우 `setExecuteExistingDelayedTasksAfterShutdownPolicy(false)`로 아직 지연 시간이 남은 일회성 작업을 취소한다.
+`ScheduledThreadPoolExecutor`에서 지연된 작업을 취소해도 기본적으로 원래 예약 시각까지 큐에 남을 수 있다. `shutdown()`은 일회성 예약의 실행을 허용하고 주기 작업의 다음 실행을 취소한다. 한 시간 뒤로 예약한 일회성 작업 때문에 종료까지 한 시간을 기다릴 수 있다. 아래 두 정책은 각각 취소 시점과 실행기 종료 시점에 적용된다.
+
+```java
+try (var timer = new ScheduledThreadPoolExecutor(1)) { // Java 19 이상
+    timer.setRemoveOnCancelPolicy(true);
+    timer.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+    var later = timer.schedule(() -> {}, 1, TimeUnit.HOURS);
+    timer.shutdown();
+    System.out.println(later.isCancelled()); // true
+}
+```
+
+첫 설정은 취소한 작업을 큐에서 즉시 빼고, 둘째 설정은 정상 종료를 시작할 때 실행 시각이 아직 오지 않은 일회성 예약을 취소한다. 기본값은 각각 `false`와 `true`다.
 
 ## 심화 Q&A
 
@@ -83,7 +91,9 @@ Java SE 25의 `ExecutorService.close()`는 기다리던 스레드가 인터럽�
 큐와 풀이 모두 가득 찬 상태에서 `CallerRunsPolicy`가 걸리면, 작업을 제출한 스레드(예: 웹 요청을 받은 스레드) 자신이 그 작업을 직접 실행하게 된다. 제출 스레드는 작업이 끝난 뒤 다음 작업을 제출할 수 있어서 그 스레드의 유입 속도가 느려진다. 여러 제출 스레드가 각각 작업을 실행할 수 있으므로 `maximumPoolSize`는 워커 수만 제한한다. OpenJDK 25·27에서는 호출자 실행 경로가 워커의 `beforeExecute`·`afterExecute`를 거치지 않는다. 문맥 정리나 실패 관측을 두 훅에 두었다면 [[ThreadLocal]]처럼 작업 자체를 감싼 경계에서도 처리한다.
 
 ### Q. `Future.get()`을 호출하지 않으면 작업 중 발생한 예외가 왜 조용히 사라지는가?
-`submit()`은 작업 실행 결과와 예외를 `Future` 객체 내부에 저장해두고, 호출자가 `get()`을 호출하는 시점에 `ExecutionException`으로 감싸서 던지는 지연 전파(deferred propagation) 방식이다. 결과 조회나 별도의 실패 관측이 없으면 예외가 호출자에게 자동 전파되지 않는다. 이를 방지하려면 결과를 수집하거나 작업 경계에서 실패를 기록한다. `ThreadPoolExecutor.afterExecute`로 일괄 관측할 때도 `Throwable` 인자만 검사하면 `submit`의 실패를 놓친다. 완료된 `Future`인지 확인한 뒤 결과의 예외도 확인해야 한다. `ScheduledThreadPoolExecutor.execute()`도 내부에서 `ScheduledFuture`로 감싸므로 작업 예외가 발생해도 `afterExecute`의 `Throwable`은 `null`이다. 주기 작업은 한 차례 정상 실행만으로 완료되지 않는다. `isDone()`을 확인하지 않고 `get()`을 호출하면 주기 작업 전체가 실패하거나 취소될 때까지 워커가 대기할 수 있다. CompletableFuture로 작업을 구성했다면 `exceptionally()`/`whenComplete()` 등 별도의 완료 경로에서 관측할 수 있다.
+`submit()`은 작업 결과나 실패를 `Future`에 저장한다. 호출자가 `get()`을 호출하면 실패가 `ExecutionException`으로 전달된다. 결과를 기다리지 않는 경로에서는 작업 경계나 완료 콜백이 실패를 관찰해야 한다.
+
+`ThreadPoolExecutor.afterExecute`에서는 `Throwable`뿐 아니라 완료된 `Future`의 결과도 확인한다. `ScheduledThreadPoolExecutor.execute()`는 내부에서 `ScheduledFuture`로 감싸기 때문에 실패해도 이 콜백의 `Throwable` 인자는 `null`이다. 주기 작업은 한 차례 정상 실행으로 완료되지 않는다. `isDone()` 확인 없이 `get()`을 부르면 다음 실패나 취소까지 워커가 기다릴 수 있다. `CompletableFuture`를 쓴다면 `exceptionally()`·`whenComplete()` 등에서 완료를 관찰할 수 있다.
 
 ### Q. 가상 스레드 환경에서 왜 스레드 풀링 자체를 지양하라고 권장하는가?
 플랫폼 스레드는 OS 스레드 하나당 스택 메모리(수백 KB~1MB 이상)와 생성/소멸 비용이 크기 때문에 재사용(풀링)이 합리적이다. 반면 가상 스레드는 생성 비용이 매우 낮고(필요에 따라 커지는 힙 스택), 지원되는 블로킹 경로에서 캐리어(carrier)를 반환하므로 애초에 재사용할 이유가 적다. 오히려 가상 스레드를 고정 크기 풀에 넣으면 동시성 수준이 풀 크기로 제한되어 가상 스레드의 이점(수만~수십만 동시 작업)을 스스로 없애는 결과가 된다.
@@ -92,18 +102,30 @@ Java SE 25의 `ExecutorService.close()`는 기다리던 스레드가 인터럽�
 `newCachedThreadPool`은 `maximumPoolSize`가 `Integer.MAX_VALUE`이고 큐가 `SynchronousQueue`(적재 없이 즉시 전달)이므로, 유휴 스레드가 없으면 작업마다 새 스레드를 계속 생성한다. 순간적으로 요청이 폭주하면 스레드가 통제 없이 급증해 컨텍스트 스위칭 비용 폭증과 메모리 고갈로 이어질 수 있다. 예측 가능한 리소스 사용을 위해서는 명시적으로 상한을 둔 `ThreadPoolExecutor`를 쓰는 것이 안전하다.
 
 ### Q. `shutdown()`과 `shutdownNow()`의 차이, 그리고 왜 그레이스풀 셧다운 로직이 별도로 필요한가?
-`ThreadPoolExecutor.shutdown()`은 새 작업 제출을 막고 이미 큐에 있는 작업을 처리한 뒤 종료하는 방식이다. `ScheduledThreadPoolExecutor`에는 위의 예약 종료 정책도 적용된다. `shutdownNow()`는 시작되지 않은 작업을 큐에서 꺼내 목록으로 반환하고 실행 중 작업의 인터럽트를 시도한다. 반환된 FutureTask를 자동으로 cancelled 상태로 만들지 않을 수 있으며, 인터럽트를 무시하는 작업을 강제로 종료하지 못한다. 애플리케이션 종료 시 `shutdown()` 후 `awaitTermination(timeout)`으로 일정 시간을 기다리고, 그래도 끝나지 않으면 `shutdownNow()`로 중단을 요청하는 2단계 패턴이 일반적이다. 이렇게 하지 않으면 진행 중이던 트랜잭션이 갑자기 끊기거나, 반대로 종료 신호를 줬는데도 스레드가 영원히 남아 프로세스가 죽지 않는 문제가 생긴다.
+앞의 풀에서 A와 C가 실행 중이고 B는 큐에 있다. 두 메서드 모두 이후 제출을 막는다. 차이는 **이미 받아 놓은 B의 결과를 누가 마무리하는가**다.
+
+| 종료 호출 | 실행 중인 A·C | 대기 중인 B |
+|---|---|---|
+| `shutdown()` | 계속 실행 | 워커가 비면 실행 |
+| `shutdownNow()` | 인터럽트 시도 | 큐에서 빼서 호출자에게 반환 |
+
+OpenJDK 25·27의 `ThreadPoolExecutor.submit()`으로 B를 제출했다. A·C가 인터럽트에 응답하고 `awaitTermination()`이 성공한 뒤에도, 한 번도 시작하지 않은 B의 `Future.isDone()`은 `false`, `state()`는 `RUNNING`이었다. 이 열거값은 **Future가 아직 완료되지 않았다**는 뜻이다. B를 실행 중인 워커가 있다는 뜻으로 읽으면 안 된다. 반환된 B를 폐기하기로 하고 원래 Future에 `cancel(false)`를 호출하자 `CANCELLED`가 됐다.
+
+같은 배치에서 별도 스레드가 `close()`를 기다리는 동안 그 스레드에 인터럽트를 보내면 A·C에도 중단이 요청된다. A·C가 정리 중일 때는 `close()`도 계속 대기했고, 정리가 끝나 반환된 뒤 호출자의 인터럽트 상태는 복원돼 있었다.
+
+종료 시간 예산을 두려면 `shutdown()` 후 `awaitTermination(timeout, unit)`으로 기다리고, 기한을 넘기면 `shutdownNow()`를 호출한다. `shutdownNow()`도 작업 종료를 기다리지는 않는다. 남은 기한으로 `awaitTermination` 결과를 다시 확인한다. 작업이 [[인터럽트와 작업 취소|중단 신호]]에 응답하거나 자체 처리를 마쳐야 실행기가 종료될 수 있다. 예약 작업에는 위에서 다룬 `ScheduledThreadPoolExecutor`의 별도 종료 정책이 적용된다.
 
 ## 관련 개념
-- [[가상 스레드]]
-- [[CompletableFuture]]
-- [[인터럽트와 작업 취소]]
-- [[스레드 생명주기와 상태]]
-- [[데드락과 경쟁 상태]]
+- [가상 스레드](가상%20스레드.md)
+- [CompletableFuture](CompletableFuture.md)
+- [인터럽트와 작업 취소](인터럽트와%20작업%20취소.md)
+- [스레드 생명주기와 상태](스레드%20생명주기와%20상태.md)
+- [데드락과 경쟁 상태](데드락과%20경쟁%20상태.md)
 
 ## 참고 자료
 
 - [OpenJDK 25 ThreadPoolExecutor 소스](https://raw.githubusercontent.com/openjdk/jdk/jdk-25-ga/src/java.base/share/classes/java/util/concurrent/ThreadPoolExecutor.java) — 워커 훅 호출과 `CallerRunsPolicy`가 작업을 직접 실행하는 경로.
+- [Java SE 25 Future.State](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/Future.State.html) — `RUNNING`과 세 가지 완료 상태.
 - [Java SE 25 ThreadPoolExecutor](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/ThreadPoolExecutor.html) — 스레드 생성·큐·거부 정책과 `afterExecute`의 `Runnable`·`FutureTask` 실패 관측 범위.
 - [Java SE 25 ExecutorService](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/ExecutorService.html) — `shutdownNow`의 최선 노력 중단, Java 19+ `close`의 대기와 인터럽트 상태 복원.
 - [Java SE 25 Executors](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/Executors.html) — 팩토리 구성·Java 21 가상 스레드.

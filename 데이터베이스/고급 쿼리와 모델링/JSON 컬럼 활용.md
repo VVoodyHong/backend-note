@@ -31,25 +31,38 @@ FROM products
 WHERE JSON_VALUE(attributes, '$.ram_gb' RETURNING UNSIGNED) >= 16;
 ```
 
+예제는 `(1, i7)` 한 행을 반환한다. MySQL 8.4.13의 `RETURNING UNSIGNED`는 JSON 숫자 `16`과 숫자로 변환할 수 있는 JSON 문자열 `"16"`을 모두 16으로 반환한다. 경로의 키가 없거나 값이 JSON null이면 위 쿼리의 기본 처리에서 SQL NULL이 되어 비교를 통과하지 않는다. 숫자 타입 자체를 강제해야 하면 타입 조건도 검사한다.
+
 JSON 컬럼 자체는 직접 인덱싱할 수 없다. 대신 두 가지 방법으로 인덱싱한다.
 
 1. **생성 컬럼(Generated Column) + 일반 인덱스**: JSON에서 값을 추출해 가상/저장 컬럼으로 만들고 그 컬럼에 인덱스를 건다.
    ```sql
    ALTER TABLE products
-     ADD COLUMN ram_gb INT GENERATED ALWAYS AS (JSON_VALUE(attributes, '$.ram_gb' RETURNING SIGNED)) VIRTUAL,
+     ADD COLUMN ram_gb INT UNSIGNED GENERATED ALWAYS AS
+       (JSON_VALUE(attributes, '$.ram_gb' RETURNING UNSIGNED)) VIRTUAL,
      ADD INDEX idx_ram_gb (ram_gb);
-   ```
-2. **함수형 인덱스(Functional Index)**: `JSON_VALUE()` 표현식에 직접 인덱스를 걸면 내부적으로 숨겨진 가상 컬럼이 자동 생성된다. 배열 원소에 대해서는 다중값 인덱스(Multi-Valued Index, MVI, MySQL 8.0.17+)로 `MEMBER OF()`, `JSON_CONTAINS()`, `JSON_OVERLAPS()` 조건을 인덱스로 가속할 수 있다.
-   ```sql
-   ALTER TABLE products
-     ADD INDEX idx_tag_ids ((CAST(attributes->'$.tag_ids' AS UNSIGNED ARRAY)));
 
-   SELECT * FROM products WHERE 20 MEMBER OF (attributes->'$.tag_ids');
+   SELECT id FROM products WHERE ram_gb >= 16;
    ```
+2. **함수형 인덱스(Functional Index)**: 위 생성 컬럼 대신 다음처럼 추출 식에 직접 인덱스를 걸어도 된다. 첫 조회의 필터 식과 경로·반환 타입을 맞췄다.
+   ```sql
+   CREATE INDEX idx_ram_gb_expression ON products ((
+     JSON_VALUE(attributes, '$.ram_gb' RETURNING UNSIGNED)
+   ));
+   ```
+
+배열 원소에는 다중값 인덱스(Multi-Valued Index, MVI, MySQL 8.0.17+)를 써서 `MEMBER OF()`, `JSON_CONTAINS()`, `JSON_OVERLAPS()` 조건을 지원할 수 있다. 아래 쿼리는 ID 1을 반환한다. 작은 데이터셋에서는 옵티마이저가 전체 스캔을 고를 수 있다.
+
+```sql
+ALTER TABLE products
+  ADD INDEX idx_tag_ids ((CAST(attributes->'$.tag_ids' AS UNSIGNED ARRAY)));
+
+SELECT id FROM products WHERE 20 MEMBER OF (attributes->'$.tag_ids');
+```
 
 ### PostgreSQL의 JSON vs JSONB
 
-| | `json` | `jsonb` |
+| 비교 기준 | `json` | `jsonb` |
 |---|---|---|
 | 저장 방식 | 입력 텍스트 그대로 저장 | 파싱된 바이너리 구조로 저장 |
 | 입력 속도 | 빠름(파싱만) | 상대적으로 느림(파싱+변환) |
@@ -57,16 +70,22 @@ JSON 컬럼 자체는 직접 인덱싱할 수 없다. 대신 두 가지 방법�
 | 키 순서/중복 키 | 원본 그대로 보존 | 정규화됨(중복 키 제거, 순서 변경) |
 | 인덱싱 | 문서 전체 GIN은 지원하지 않지만 추출한 스칼라의 표현식 인덱스는 가능 | GIN 및 표현식 인덱스 지원 |
 
-실무에서는 조회·인덱싱이 필요한 거의 모든 경우 `jsonb`를 사용한다. `json`은 원본 텍스트를 그대로 보존해야 하는 로그성 저장 용도 정도에만 의미가 있다.
+본문의 `events.payload`처럼 필드 포함 여부를 반복 검색하고 GIN 인덱스를 만들 때는 `jsonb`가 맞는다. 반대로 입력의 공백·객체 키 순서·중복 키까지 보존해야 하면 PostgreSQL의 `json`을 선택할 이유가 있다. `jsonb`에 저장한 뒤 문자열로 다시 직렬화해도 원래 표현은 복원되지 않는다.
 
 ```sql
-CREATE TABLE events (
+CREATE TEMP TABLE events (
   id BIGSERIAL PRIMARY KEY,
   payload JSONB
 );
 
+INSERT INTO events (payload) VALUES
+  ('{"type":"click","qty":2,"items":[
+    {"sku":"B","qty":1},{"sku":"A","qty":2}
+  ]}'),
+  ('{"type":"view","qty":1,"items":[]}');
+
 -- 포함 관계(containment) 검색
-SELECT * FROM events WHERE payload @> '{"type": "click"}';
+SELECT id FROM events WHERE payload @> '{"type": "click"}';
 
 -- GIN 인덱스: 기본(jsonb_ops) - 키 존재(?)/포함(@>)/jsonpath(@?, @@) 모두 지원, 인덱스 크기 큼
 CREATE INDEX idx_payload_gin ON events USING GIN (payload);
@@ -78,28 +97,44 @@ CREATE INDEX idx_payload_gin_pathops ON events USING GIN (payload jsonb_path_ops
 CREATE INDEX idx_payload_type ON events ((payload->>'type'));
 ```
 
-PostgreSQL 19에서 `payload ? 'tags'`는 전체 문서의 기본 GIN 인덱스를 사용할 수 있다. `payload -> 'tags' ? 'rare'`의 `?`는 추출한 값에 적용되므로, 이 형태의 검색에는 `USING GIN ((payload -> 'tags'))` 표현식 인덱스를 사용한다.
+PostgreSQL 19에서 `payload ? 'tags'`는 전체 문서의 기본 GIN 인덱스를 사용할 수 있다. `payload -> 'tags' ? 'rare'`의 `?`는 추출한 값에 적용되므로, `tags` 하위에서 값을 자주 찾으면 그 경로에 표현식 GIN 인덱스를 만든다.
 
 PostgreSQL 17부터는 SQL 표준 SQL/JSON 함수(`JSON_TABLE`, `JSON_VALUE`, `JSON_QUERY`, `JSON_EXISTS`)가 추가돼, JSON 배열을 관계형 행 집합으로 펼치는 작업(`JSON_TABLE`)을 표준 문법으로 처리할 수 있다.
 
+위 포함 검색은 ID 1을 반환한다. 같은 연결에서 그 이벤트의 품목 배열을 펼치면 아래처럼 순서를 보존할 수 있다.
+
 ```sql
-SELECT t.*
-FROM events, JSON_TABLE(payload, '$.items[*]' COLUMNS (
+SELECT e.id, t.pos, t.sku, t.qty
+FROM events AS e
+CROSS JOIN JSON_TABLE(e.payload, '$.items[*]' COLUMNS (
+  pos FOR ORDINALITY,
   sku TEXT PATH '$.sku',
   qty INT PATH '$.qty'
-)) AS t;
+)) AS t
+ORDER BY e.id, t.pos;
 ```
+
+| 이벤트 ID | 품목 순서 | SKU | 수량 |
+|---:|---:|---|---:|
+| 1 | 1 | B | 1 |
+| 1 | 2 | A | 2 |
+
+두 번째 이벤트의 배열은 비어 있어 `CROSS JOIN` 결과에 행이 없다. `FOR ORDINALITY`는 각 이벤트에서 1부터 시작하는 위치를 열로 만들고, 바깥의 `ORDER BY`가 결과의 출력 순서를 정한다.
 
 ### 필드 누락·JSON null·SQL NULL과 CHECK
 
-| `payload` 입력 | `payload ? 'qty'` | `jsonb_typeof(payload->'qty')` | `payload->>'qty'` |
-|---|---|---|---|
-| SQL `NULL` | SQL `NULL` | SQL `NULL` | SQL `NULL` |
-| `{}` | false | SQL `NULL` | SQL `NULL` |
-| `{"qty":null}` | true | 문자열 `'null'` | SQL `NULL` |
-| `{"qty":2}` | true | 문자열 `'number'` | 문자열 `'2'` |
+PostgreSQL에서 `qty`에 대해 키 존재 여부(`?`), `jsonb_typeof`로 읽은 타입, `->>`로 꺼낸 텍스트를 비교한다. 표에서 NULL은 SQL NULL이고 작은따옴표 안은 문자열이다.
 
-PostgreSQL 18에서 `payload->'qty'`는 없는 키를 SQL NULL로 반환하지만, 존재하는 JSON null은 JSON 값으로 남긴다. `->>`로 텍스트를 추출하면 JSON null도 SQL NULL이 되어 누락과 구별되지 않는다. `jsonb_typeof(payload->'qty')`를 사용하면 JSON null은 문자열 `'null'`, 누락은 SQL NULL로 구분할 수 있다.
+| 입력 | 키 존재 | 타입 | 텍스트 |
+|---|---|---|---|
+| SQL NULL | NULL | NULL | NULL |
+| 빈 객체 | false | NULL | NULL |
+| JSON null | true | 'null' | NULL |
+| 숫자 2 | true | 'number' | '2' |
+
+`->>`로는 키 누락과 JSON null이 똑같이 보인다. `payload ? 'qty'`로 키가 있는지 먼저 확인하거나 `jsonb_typeof(payload->'qty')`로 둘을 구별한다.
+
+이 차이는 제약에도 남는다. PostgreSQL 19에서 `payload ->> 'email'`에 기본 UNIQUE 인덱스를 만들고 `{}`와 `{"email":null}`을 넣으면 SQL NULL 두 개로 취급해 둘 다 들어갔다. 같은 인덱스에 `NULLS NOT DISTINCT`를 지정하자 두 번째 입력이 거절됐다. [[MongoDB 기본 구조#선택 필드의 unique 인덱스: 누락과 null|MongoDB의 일반 단일 필드 unique 인덱스]]는 같은 입력에서 기본 동작이 후자와 같다.
 
 CHECK 제약은 결과가 TRUE뿐 아니라 SQL NULL이어도 통과한다. 따라서 `CHECK (jsonb_typeof(payload->'qty') = 'number')`만으로 필수 숫자 필드를 강제하면 키가 없는 문서가 통과한다. 객체 안에 숫자 필드가 반드시 있어야 한다면 전체 판정을 `IS TRUE`로 감싼다.
 
@@ -126,15 +161,17 @@ PostgreSQL 19에서 `SET payload['settings']['theme'] = '"dark"'::jsonb`처럼 �
 
 - **언제 쓰는가**: 속성이 상품 카테고리마다 달라지는 EAV(Entity-Attribute-Value)성 데이터, 외부 API 응답 원문 보관, 이벤트/로그의 가변 메타데이터, 사용자 커스텀 설정(preference) 저장에 적합하다. 반대로 자주 조인·집계·정합성 제약이 필요한 핵심 비즈니스 데이터는 정규화된 컬럼으로 두는 것이 원칙이다.
 - **트레이드오프**: JSON은 스키마 유연성을 얻는 대신 DB 레벨의 타입 검증, 외래키 제약, 컬럼 단위 통계 기반 옵티마이저 추정이 약해진다. "일단 JSON에 다 넣고 나중에 정리하자"는 접근은 시간이 지나며 사실상 스키마가 없는 상태로 변질돼 쿼리 복잡도와 데이터 정합성 문제를 키운다.
-- **부분 업데이트**: JSON 문서 일부만 바꾸고 싶을 때 애플리케이션에서 전체를 읽고 수정 후 통째로 다시 쓰면 동시성 문제(lost update)가 발생하기 쉽다. 현재 컬럼 값에 PostgreSQL의 `jsonb_set()`이나 MySQL의 `JSON_SET()`을 적용하면 다른 경로까지 통째로 덮어쓰는 위험을 줄일 수 있다. 동일 경로를 경쟁 갱신하거나 애플리케이션에서 읽은 낡은 값으로 새 값을 계산하는 경우에는 조건부 UPDATE·버전 검사 등 별도 충돌 처리가 필요하다. MySQL 8.4는 `JSON_SET()`/`JSON_REPLACE()`/`JSON_REMOVE()`로 기존 값을 덮어쓰기만 하고 기존 항목만 교체·삭제하고 대체 값이 기존 공간 또는 이전 부분 갱신으로 확보한 여유 공간에 들어가는 등의 조건이 맞으면, 문서 전체를 재작성하지 않고 바이너리 표현을 제자리(in-place)에서 부분 갱신하는 최적화를 적용한다(`JSON_STORAGE_FREE()`로 이전 부분 갱신이 만든 여유 공간을 확인할 수 있다).
+- **부분 업데이트**. PostgreSQL의 `jsonb_set()`이나 MySQL의 `JSON_SET()`을 DB의 현재 컬럼 값에 적용하면, 앱이 과거에 읽은 문서로 다른 경로까지 덮어쓰는 문제를 줄일 수 있다. 같은 경로를 두 요청이 바꾸거나 앱에서 미리 계산한 값으로 갱신할 때는 조건부 UPDATE·버전 검사로 충돌을 처리한다.
+
+  MySQL 8.4의 제자리 갱신(in-place update)은 `JSON_SET()`, `JSON_REPLACE()`, `JSON_REMOVE()`로 기존 항목을 교체·삭제할 때 적용될 수 있다. 새 값이 기존 공간이나 이전 부분 갱신으로 확보한 여유 공간에 들어가는 등의 조건도 맞아야 한다. 여유 공간은 `JSON_STORAGE_FREE()`로 확인한다.
 - **비대화 주의**: 큰 배열이나 중첩 구조를 계속 append하는 패턴(예: 하나의 주문 문서에 이벤트 이력을 무한정 추가)은 문서가 비대해지고, 매번 갱신 시 재작성 비용이 커진다. 이력성 데이터는 별도 테이블로 분리하는 편이 낫다.
-- **인덱스 전략 선택**: 특정 키를 자주 등호(`=`) 조건으로 조회한다면 표현식 B-tree 인덱스를, 포함 관계(`@>`) 중심이면 GIN(`jsonb_path_ops`)을 검토한다. 키 존재 검색까지 필요하면 기본 `jsonb_ops`가 필요하다. 인덱스 종류를 잘못 고르면 JSON 컬럼에 인덱스가 있어도 실제로는 순차 스캔이 발생한다. `EXPLAIN`으로 반드시 확인해야 한다.
+- **인덱스 전략 선택**: 특정 키를 자주 등호(`=`) 조건으로 조회한다면 표현식 B-tree 인덱스를, 포함 관계(`@>`) 중심이면 GIN(`jsonb_path_ops`)을 검토한다. 키 존재 연산자까지 GIN으로 검색하려면 기본 `jsonb_ops`를 고른다. 연산자와 인덱스 식이 맞아도 작은 테이블이나 많은 행을 읽는 조회에서는 순차 스캔이 더 저렴할 수 있다. `EXPLAIN`으로 어떤 경로를 택했는지 확인한다.
 - **흔한 실수**: MySQL에서 `JSON_UNQUOTE()`/`->>`로 문자열을 추출한 결과의 콜레이션(`utf8mb4_bin`)이 테이블 기본 콜레이션과 달라 함수형 인덱스가 조용히 사용되지 않는 경우가 있다. `CAST(... AS CHAR) COLLATE ...`로 콜레이션을 명시적으로 맞춰야 한다.
 
 ## 심화 Q&A
 
 ### Q. JSON 컬럼을 쓸지, 완전히 정규화된 테이블로 쪼갤지 판단하는 기준은?
-그 속성이 "구조화된 쿼리 대상(자주 필터링·조인·집계·제약 조건이 필요)"인지가 핵심 기준이다. 자주 검색·정렬·집계되고 다른 테이블과 관계를 맺어야 한다면 정규화된 컬럼/테이블이 낫다. 반면 속성 집합이 레코드마다 크게 다르고, 조회 빈도가 낮거나 "가져와서 그대로 보여주는" 용도라면 JSON이 스키마 마이그레이션 비용을 줄여준다. 실무에서는 "핵심 필드는 정규화 컬럼 + 부가 속성은 JSON"인 하이브리드 모델을 가장 많이 쓴다.
+위 노트북에서 `cpu`는 상세 화면에 표시하고, `ram_gb`는 검색 필터로 매번 쓴다고 하자. `cpu`는 다른 종류 상품의 속성과 함께 JSON에 둘 수 있다. `ram_gb`는 식 인덱스로 필요한 성능이 나는지 본 뒤, 범위·단위·타입도 쓰는 시점에 강제해야 한다면 타입 있는 컬럼으로 분리한다. 다른 테이블의 행을 참조해야 하는 상품 ID에는 FK를 걸 수 있는 관계형 컬럼이 맞는다.
 
 ### Q. PostgreSQL에서 `jsonb_ops`와 `jsonb_path_ops` GIN 인덱스 중 무엇을 선택해야 하는가?
 쿼리 패턴에 달렸다. 키 존재 여부(`?`, `?|`, `?&`)를 GIN 인덱스로 검색하려면 기본 `jsonb_ops`를 사용한다. 포함 관계(`@>`)나 jsonpath 매치(`@?`, `@@`) 위주라면 `jsonb_path_ops`를 검토한다. 값과 그 경로의 키를 함께 해시하므로 인덱스가 대체로 작고, 일치하는 후보를 더 좁힐 수 있다. 값이 없는 빈 객체나 배열만 찾는 검색에서는 전체 인덱스 스캔이 필요할 수 있다. 두 인덱스를 함께 유지하면 쓰기·저장 비용이 늘어난다.
@@ -143,24 +180,28 @@ PostgreSQL 19에서 `SET payload['settings']['theme'] = '"dark"'::jsonb`처럼 �
 표준적으로는 불가능하다. JSON 내부의 필드는 DB 카탈로그가 별도 컬럼으로 인식하지 않으므로 참조 무결성을 DB가 보장해주지 않는다. JSON 안에 다른 테이블의 ID를 저장하는 패턴을 쓴다면, JSON에서 추출한 값을 별도 저장 컬럼으로 만들고 DB가 지원하는 조건에서 FK를 적용하거나, 애플리케이션·트리거로 검증해야 한다. 트리거가 곧 약한 보장이라는 뜻은 아니지만 동시 삭제·갱신까지 올바르게 잠그는 구현 책임이 생긴다. 참조 무결성이 중요한 관계라면 애초에 JSON이 아니라 정규화된 컬럼/조인 테이블로 모델링하는 것이 맞다.
 
 ### Q. 같은 JSON 문서 안의 한 필드만 자주 갱신하는데 전체 문서를 매번 다시 쓰면 어떤 문제가 생기는가?
-문서가 클수록 갱신 시 I/O·CPU 비용이 커지고, PostgreSQL처럼 MVCC로 동작하는 엔진에서는 UPDATE가 새 튜플(tuple) 버전을 만들기 때문에 큰 JSON 문서를 자주 갱신하면 테이블/인덱스 블로트(bloat)가 빠르게 쌓인다. 자주 바뀌는 필드는 별도 컬럼(또는 별도 테이블)으로 분리하고, JSON은 상대적으로 안정적인 속성 집합에만 쓰는 것이 유리하다. `SET attributes = jsonb_set(attributes, ...)`처럼 DB의 현재 컬럼을 기준으로 갱신하면 다른 경로를 오래된 전체 문서로 덮어쓰는 문제를 줄인다. 다만 같은 경로에 애플리케이션이 미리 계산한 구값을 넣는 경쟁은 남는다. 현재 값 기반 SQL 연산이나 버전 조건을 함께 사용하고 격리 수준에 따른 충돌·재시도를 처리한다. 함수 호출 하나가 업무 차원의 lost update를 모두 막지는 않는다.
+큰 문서를 자주 갱신하면 I/O와 CPU 비용이 커진다. PostgreSQL의 UPDATE는 새 행 버전을 만들므로 테이블과 인덱스가 커질 수 있다. 자주 바뀌는 속성을 별도 컬럼이나 테이블로 분리하면 갱신 범위를 줄일 수 있다.
+
+현재 컬럼을 기준으로 특정 경로만 바꾸는 방식과 같은 경로를 경쟁 갱신할 때 남는 문제는 [[#실무 관점]]의 부분 업데이트를 참고한다.
 
 ### Q. MySQL의 다중값 인덱스(Multi-Valued Index)는 일반 보조 인덱스와 무엇이 다른가?
 일반 보조 인덱스는 한 행에 대해 하나의 인덱스 엔트리를 갖지만, MVI는 JSON 배열의 원소마다 별도 인덱스 엔트리를 만들어 한 행이 여러 엔트리에 대응한다. 그 결과 `MEMBER OF()`, `JSON_CONTAINS()`, `JSON_OVERLAPS()`처럼 "배열에 이 값이 포함되는가"를 빠르게 찾을 수 있지만, 엔트리가 흩어져 있어 범위 스캔(range scan)이나 인덱스 온리 스캔은 지원하지 않고, 온라인 생성(`ALGORITHM=INPLACE`)도 불가능하다는 제약이 있다.
 
 ### Q. JSON 컬럼에 대한 통계 정보 부족이 실행 계획에 어떤 영향을 주는가?
-옵티마이저는 일반 컬럼에 대해서는 히스토그램 등 통계로 카디널리티(cardinality)를 추정하지만 통계 오차가 있으며, JSON 내부 필드는 생성 컬럼·표현식 인덱스 등으로 통계를 수집하지 않으면 내부 필드의 분포를 충분히 추정하지 못할 수 있다. PostgreSQL 18은 `CREATE STATISTICS`로 표현식 통계도 수집할 수 있어 인덱스 생성만이 유일한 방법은 아니다. 그 결과 선택도(selectivity) 추정이 부정확해 부적절한 조인 순서나 스캔 방식을 선택할 위험이 커진다. 자주 조회되는 JSON 필드는 생성 컬럼으로 승격시켜 통계 수집 대상에 포함시키는 것이 실행 계획 안정성 측면에서도 유리하다.
+옵티마이저는 일반 컬럼의 고유 값 수와 값의 빈도 같은 통계를 이용해 조건을 통과할 행 수를 추정한다. JSON 내부 필드의 값 분포를 수집하지 않았다면 해당 조건을 통과할 행의 비율을 부정확하게 추정할 수 있다. PostgreSQL 18은 `CREATE STATISTICS`로 표현식 통계도 수집할 수 있어 인덱스 생성만이 유일한 방법은 아니다. 조건 통과 비율을 잘못 추정하면 조인 순서나 스캔 방식도 달라질 수 있다. 자주 조회되는 JSON 필드는 생성 컬럼으로 승격시켜 통계 수집 대상에 포함시키는 것이 실행 계획 안정성 측면에서도 유리하다.
 
 ## 관련 개념
-- [[NoSQL 데이터 모델 비교]]
-- [[정규화와 반정규화]]
-- [[인덱스 설계 전략]]
-- [[MVCC]]
+- [NoSQL 데이터 모델 비교](../NoSQL/NoSQL%20데이터%20모델%20비교.md)
+- [정규화와 반정규화](../관계형%20DB%20기초/정규화와%20반정규화.md)
+- [인덱스 설계 전략](../쿼리%20성능%20최적화/인덱스%20설계%20전략.md)
+- [MVCC](../트랜잭션과%20동시성%20제어/MVCC.md)
 
 ## 참고 자료
 
 - [MySQL 8.4 JSON Modification Functions](https://dev.mysql.com/doc/refman/8.4/en/json-modification-functions.html) — 현재 JSON 값의 경로 갱신과 반환값.
+- [MySQL 8.4 JSON Search Functions](https://dev.mysql.com/doc/refman/8.4/en/json-search-functions.html#function_json-value) — `JSON_VALUE()` 변환·NULL 처리·식 인덱스 예제.
 - [PostgreSQL 18 JSON Functions](https://www.postgresql.org/docs/18/functions-json.html) — jsonb_set의 경로·중간 경로 요구, 누락 경로의 SQL NULL·jsonb_typeof, jsonb_set_lax의 NULL 처리.
+- [PostgreSQL 19 JSON_TABLE](https://www.postgresql.org/docs/19/functions-json.html#FUNCTIONS-SQLJSON-TABLE) — JSON 배열의 행 변환과 `FOR ORDINALITY`.
 - [PostgreSQL 18 Transaction Isolation](https://www.postgresql.org/docs/18/transaction-iso.html) — 동시 UPDATE의 대기·재평가·격리 수준별 재시도.
 - [MySQL 8.4 JSON Data Type](https://dev.mysql.com/doc/refman/8.4/en/json.html) — JSON 바이너리 저장·부분 갱신 조건.
 - [MySQL 8.4 CREATE INDEX](https://dev.mysql.com/doc/refman/8.4/en/create-index.html) — 생성/함수형/MVI 인덱스와 제약.
@@ -168,6 +209,6 @@ PostgreSQL 19에서 `SET payload['settings']['theme'] = '"dark"'::jsonb`처럼 �
 - [PostgreSQL 19.0 jsonbsubs.c](https://github.com/postgres/postgres/blob/REL_19_0/src/backend/utils/adt/jsonbsubs.c#L262-L312) — 첨자 대입에서 SQL NULL인 원본과 우변의 처리.
 - [PostgreSQL 17 Release Notes](https://www.postgresql.org/docs/17/release-17.html) — SQL/JSON 기능 도입.
 - [PostgreSQL 18 CREATE STATISTICS](https://www.postgresql.org/docs/18/sql-createstatistics.html) — 표현식 통계.
-- [PostgreSQL 18 Constraints](https://www.postgresql.org/docs/18/ddl-constraints.html) — CHECK의 NULL 통과와 NOT NULL의 별도 역할.
+- [PostgreSQL 18 Constraints](https://www.postgresql.org/docs/18/ddl-constraints.html) — CHECK의 NULL 통과, UNIQUE의 NULL 처리와 NOT NULL의 역할.
 - [PostgreSQL 18 jsonfuncs.c](https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/utils/adt/jsonfuncs.c) — jsonb_object_field_text의 JSON null → SQL NULL 반환.
 - [PostgreSQL 18.6 pg_proc.dat](https://github.com/postgres/postgres/blob/REL_18_6/src/include/catalog/pg_proc.dat) — jsonb_set과 비엄격 함수 jsonb_set_lax 정의.

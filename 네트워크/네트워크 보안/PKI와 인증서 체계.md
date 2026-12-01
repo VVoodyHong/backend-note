@@ -1,6 +1,7 @@
 ---
 category: "네트워크/네트워크 보안"
 tags: ["network", "pki", "인증서", "tls", "암호화"]
+aliases: ["Public Key Infrastructure"]
 updated: 2026-12-01
 ---
 
@@ -17,6 +18,8 @@ PKI(Public Key Infrastructure, 공개키 기반구조)는 사람·서버·서비
 
 ```mermaid
 graph TD
+    accTitle: 인증서에 서명하는 방향과 클라이언트가 신뢰를 시작하는 위치
+    accDescr: 루트가 중간 CA 인증서에, 중간 CA가 서버 인증서에 서명한다. 클라이언트는 자체 신뢰 저장소의 앵커에 이르는 경로를 검사하며, 서버가 알려 준 루트를 그 자체로 신뢰하지 않는다.
     Root["Root CA<br/>개인키는 예를 들어 오프라인 보관"] -->|서명| Intermediate["Intermediate CA<br/>(온라인, 실제 발급 담당)"]
     Intermediate -->|서명| Leaf["Leaf/서버 인증서<br/>(예: api.example.com)"]
     Client["클라이언트 신뢰 저장소<br/>(OS/JVM/브라우저 trust store)"] -.신뢰.-> Root
@@ -33,26 +36,37 @@ graph TD
 
 ```mermaid
 sequenceDiagram
-    participant App as 서버(신청자)
-    participant CA as CA(예: Let's Encrypt)
-    App->>CA: newOrder (발급할 도메인 식별자)
-    CA->>App: 도메인 소유권 검증 챌린지 (HTTP-01/DNS-01)
-    App-->>CA: 챌린지 응답(파일 배치 또는 TXT 레코드)
-    App->>CA: 검증 완료 후 finalize (CSR 제출)
-    CA->>CA: CSR 확인 후 인증서 서명
-    CA-->>App: 발급된 인증서 전달
+    accTitle: ACME HTTP-01에서 도메인 확인 뒤 인증서를 받는 과정
+    accDescr: 클라이언트가 주문을 만들고 도메인의 웹 서버에 확인값을 배치한다. CA가 이를 직접 조회한다. 주문이 준비되면 클라이언트가 CSR을 제출하고 발급이 끝난 뒤 인증서를 받는다.
+    participant App as ACME 클라이언트
+    participant CA as 인증 기관
+    participant Web as 도메인의 웹 서버
+    App->>CA: newOrder · api.example.com
+    CA-->>App: 주문과 인증 리소스의 URL
+    App->>CA: 인증 리소스에서 HTTP-01 챌린지 조회
+    App->>Web: 지정 경로에 검증 값 배치
+    App->>CA: 챌린지 준비 완료 통지
+    CA->>Web: 지정 경로를 직접 조회해 값 검증
+    App->>CA: 주문이 ready이면 finalize에 CSR 제출
+    CA-->>App: 주문 상태와 발급 진행 정보
+    App->>CA: 주문이 valid이면 인증서 URL에서 체인 다운로드
 ```
 
-- CSR(Certificate Signing Request)은 신청자가 개인키로 서명하고 공개키·주체 정보를 담은 요청서다. **개인키는 절대 CA에 전송하지 않는다.**
-- 도메인 검증(DV, Domain Validation)은 HTTP-01(지정 경로에 파일 배치) 또는 DNS-01(TXT 레코드 등록) 방식이 흔하다. EV(Extended Validation)/OV(Organization Validation)는 조직 실체 확인까지 요구하지만, 주요 브라우저 UI에서 차별적 표시를 제거한 지 오래라 실무 비중은 낮아지는 추세다.
+HTTP-01에서 신청자는 CA에 파일을 첨부해 보내는 대신 CA가 해당 도메인에서 읽을 수 있게 값을 게시한다. DNS-01이라면 지정된 TXT 레코드를 게시하고 CA가 DNS에서 확인한다. 이 과정은 도메인을 제어한다는 사실을 증명한다.
+
+인증서 서명 요청(Certificate Signing Request, CSR)에는 발급받을 공개키와 도메인 식별자가 들어간다. 신청자는 대응하는 개인키로 CSR에 서명하며 개인키는 보관한다. 발급이 끝나면 ACME 클라이언트가 주문의 `certificate` URL에 POST-as-GET을 보내 인증서 체인을 가져온다. 조직 확인이 필요한 OV·EV 인증서는 도메인 검증과 별도로 조직 신원을 확인한다.
 
 ### 인증서 폐기 확인
 
-| 방식 | 동작 | 한계 |
+폐기 목록은 CRL(Certificate Revocation List), 인증서 한 장의 상태를 조회하는 프로토콜은 OCSP(Online Certificate Status Protocol)다.
+
+| 방식 | 상태 정보를 얻는 경로 | 갱신·조회 비용 |
 |---|---|---|
-| CRL (Certificate Revocation List) | CA가 폐기 목록을 주기적으로 배포 | 목록이 커지고 갱신 지연 발생 |
-| OCSP (Online Certificate Status Protocol) | 검증자가 개별 인증서의 서명된 상태 응답을 조회; 응답은 사전 생성·캐시될 수 있음 | 서명·대상·시간 유효성 검증 필요. CA 조회 부하와 접속 대상 노출 문제 |
-| OCSP Stapling | 서버가 미리 받아둔 OCSP 응답을 핸드셰이크에 첨부 | 직접 CA 조회를 줄이지만 응답 갱신과 클라이언트의 시간 유효성 검증 필요 |
+| CRL | CA가 배포한 목록 | 목록 크기와 배포 주기에 영향받음 |
+| OCSP | 검증자가 응답자에게 조회 | 조회 부하와 접속 대상 노출 가능성 |
+| OCSP Stapling | TLS 서버가 응답을 첨부 | 서버가 기한 안에 응답을 갱신 |
+
+OCSP 응답은 서명되며 미리 생성되거나 캐시될 수 있다. 검증자는 직접 조회했든 서버에서 받아 왔든 서명, 대상 인증서, 응답의 시간 유효성을 확인한다.
 
 ### 인증서 유효기간 단축 추세
 CA/Browser Forum이 2025년 승인한 정책(SC-081v3)에 따라 공개 신뢰 TLS 인증서의 최대 유효기간이 단계적으로 단축된다: 2026-03-15 이후 발급분 200일, 2027-03-15 이후 발급분 100일, 2029-03-15 이후 발급분 47일로 줄어든다. 이는 자동 발급/갱신(ACME 기반 자동화)을 사실상 필수로 만드는 변화이며, 수동으로 인증서를 관리하던 조직은 이 시점 전에 자동 갱신 파이프라인을 갖춰야 한다.
@@ -62,7 +76,7 @@ CA/Browser Forum이 2025년 승인한 정책(SC-081v3)에 따라 공개 신뢰 T
 ## 실무 관점
 - 사내 서비스 간 통신에는 공개 CA 대신 **사설 PKI(private CA)**를 구축해 내부 도메인/서비스 인증서를 발급하는 경우가 많다. Vault PKI secrets engine, cert-manager(쿠버네티스), AWS Private CA 등이 대표적이다. 사설 CA의 Root 인증서는 조직 내 신뢰 저장소에 별도로 배포해야 한다.
 - **자체 서명 인증서(self-signed certificate)**를 개발/스테이징 환경에서 쓰다가 신뢰 저장소 등록을 빼먹으면 `PKIX path building failed` 같은 에러로 서버 간 호출이 실패한다. Java 애플리케이션에서는 전용 truststore나 SSL bundle에 사설 Root를 등록할 수 있다. JVM 전역 cacerts를 직접 수정하면 적용 범위와 JDK 교체 영향을 관리해야 한다.
-- 중간 인증서 누락은 브라우저에서는 다른 사이트 방문 이력으로 인해 우연히 넘어가기도 하지만, curl이나 Java `HttpClient` 같은 서버 간 통신에서는 그대로 핸드셰이크 실패로 드러난다. 배포 시 풀 체인(full chain)을 배포했는지 `openssl s_client -showcerts`로 확인하는 것이 표준 점검 절차다.
+- 중간 인증서 누락은 브라우저에서는 다른 사이트 방문 이력으로 인해 우연히 넘어가기도 하지만, curl이나 Java `HttpClient` 같은 서버 간 통신에서는 그대로 핸드셰이크 실패로 드러난다. 배포 시 `openssl s_client -showcerts`로 서버가 실제로 보낸 인증서 목록을 확인한다. 이 목록은 신뢰 검증을 통과한 경로를 뜻하지 않으므로 접속 이름과 검증 결과를 별도로 본다.
 - 인증서 만료로 인한 장애는 반복되는 사고 패턴이다. 만료일을 모니터링(예: Prometheus의 `ssl_exporter`, Datadog SSL 체크)에 편입시키고, 인증서 유효기간 단축 추세에 맞춰 수동 갱신에서 ACME 자동화로 전환하는 것이 권장된다.
 - 폐기 확인 방식은 CA와 클라이언트 정책에 따라 다르다. Let’s Encrypt는 2025년에 OCSP 지원을 종료하고 CRL을 제공한다. OCSP를 제공하는 CA에서는 Nginx ssl_stapling을 검토하되 모든 인증서에 적용 가능한 기본 해법으로 간주하지 않는다.
 - 키 알고리즘 선택(RSA 2048/4096 vs ECDSA P-256)도 실무 트레이드오프다. ECDSA는 키/서명 크기가 작아 핸드셰이크 오버헤드가 낮지만, 일부 레거시 클라이언트/미들박스 호환성 문제가 있을 수 있어 RSA와 ECDSA 인증서를 동시에 발급해 SNI로 서버 이름을 고르고 지원 서명 알고리즘에 따라 선택하는 이중 인증서(dual cert) 구성을 쓰기도 한다.
@@ -75,7 +89,27 @@ CA/Browser Forum이 2025년 승인한 정책(SC-081v3)에 따라 공개 신뢰 T
 - IP 주소로 서비스를 식별하면 SAN의 `iPAddress`와 주소 바이트가 일치해야 한다. DNS 이름 인증서가 있다는 이유로 그 이름이 해석된 모든 IP를 IP 식별자로 신뢰하지 않는다.
 - SNI는 서버가 인증서를 선택하도록 이름을 전달하는 기능이다. 신뢰 경로 검증이나 클라이언트의 서비스 이름 검증을 대신하지 않는다. 사설 Root를 truststore에 추가한 뒤 hostname verification까지 끄는 방식으로 연결 오류를 덮지 않는다.
 
-JDK 25에서 `SSLSocket`·`SSLEngine`을 직접 사용한다면 TLS 연결 성공만으로 이름 검증까지 켜졌다고 판단하지 않는다. HTTPS 대상의 이름 규칙을 적용하려면 핸드셰이크 전에 `SSLParameters.setEndpointIdentificationAlgorithm("HTTPS")`를 설정해 연결에 적용한다. `HttpClient` 같은 상위 클라이언트의 기본 검증과 raw TLS API의 설정 책임은 다르므로, 신뢰한 인증서이지만 접속 이름이 다른 대조 사례로 확인한다.
+OpenSSL 3.6에서 역할을 나눠 보면 명령의 결과를 읽기 쉽다.
+
+| `s_client` 옵션 | 하는 일 |
+|---|---|
+| `-servername api.example.com` | 서버에 SNI 이름을 보내 인증서 선택을 돕는다. |
+| `-verify_hostname api.example.com` | 받은 인증서가 이 이름에 맞는지 검증한다. |
+| `-verify_return_error` | 검증 실패 시 명령도 실패로 끝낸다. |
+
+사설 CA를 신뢰해야 하는 환경에서는 `-CAfile` 등으로 검증할 신뢰 앵커도 지정한다. [[TLS Handshake 과정#같은 호스트에서 HTTP 버전을 고르는 과정]]
+
+JDK 25의 `SSLSocket`이나 `SSLEngine`을 직접 사용한다면 핸드셰이크 전에 이름 검증을 설정한다. 소켓에서는 현재 파라미터를 읽어 바꾼 뒤 소켓에 다시 적용해야 한다.
+
+```java
+SSLParameters params = socket.getSSLParameters();
+params.setEndpointIdentificationAlgorithm("HTTPS");
+socket.setSSLParameters(params);
+```
+
+상위 HTTP 클라이언트는 자체 기본 검증을 제공하므로 사용하는 API의 설정 경계를 확인한다.
+
+구성한 검증 경로가 맞는지 보려면 같은 신뢰 체인을 제공하는 서버에서 접속 이름만 다르게 검사한다.
 
 ## 심화 Q&A
 
@@ -100,9 +134,9 @@ ECDSA는 동일 보안 강도에서 키와 서명 크기가 작아 핸드셰이�
 일반적인 TLS 서버 인증은 허용된 신뢰 앵커까지의 경로·유효기간·용도·제약과 접속 호스트명을 각각 검증하지만, 피닝은 특정 인증서(또는 공개키)만 명시적으로 허용해 CA 침해나 오발급으로 인한 공격을 방어한다. 다만 인증서 로테이션 시 피닝된 값을 갱신하지 않으면 서비스가 완전히 마비되는 자체 장애를 유발하기 쉽고, 유효기간이 짧아지는 최근 추세와도 상성이 나빠 모바일 앱 등 제한된 영역에서만 신중히 적용하는 편이다.
 
 ## 관련 개념
-- [[TLS Handshake 과정]]
-- [[mTLS와 상호 인증]]
-- [[시크릿 관리]]
+- [TLS Handshake 과정](../HTTP와%20HTTPS/TLS%20Handshake%20과정.md)
+- [mTLS와 상호 인증](mTLS와%20상호%20인증.md)
+- [시크릿 관리](../../인프라와%20운영/IaC와%20배포/시크릿%20관리.md) — 발급받은 인증서를 신뢰할지 판단한 뒤, 짝이 되는 개인키를 어디에 보관하고 언제 교체할지 이어서 본다.
 
 ## 참고 자료
 
@@ -112,6 +146,7 @@ ECDSA는 동일 보안 강도에서 키와 서명 크기가 작아 핸드셰이�
 - [Let’s Encrypt Ending OCSP Support](https://letsencrypt.org/2024/12/05/ending-ocsp/) — OCSP 종료와 CRL 사용.
 - [RFC 8446 §4.2.3·§4.4.2](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.4.2) — TLS 1.3의 서명 알고리즘, 인증서 체인 순서와 신뢰 앵커 생략 조건.
 - [RFC 9525 §1.3·§6](https://www.rfc-editor.org/rfc/rfc9525.html) — TLS 서버 이름 검증: SAN·CN 배제·와일드카드·IP 식별자; 클라이언트 업무 신원 매핑과 구분.
+- [OpenSSL 3.6 s_client](https://docs.openssl.org/3.6/man1/openssl-s_client/) — 서버가 보낸 목록 출력, SNI·이름 검증 및 검증 오류로 종료하는 옵션.
 - [Java SE 25 JSSE Guide](https://docs.oracle.com/en/java/javase/25/security/java-secure-socket-extension-jsse-reference-guide.html) — Java SE 25 raw TLS의 신원 검증 책임.
 - [SSLParameters endpoint identification](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/javax/net/ssl/SSLParameters.html#setEndpointIdentificationAlgorithm(java.lang.String)) — Java SE 25 SSLParameters의 HTTPS endpoint identification 설정.
 - [RFC 6960 §2.4·§2.5·§3.2](https://www.rfc-editor.org/rfc/rfc6960.html) — OCSP 응답 사전 생성·thisUpdate/nextUpdate/producedAt 의미·수락 조건.

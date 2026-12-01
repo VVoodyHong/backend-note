@@ -17,18 +17,24 @@ VACUUM은 공간뿐 아니라 가시성 맵(visibility map)과 트랜잭션 ID �
 
 ### 갱신에서 재사용까지
 
-| 같은 행의 시간 순서 | 이전 스냅샷의 조회 | VACUUM이 할 수 있는 일 |
-|---|---|---|
-| T1이 값 100을 읽고 스냅샷 유지 | 100 | 현재 버전 유지 |
-| T2가 80으로 바꾸고 커밋 | T1은 계속 100, 새 스냅샷은 80 | T1에 필요한 이전 버전 유지 |
-| T1 종료, 다른 보존 요구도 해소 | 새 스냅샷은 80 | 이전 버전을 정리해 테이블 안에서 공간 재사용 |
+창고의 수량을 10에서 8로 갱신해도 이전 스냅샷으로 조회하는 거래에는 10이 보여야 한다. PostgreSQL은 갱신할 때 새 행 버전을 만들고, VACUUM은 이전 버전을 읽을 거래가 더는 없을 때 그 공간을 정리한다. 삭제도 이전 스냅샷이 볼 수 있는 버전을 남긴다.
 
-행 하나를 삭제한 뒤에는 세 시점을 구분한다. 새 조회에서 행이 사라지는 시점, 이전 스냅샷에서도 그 버전이 필요 없어지는 시점, 정리된 공간에 다른 행을 넣을 수 있는 시점이다.
+연습용 PostgreSQL DB에 두 연결이 함께 읽을 테이블을 만든다. 두 번의 VACUUM 결과를 비교할 수 있도록 이 테이블의 오토바큠을 잠시 끈다.
 
-1. `UPDATE`는 새 행 버전을 만들고 `DELETE`는 기존 버전을 삭제된 상태로 표시한다.
-2. 이전 버전을 볼 수 있는 스냅샷이나 보존 요구가 남으면 VACUUM도 그 버전을 제거할 수 없다.
-3. 제거 가능한 버전을 정리하고 인덱스 항목·빈 공간·가시성 정보를 갱신한다.
-4. 확보한 공간을 다음 삽입·갱신에 재사용한다. 일반 VACUUM은 주로 파일 내부 공간을 돌려주며, 파일 끝의 빈 페이지를 잘라낼 수 있는 경우를 제외하면 OS에 파일 크기를 반환하지 않는다.
+```sql
+CREATE TABLE vacuum_demo (id int PRIMARY KEY, quantity int NOT NULL)
+WITH (autovacuum_enabled = false);
+INSERT INTO vacuum_demo VALUES (1, 10);
+```
+
+PostgreSQL 18.6에서 두 연결로 확인했다. B는 자동 커밋을 쓰며 `VACUUM`은 명시적 트랜잭션 블록 밖에서 실행한다.
+
+1. A에서 `BEGIN ISOLATION LEVEL REPEATABLE READ`로 시작해 `SELECT quantity FROM vacuum_demo`를 실행한다. 수량은 10이다.
+2. B에서 `UPDATE vacuum_demo SET quantity = 8 WHERE id = 1`을 커밋하고 `VACUUM (VERBOSE) vacuum_demo`를 실행한다. 새 조회는 8을 보지만 VACUUM은 이전 버전 1개를 아직 제거할 수 없다고 출력한다.
+3. A에서 같은 조회를 반복하면 여전히 10이다. A를 커밋해 스냅샷을 해제한다.
+4. B에서 같은 VACUUM을 다시 실행한다. 이번에는 이전 버전 1개가 제거됐다.
+
+4단계에서 확보한 공간은 다음 삽입·갱신에 재사용한다. 파일 끝에 빈 페이지가 모여 잘라낼 수 있으면 운영체제에도 공간을 돌려주지만, 파일 중간의 빈자리는 테이블 안에 남는다.
 
 ### 작업별 차이
 
@@ -108,7 +114,9 @@ WHERE backend_xmin IS NOT NULL
 ORDER BY age(backend_xmin) DESC;
 ```
 
-이 값은 벽시계 경과 시간이 아니라 트랜잭션 ID 나이이며, 높다는 사실만으로 특정 테이블의 모든 팽창 원인이 확정되지는 않는다. 로컬 세션·prepared transaction·복제 슬롯도 함께 확인한다. 다른 세션의 전체 통계에는 superuser 또는 `pg_read_all_stats` 권한이 필요할 수 있다. 피드백을 끄면 복제본 조회가 취소될 수 있으므로, 우선 해당 복제본의 장기 조회 용도·시간 제한을 조정하고 정리 추세를 관측한다([[읽기와 쓰기 분리#Q. PostgreSQL 복제본의 조회가 제한 시간보다 훨씬 빨리 취소되는 이유는?]]).
+이 값은 경과 시간이 아닌 트랜잭션 ID 나이다. 값이 크면 로컬 세션, 준비된 트랜잭션(prepared transaction), 복제 슬롯도 함께 확인한다. 다른 세션의 전체 통계에는 superuser 또는 `pg_read_all_stats` 권한이 필요할 수 있다.
+
+피드백을 끄면 복제본의 조회가 취소될 수 있다. 우선 장기 조회의 용도와 제한 시간을 확인하고 정리 추세를 본다. [[읽기와 쓰기 분리#Q. PostgreSQL 복제본의 조회가 제한 시간보다 훨씬 빨리 취소되는 이유는?]]
 
 ### Q. VACUUM을 실행했는데 디스크 사용량이 그대로인 이유는?
 A. 일반 VACUUM이 정리한 공간은 주로 파일 내부에서 다음 쓰기에 재사용된다. 실제 축소가 필요하면 `VACUUM FULL`과 PostgreSQL 19의 `REPACK`에서 잠금·추가 공간·재증가 가능성을 비교한다. 곧 다시 채워질 테이블을 매번 축소하면 재확장 비용을 반복한다.
@@ -126,19 +134,19 @@ A. PostgreSQL 18은 ID 순환 방지를 위해 필요한 autovacuum을 일반 au
 A. 힙 스캔 뒤에도 인덱스 정리·힙 정리·파일 끝 축소·마무리 단계가 남을 수 있다. 가시성 맵으로 건너뛴 페이지도 스캔 카운터에 포함된다. `phase`와 인덱스 작업을 함께 보고 완료 시간을 단순 비례 계산하지 않는다. PostgreSQL 18의 `VACUUM FULL`은 `pg_stat_progress_cluster`에서 확인한다. 19에서는 `pg_stat_progress_repack`이 REPACK·CLUSTER·VACUUM FULL을 보고하며 기존 뷰도 호환성 목적으로 남아 있다.
 
 ## 관련 개념
-- [[MVCC]]
-- [[커버링 인덱스]]
-- [[실행 계획 읽는 법]]
-- [[WAL과 트랜잭션 로그]]
-- [[Kafka Connect]]
-- [[백업과 복구 전략]]
+- [MVCC](../트랜잭션과%20동시성%20제어/MVCC.md)
+- [커버링 인덱스](../쿼리%20성능%20최적화/커버링%20인덱스.md)
+- [실행 계획 읽는 법](../관계형%20DB%20기초/실행%20계획%20읽는%20법.md)
+- [WAL과 트랜잭션 로그](../저장%20엔진과%20로그/WAL과%20트랜잭션%20로그.md)
+- [Kafka Connect](../../메시지%20큐/Kafka/Kafka%20Connect.md)
+- [백업과 복구 전략](백업과%20복구%20전략.md)
 
 ## 참고 자료
 
 - [Routine Vacuuming](https://www.postgresql.org/docs/18/routine-vacuuming.html) — PostgreSQL 18: 공간 재사용, VM·동결, 장기 보존 경계, 파티션 부모 ANALYZE.
 - [VACUUM](https://www.postgresql.org/docs/18/sql-vacuum.html) — PostgreSQL 18: FULL·ANALYZE 옵션, 잠금, 트랜잭션 블록 제한.
 - [Vacuuming Configuration](https://www.postgresql.org/docs/18/runtime-config-vacuum.html) — PostgreSQL 18: 실행 임계치·worker slots·비용 조절.
-- [PostgreSQL 18 Statistics Views](https://www.postgresql.org/docs/18/monitoring-stats.html) — `pg_stat_user_tables`의 추정치·`autovacuum_count`, `pg_stat_replication`의 `backend_xmin`·`application_name`·`state`, 통계 접근 권한.
+- [PostgreSQL 18 Statistics Views](https://www.postgresql.org/docs/18/monitoring-stats.html) — 테이블의 추정 행 수와 자동 VACUUM 횟수, 복제본 피드백과 통계 접근 권한.
 - [Progress Reporting](https://www.postgresql.org/docs/18/progress-reporting.html#VACUUM-PROGRESS-REPORTING) — PostgreSQL 18: VACUUM 단계와 카운터의 해석.
 - [PostgreSQL 19 REPACK Progress Reporting](https://www.postgresql.org/docs/19/progress-reporting.html#REPACK-PROGRESS-REPORTING) — REPACK·CLUSTER·VACUUM FULL의 진행 뷰와 기존 뷰 호환 범위.
 - [Replication Slots](https://www.postgresql.org/docs/18/view-pg-replication-slots.html) — PostgreSQL 18: `xmin`, `catalog_xmin`, `restart_lsn`의 보존 대상 차이.

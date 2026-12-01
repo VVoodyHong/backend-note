@@ -15,16 +15,15 @@ HTTP 상태 코드(status code)는 서버가 그 요청을 처리한 결과다. 
 
 ### 메서드 속성 표
 
-| 메서드 | 안전(Safe) | 멱등(Idempotent) | 캐시 가능 | 용도 |
-|---|---|---|---|---|
-| GET | O | O | O | 리소스 조회 |
-| HEAD | O | O | O | 헤더만 조회 |
-| QUERY | O | O | O(구현 지원 필요) | 본문으로 검색·조건 전달(RFC 10008) |
-| OPTIONS | O | O | X | 지원 메서드 확인(CORS preflight) |
-| PUT | X | O | X | 리소스 전체 교체(생성/수정) |
-| DELETE | X | O | X | 리소스 삭제 |
-| POST | X | X | 조건부(O 가능) | 리소스 생성, 비멱등 처리 |
-| PATCH | X | X | 조건부 | 리소스 부분 수정 |
+| 메서드 | 안전 | 멱등 | 응답의 캐시 가능성 |
+|---|---|---|---|
+| GET·HEAD | 예 | 예 | 가능 |
+| QUERY | 예 | 예 | 본문을 구분하는 캐시 필요 |
+| OPTIONS | 예 | 예 | 불가 |
+| PUT·DELETE | 아니요 | 예 | 불가 |
+| POST·PATCH | 아니요 | 보장 없음 | 명시적 조건 충족 시 가능 |
+
+‘가능’은 실제로 저장됐다는 뜻이 아니다. 캐시와 응답 지시어가 해당 표현의 저장·재사용을 허용해야 한다.
 
 - 안전(safe): 클라이언트가 상태 변경을 요청하지 않는 읽기 중심 의미의 메서드. 로그·과금 기록 같은 부수 효과까지 금지하는 뜻은 아니다. GET·HEAD·OPTIONS·QUERY가 해당한다.
 - 멱등(idempotent): 동일 요청을 여러 번 보내도 서버에서 요청한 효과가 한 번 보냈을 때와 같다. 응답 본문이나 상태 코드는 바뀔 수 있다. POST·PATCH는 메서드 차원에서 멱등성을 보장하지 않으며, 개별 연산의 계약으로 정할 수 있다.
@@ -39,6 +38,8 @@ Spring Framework 7.1은 `RequestMethod.QUERY` 매핑을 지원한다. 사용하�
 
 ```mermaid
 sequenceDiagram
+    accTitle: 주문 API의 상태 코드와 조건부 조회
+    accDescr: 재고가 부족한 주문 생성은 409다. 기존 주문 123을 조회하면 200과 본문, ETag v3를 받는다. 같은 태그로 조건부 조회를 보내면 304이며 본문은 없다. 인증이 만료된 주문 수정은 401, 존재하지 않는 주문 999의 삭제는 이 API에서 404다.
     participant C as Client
     participant S as Server
     C->>S: POST /orders (재고 부족)
@@ -60,7 +61,7 @@ sequenceDiagram
 - 201 Created vs 200 OK: 리소스를 새로 생성했다면 201을 쓰고 Location 헤더로 생성된 리소스 URI를 반환하는 것이 관례.
 - 422 Unprocessable Content: 콘텐츠 형식과 문법은 이해했지만 담긴 지시를 처리할 수 없는 경우다(RFC 9110 §15.5.21). 400은 더 넓은 요청 오류에 사용할 수 있다.
 
-PATCH 응답도 명시적 freshness 정보와 요청 URI에 일치하는 Content-Location을 갖추면 후속 GET/HEAD에 재사용할 수 있다(RFC 5789 §2). 일반적인 캐시 구현 지원 여부는 별도다. 재시도는 HTTP 의미 외에도 전체 deadline·Retry-After·백오프·중복 실행 방지를 함께 고려한다.
+POST·PATCH 응답은 명시적인 신선도 정보(freshness)와 요청 URI와 같은 `Content-Location`을 갖추면 후속 GET·HEAD에 재사용할 수 있다. 같은 POST·PATCH 요청을 저장된 응답으로 대신 처리하는 데에는 쓸 수 없다. 캐시 구현이 해당 저장과 재사용을 지원하는지도 확인한다. 재시도는 HTTP 의미 외에도 전체 deadline·Retry-After·백오프·중복 실행 방지를 함께 고려한다.
 
 ## 실무 관점
 - Spring MVC/WebFlux에서는 `@GetMapping`, `@PostMapping` 등으로 메서드를 명시하고, `ResponseEntity<T>`로 상태 코드를 직접 제어한다. `@ResponseStatus`로 예외별 기본 상태 코드를 매핑해두면 컨트롤러 코드가 깔끔해진다.
@@ -87,7 +88,26 @@ RFC 8470의 425는 서버가 재생 공격(replay)의 위험이 있는 TLS 조�
 
 엔터티 태그(Entity Tag, ETag)는 캐시 재검증과 갱신 유실(lost update) 방지에 쓰이지만 전제조건 실패가 모두 304는 아니다. `If-Match`는 강한 비교(strong comparison)를 사용하므로 약한 ETag로 일치시킬 수 없으며, 일반적인 실패 응답은 `412 Precondition Failed`다. `If-Match: *`는 특정 버전이 아니라 표현의 존재 여부만 요구한다. 동시 갱신과 원자적 검사 구현은 [[RESTful API 설계 원칙#조건부 쓰기로 갱신 유실 방지]]를 참고한다.
 
-RFC 9110의 GET/HEAD에서는 `If-None-Match`의 전제조건이 실패하면 304를 반환한다. 쓰기 요청의 조건 실패는 412다. 예를 들어 `If-None-Match: *`로 PUT 생성하려는데 이미 표현이 있으면 412를 반환한다.
+RFC 9110에서 `If-None-Match`는 약한 비교(weak comparison)를 한다. 현재 표현의 ETag가 `"v3"`이고 조건을 뺀 조회가 200인 경우, 같은 GET도 헤더에 따라 결과가 갈린다.
+
+| GET에 보낸 헤더 | 결과 |
+|---|---|
+| `If-None-Match: W/"v3"` | 약한 비교에서 일치해 304 |
+| `If-Match: W/"v3"` | 강한 비교에서 불일치해 412 |
+
+서버는 인증·대상 존재 등 요청의 일반 검사를 먼저 한다. 조건이 없어도 GET이 404라면 `If-None-Match: *`를 붙여도 그대로 404다. 쓰기 요청에서 `If-None-Match` 조건이 실패하면 412를 반환한다. 예를 들어 새 대상을 만들려는 PUT에 `If-None-Match: *`를 붙였는데 이미 표현이 있으면 412다.
+
+### 쓰기 요청 뒤 HTTP 캐시 무효화
+
+RFC 9111 §4.4에 따라 HTTP 캐시는 자신을 통과한 PUT·POST·DELETE 등 안전하지 않은 메서드에 2xx나 3xx 응답을 받으면 대상 URI의 저장 응답을 무효화한다. 무효화는 저장 응답을 지우거나, 다음에 사용하기 전에 반드시 재검증하도록 표시하는 동작이다.
+
+```text
+캐시에 저장됨       GET /orders/123 → 200, ETag "v3"
+같은 캐시를 통과   PUT /orders/123 → 204
+캐시의 다음 상태   /orders/123의 저장 응답 제거 또는 재검증 필요
+```
+
+다른 캐시나 `/orders` 목록까지 함께 바뀐다는 보장은 없다. 같은 출처의 `Location`·`Content-Location`이 가리키는 URI는 캐시가 추가로 무효화할 수 있다.
 
 ### 대용량 다운로드의 재개와 If-Range
 
@@ -96,6 +116,8 @@ RFC 9110의 GET/HEAD에서는 `If-None-Match`의 전제조건이 실패하면 30
 서버는 일반 전제조건을 먼저 평가한다. GET이 `Range` 없이 `200`으로 응답하게 될 때만 범위를 적용할 수 있다. `If-None-Match`가 일치해 `304`가 되는 요청에서는 범위를 무시한다. RFC 9110에서 범위 처리를 정의한 메서드는 GET이므로 HEAD의 `Range`도 무시한다.
 
 검증자가 달라졌거나 서버가 범위를 무시해 `200 OK`로 전체 표현을 보내면 기존 조각을 교체한다. `416 Range Not Satisfiable`의 `Content-Range: bytes */10`은 현재 표현의 전체 길이가 10바이트라는 뜻이다. 416을 다운로드 완료로 처리하기 전에 표현의 전체 길이와 로컬 상태를 확인한다.
+
+NGINX 1.30.8의 캐시가 10바이트 응답을 저장한 경우, GET의 `Range: bytes=3-5`에 206과 3바이트를 보냈고 범위를 벗어난 `bytes=99-`에는 `416`과 `Content-Range: bytes */10`을 보냈다. 같은 설정은 HEAD에 범위를 보내도 206 헤더를 반환했지만 본문 없이 끝났다. 이어받기의 성공 판단에는 GET의 상태·범위와 실제 수신 바이트를 사용한다. 프록시가 캐시를 채우는 방식은 [[리버스 프록시#캐시를 채우는 업스트림 메서드를 확인한다]]를 참고한다.
 
 ## 심화 Q&A
 
@@ -111,23 +133,37 @@ PATCH 요청 본문이 "필드를 이 값으로 설정하라"(예: JSON Merge Pa
 브라우저가 `fetch(url, { cache: 'no-cache' })`로 저장된 응답을 재검증하면 서버의 304를 캐시에 반영하고, 호출 코드에는 저장된 본문과 200을 반환할 수 있다. 기본 cache 모드에서 호출 코드가 `If-None-Match`를 직접 지정하면 HTTP 캐시를 우회한다. 이때 네트워크의 304가 빈 본문으로 드러나므로 호출 코드가 보관한 본문을 써야 한다. `no-store`는 새 응답을 HTTP 캐시에 쓰지 않고, `reload`는 기존 항목을 읽지 않고 새 응답을 캐시에 반영한다.
 
 ### Q. 리다이렉션 상태 코드 301/302/307/308의 차이는 실무에서 왜 중요한가?
-301/308은 영구 이동, 302/307은 임시 이동을 의미한다. 동시에 301/302는 HTTP/1.0 시절부터 내려온 관행 때문에 브라우저가 리다이렉트 시 메서드를 GET으로 바꿔버릴 수 있다(RFC 9110도 "역사적 이유로 사용자 에이전트가 POST를 GET으로 바꿀 수 있다(MAY)"고 명시적으로 허용하는 예외로 규정해뒀을 뿐 스펙 위반은 아니며, 다만 원래 의도와 다르게 동작해 혼란을 준다는 점이 문제다), POST로 폼을 제출했는데 리다이렉트 후 GET으로 바뀌어 파라미터가 유실되는 문제가 생길 수 있다. 307/308은 메서드를 유지하는 리다이렉션이므로 기존 요청 의미를 보존해야 할 때 선택한다. 자동 리다이렉트의 허용 대상과 민감한 요청의 재전송 정책은 별도로 정한다.
+301·308은 영구 이동, 302·307은 임시 이동이다. 별도로 **다음 요청이 같은 본문을 다시 보내는지** 확인한다. 예를 들어 `POST` 본문이 `id=42`이고 서버가 `Location: /receipt`로 응답했다. curl 8.7.1에서 `--location --data 'id=42'`로 호출하고 같은 호스트의 도착 서버가 받은 요청을 확인한 결과다.
+
+| 처음 응답 | `/receipt`가 받은 요청 |
+|---|---|
+| 301 또는 302 | `GET`, 본문 없음 |
+| 303 | `GET`, 본문 없음 |
+| 307 또는 308 | `POST`, 본문 `id=42` |
+
+301·302 뒤의 POST→GET 전환은 클라이언트에 허용되는 동작이다. 생성 결과를 **다른 URI에서 조회**하게 할 때는 303이 그 의도를 표현하고, 307·308을 따라가는 클라이언트는 요청 메서드를 유지한다. 자동 추적 여부와 전달할 인증 정보는 따로 정한다.
 
 ### Q. 5xx와 4xx를 구분하는 기준이 애매한 경우는 어떻게 판단하는가?
-원인이 클라이언트가 보낸 요청 자체의 문제(잘못된 파라미터, 인증 실패, 권한 없음, 존재하지 않는 리소스)면 4xx, 서버 내부 처리 실패(DB 연결 실패, 예상치 못한 예외, 다운스트림 서비스 장애)면 5xx다. 다운스트림 서비스가 4xx를 반환했다고 해서 내 서비스가 그대로 4xx를 전달해야 하는 것은 아니다. 하위 4xx가 호출자 입력 때문에 발생했는지 내 서비스의 잘못된 자격 증명/요청 때문에 발생했는지 구분한다. 502는 게이트웨이가 유효하지 않은 upstream 응답을 받은 경우, 503은 일시적 서비스 불가, 504는 upstream 응답 지연에 해당하며 하위 4xx를 일괄 변환하지 않는다.
+호출자가 보낸 값·인증 정보·권한·대상이 문제라면 4xx를 사용한다. 서버가 요청 처리에 실패했다면 5xx를 사용한다. 하위 서비스의 4xx를 받았을 때는 호출자가 준 입력에 문제가 있는지, 우리 서비스가 잘못된 요청이나 자격 증명을 보냈는지부터 구분한다.
+
+게이트웨이가 잘못된 업스트림 응답을 받으면 502, 서비스가 일시적으로 요청을 처리할 수 없으면 503, 업스트림 응답 대기 시간이 끝나면 504를 쓴다.
 
 ### Q. HEAD와 GET의 차이를 캐싱/모니터링 관점에서 어떻게 활용하는가?
 HEAD 응답에는 본문이 없다. RFC 9110 §9.3.2는 대응하는 GET과 같은 헤더를 권고하지만, 본문 생성 과정에서만 구할 수 있는 헤더는 생략할 수 있다. `Content-Length`를 보냈다면 대응하는 GET이 전송했을 바이트 수를 의미한다. 헤더가 없다고 크기가 0이라고 판단하면 안 된다. 동적 응답은 HEAD에도 GET에 가까운 계산 비용이 들 수 있으므로, 헬스체크에는 실제로 검사하려는 범위에 맞춘 경로를 사용한다.
 
+RFC 9111 §4.3.5는 `HEAD`의 200 응답을 받으면 같은 요청에 쓸 수 있는 저장된 GET 응답을 갱신하거나 오래된 응답(stale)으로 취급하도록 권고한다. 받은 `ETag`·`Last-Modified`가 저장된 값과 일치하고, HEAD에 `Content-Length`가 있다면 그 길이도 맞을 때 메타데이터를 갱신한다. 예를 들어 캐시에 주문 123의 GET 응답 `ETag: "v3"`가 있는데 HEAD가 `"v4"`를 반환하면 기존 GET 응답은 오래된 응답으로 취급한다.
+
 ## 관련 개념
-- [[HTTP 1.1과 HTTP 2 HTTP 3 비교]]
-- [[TLS Handshake 과정]]
+- [HTTP 1.1과 HTTP 2 HTTP 3 비교](HTTP%201.1과%20HTTP%202%20HTTP%203%20비교.md)
+- [TLS Handshake 과정](TLS%20Handshake%20과정.md)
 
 ## 참고 자료
 
-- [RFC 9110: HTTP Semantics](https://www.rfc-editor.org/rfc/rfc9110.html) — §8.6·§9.2–3의 메서드 의미·HEAD·Content-Length, §10.2.3의 Retry-After, §13–15의 전제조건·Range 평가 순서·202·리다이렉션.
+- [curl `--location`](https://curl.se/docs/manpage.html#-L) — 리다이렉션을 따라갈 때 POST 본문과 메서드를 처리하는 기본 동작.
+- [RFC 9110: HTTP Semantics](https://www.rfc-editor.org/rfc/rfc9110.html) — §8.6·§9.2–3의 메서드 의미·HEAD·Content-Length·POST 캐시, §10.2.3의 Retry-After, §13–15의 전제조건·Range 평가 순서·202·리다이렉션.
+- [NGINX 1.30.8 범위 응답 필터](https://github.com/nginx/nginx/blob/release-1.30.8/src/http/modules/ngx_http_range_filter_module.c#L146-L251) — 응답 헤더에서 범위를 적용하는 조건과 206·416 분기.
 - [RFC 5789 §2](https://www.rfc-editor.org/rfc/rfc5789.html#section-2) — PATCH의 조건부 캐시 재사용과 변경 원자성.
-- [RFC 9111: HTTP Caching](https://www.rfc-editor.org/rfc/rfc9111.html) — 캐시 재검증.
+- [RFC 9111: HTTP Caching §4.3–4.4](https://www.rfc-editor.org/rfc/rfc9111.html#section-4.3) — 304 재검증, HEAD로 저장된 GET 응답을 갱신하는 조건, 쓰기 응답 뒤 캐시 무효화 범위.
 - [WHATWG Fetch Standard](https://fetch.spec.whatwg.org/#http-network-or-cache-fetch) — HTTP 캐시 모드, 수동 전제조건 헤더와 304 재검증 결과.
 - [Spring MVC Request Mapping](https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-requestmapping.html) — 애노테이션을 통한 요청 메서드 매핑.
 - [RFC 6585 §4](https://www.rfc-editor.org/rfc/rfc6585.html#section-4) — 429와 Retry-After.

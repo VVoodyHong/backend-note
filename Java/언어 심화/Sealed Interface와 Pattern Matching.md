@@ -33,11 +33,7 @@ sealed class Triangle implements Shape permits IsoscelesTriangle { // 계층을 
     public double base() { return base; }
     public double height() { return height; }
 }
-```
 
-위 선언에 다음 허용 하위 클래스도 함께 필요하다.
-
-```java
 final class IsoscelesTriangle extends Triangle {
     IsoscelesTriangle(double base, double height) { super(base, height); }
 }
@@ -55,7 +51,7 @@ if (shape instanceof Circle c) {
 
 이 바인딩 변수는 흐름에 따라 스코프가 좁아지는 flow scoping을 따른다. 예를 들어 `if (!(shape instanceof Circle c)) return;` 뒤에서는 앞선 반환을 통과했다는 사실로 매칭 성공이 보장되어 `c`를 사용할 수 있다.
 
-switch pattern matching은 타입 분기, 값 분해(record pattern), 조건부 가드(`when`)를 한 문장으로 표현한다.
+패턴을 쓰는 `switch`는 타입 분기, 레코드 패턴, 조건부 가드(`when`)를 한 문장으로 표현한다. 이 예제를 Java 21 이상 JShell에서 실행하려면 위 타입 선언을 순서대로 넣은 뒤 `area()`를 선언한다.
 
 ```java
 double area(Shape shape) {
@@ -68,19 +64,24 @@ double area(Shape shape) {
 }
 ```
 
-참조형 selector의 null은 `case null`을 따로 쓰지 않으면 NPE를 던지며 default도 null을 처리하지 않는다.
+`new IsoscelesTriangle(4, 3)`도 `Triangle` 계층에 속한다. 세 도형의 결과를 비교해 보자.
+
+| 입력 도형 | 선택되는 분기 | 결과 |
+|---|---|---:|
+| `new Circle(0)` | 첫 `Circle`의 가드가 참 | 0.0 |
+| `new Circle(2)` | 가드가 거짓이어서 다음 `Circle`이 처리 | 4π |
+| 이등변삼각형(밑변 4, 높이 3) | 상위 타입 `Triangle`이 처리 | 6.0 |
+
+`null`은 위 타입 패턴 어느 것과도 매칭되지 않는다. 이 switch에는 `case null`이 없어 호출하면 `NullPointerException`이 발생한다. [[Switch Expression]]
 
 `Shape`가 `sealed`이고 모든 허용 하위 타입이 분기에 포함되면 `default` 없이도 컴파일이 통과한다. 허용 하위 타입을 추가하고 이 코드를 재컴파일하면 누락을 컴파일 오류로 찾을 수 있다. 기존 클라이언트 바이트코드를 재컴파일하지 않은 채 새 타입을 전달하면 Java 21+에서는 `MatchException`이 발생할 수 있다.
 
-```mermaid
-flowchart TD
-    A["sealed interface Shape"] -->|permits| B[Circle]
-    A -->|permits| C[Rectangle]
-    A -->|permits| D[Triangle]
-    E["switch (shape)"] --> F{"모든 permits 타입 커버?"}
-    F -->|Yes| G["default 불필요, 컴파일 성공"]
-    F -->|No, 새 타입 추가됨| H["컴파일 에러: 누락 케이스"]
-```
+기존 `area(Shape)`는 `Circle`, `Rectangle`, `Triangle`을 처리한다.
+
+| 계층에 추가한 타입 | `area()`를 다시 컴파일한 결과 |
+|---|---|
+| `Rectangle`의 하위 `Square` | 기존 `case Rectangle`이 처리한다. |
+| `Shape`의 직접 하위 `Oval` | 해당 `case`가 없어 컴파일 오류다. |
 
 ### Java 27의 기본형 패턴은 별도 프리뷰
 이 노트의 sealed 타입과 참조형 패턴 switch는 정식 언어 기능이다. `long` 값에 `instanceof int i`를 적용하는 기본형 패턴과 확장된 기본형 switch는 Java 27에서 JEP 532의 다섯 번째 프리뷰이며 `javac --release 27 --enable-preview`와 실행 시 `java --enable-preview`가 필요하다. 기본형 패턴은 변환할 타입이 원래 값을 정확히 표현할 수 있는지 검사한다. 예를 들어 `long n = Long.MAX_VALUE`에서 `(long) (double) n == n`은 다시 `long`으로 좁힐 때 상한에 도달해 `true`를 반환하지만, `n instanceof double d`는 정밀도 손실 때문에 `false`다. 부동소수점의 `-0.0`도 정수로 변환하면 부호를 잃어 정수 패턴과 일치하지 않는다.
@@ -118,12 +119,12 @@ if (obj instanceof String s || obj instanceof Integer) {
 `||`의 양쪽 피연산자가 서로 다른 바인딩 변수를 갖거나 한쪽만 바인딩하면, 컴파일러는 해당 변수가 항상 확정적으로 할당됐다고 보장할 수 없어 컴파일 에러를 낸다. `&&`는 좌변이 참이어야 우변이 평가되므로 이런 문제가 없다.
 
 ### Q. sealed 계층에 하위 타입을 추가했는데 기존 switch가 컴파일 에러 없이 통과한다면 무엇을 의심해야 하는가?
-해당 `switch`에 `default` 절이나 상위 타입(예: `Shape s ->`)을 잡는 catch-all 분기가 이미 있는 경우다. 이러면 새로 추가된 타입이 의도한 로직 없이 catch-all 분기로 빠져 조용히 처리될 수 있다. 완전성 검사의 이점을 살리려면 catch-all 분기를 지양하고, 정말 필요한 경우에만 의도적으로 추가해야 한다.
+우선 추가한 타입이 어느 분기에 들어가는지 확인한다. 위 `Square`처럼 기존 `Rectangle`의 하위 타입이면 `case Rectangle r`이 이미 처리한다. 새 직접 하위 타입 `Oval`에도 재컴파일 오류가 없다면 `default`나 `case Shape s`가 그 값을 받아 주는지 살핀다. 기존 분기가 의도한 처리인지 판단하려면 새 타입을 입력해 결과를 검사한다.
 
 ## 관련 개념
-- [[Record]]
-- [[Switch Expression]]
-- [[Enum 활용법]]
+- [Record](../언어%20핵심/Record.md)
+- [Switch Expression](Switch%20Expression.md)
+- [Enum 활용법](Enum%20활용법.md)
 
 ## 참고 자료
 

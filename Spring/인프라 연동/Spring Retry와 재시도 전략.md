@@ -15,6 +15,8 @@ updated: 2026-12-01
 
 ```mermaid
 sequenceDiagram
+    accTitle: 최초 시도에서 재시도와 복구로 이어지는 조건
+    accDescr: Spring Retry 프록시는 재시도할 예외이고 횟수가 남았을 때만 대기한 뒤 다시 호출한다. 성공하면 값을 반환한다. 최종 실패 시 유효한 Recover 메서드가 있으면 복구 결과를 돌려주고, 없으면 실패를 전파한다.
     participant C as 호출자
     participant P as Spring Retry 프록시
     participant M as 대상 메서드
@@ -39,34 +41,52 @@ sequenceDiagram
 - 애노테이션 방식은 프록시를 통과해야 하며 self-invocation에는 적용되지 않는다. spring-retry의 RetryOperationsInterceptor와 Framework 7의 RetryAnnotationBeanPostProcessor 등은 다른 구현이다. 아래 정책 클래스·Recover·코드 예제는 spring-retry 2.x 기준이다.
 - **RetryPolicy**: 어떤 예외에 대해 몇 번까지 재시도할지 결정. `SimpleRetryPolicy`(횟수 기반), `TimeoutRetryPolicy`(제한 시간 기반) 등.
 - **BackOffPolicy**: 재시도 사이 대기 전략. 고정 지연(`FixedBackOffPolicy`), 지수 백오프(`ExponentialBackOffPolicy`), 지터를 섞은 랜덤 백오프 등. 외부 서비스가 이미 과부하 상태일 때 즉시 재시도를 반복하면 부하를 더 키우므로(retry storm) 지수 백오프 + 지터 조합이 기본 권장이다.
-- @Recover는 spring-retry의 복구 메서드 표시다. 반환 타입과 원래 인자에 맞춰 선택하며 첫 Throwable 인자는 선택 사항이다. Framework 7의 org.springframework.resilience.annotation.Retryable에는 이 애노테이션을 그대로 옮기지 않는다.
+- `@Recover`는 Spring Retry의 복구 메서드를 표시한다. 반환 타입과 원래 인자로 선택하며 첫 `Throwable` 인자는 선택 사항이다. Framework 7에서 다음 패키지의 재시도를 사용한다면 Spring Retry의 `@Recover`를 같은 방식으로 쓸 수 없다.
+
+  ```java
+  import org.springframework.resilience.annotation.Retryable;
+  ```
+
+아래는 Spring Retry 2.0.13 예제다. 주입된 `gateway`는 재고 상태를 반환하거나 `RemoteCallException`을 던진다.
 
 ```java
 @Retryable(
-    retryFor = { RemoteCallException.class },
-    maxAttempts = 4, // spring-retry: 총 실행 횟수 (최초 1회 + 재시도 3회)
+    retryFor = RemoteCallException.class,
+    maxAttempts = 4,
     backoff = @Backoff(delay = 500, multiplier = 2, maxDelay = 5000)
 )
-public Response callExternalApi() { ... }
+public String availability() {
+    return gateway.readStatus();
+}
 
 @Recover
-public Response fallback(RemoteCallException e) {
-    return Response.fallback();
+public String fallback(RemoteCallException cause) {
+    return "UNKNOWN";
 }
 ```
 
+같은 빈을 프록시를 통해 호출해 처음 두 번만 실패시키자 세 번째 호출이 `IN_STOCK`을 반환했다. 계속 실패시키면 호출은 네 번에서 멈추고 `@Recover`가 `UNKNOWN`을 반환했다. 계속 실패한 경우 시도 사이 대기는 0.5초, 1초, 2초로 총 3.5초이며 외부 호출에 걸린 시간은 별도다.
+
 **spring-retry와 Framework 7 네이티브 차이**
 
-| 항목 | spring-retry (`org.springframework.retry`) | Spring Framework 7 네이티브 |
-|---|---|---|
-| 의존성 | `spring-retry`와 AOP 인프라; Boot 3의 예는 `spring-boot-starter-aop` | spring-context/spring-core와 필요한 Spring AOP 인프라 사용 |
-| 활성화 | `@EnableRetry` | `@EnableResilientMethods` |
-| 횟수 속성 | `maxAttempts` = **최초 시도 포함 총 실행 횟수**(기본값 3) | `maxRetries` = **최초 시도를 제외한 재시도 횟수만**(기본값도 동일하게 3이라 숫자만 보면 같아 보이지만 의미가 다르다) |
-| 관측 | `RetryListener` 인터페이스 | 애노테이션은 `MethodRetryEvent`, 템플릿은 `org.springframework.core.retry.RetryListener` |
-| 소진 후 복구 | `@Recover` 또는 `RetryTemplate.execute`의 `RecoveryCallback` | 동기 `@Retryable`은 마지막 원본 예외 전달. 호출자가 복구 정책을 구성 |
-| 추가 기능 | 재시도 중심 | `@ConcurrencyLimit`(동시 실행 수 제한)까지 같은 모듈에서 제공 |
+Spring Retry의 애너테이션은 `@EnableRetry`로 활성화하며, `spring-retry`와 AOP가 필요하다. Framework 7에서는 spring-context·spring-core와 AOP를 사용하고 `@EnableResilientMethods`로 애너테이션 기반 재시도를 활성화한다. 동시 실행 수를 제한하는 `@ConcurrencyLimit`도 제공한다.
 
-두 방식은 횟수 속성의 의미가 다르므로(위 표), 마이그레이션 시 `maxAttempts=3`을 그대로 `maxRetries=3`으로 옮기면 실제 총 실행 횟수가 달라질 수 있다는 점을 반드시 확인해야 한다.
+같은 동기 메서드가 매번 실패한다고 하자. `maxAttempts`는 첫 호출을 포함한 총횟수이고 `maxRetries`는 첫 호출 뒤 재시도 횟수다.
+
+| 설정 | Spring Retry | Framework 7 |
+|---|---|---|
+| 기본 총 시도 | 3회 | 4회 |
+| 총 3회로 지정 | `maxAttempts`에 3 | `maxRetries`에 2 |
+| 끝까지 실패 | 복구 메서드·콜백 가능 | 마지막 원본 예외 전파 |
+
+Spring Retry는 첫 시도를 포함한 횟수를 세고 Framework 7은 첫 실패 뒤 다시 시도할 횟수를 센다.
+
+사용하는 패키지에 따라 실패를 관측하고 복구하는 위치가 달라진다.
+
+- **Spring Retry**(`org.springframework.retry`)는 `RetryListener`로 시도를 관측하고 `@Recover`나 `RecoveryCallback`으로 복구한다. Boot 3에서는 `spring-boot-starter-aop`로 AOP 인프라를 구성할 수 있다.
+- **Spring Framework 7**은 애너테이션 재시도를 `MethodRetryEvent`로, 템플릿 재시도를 `RetryListener`로 관측한다. 이 리스너는 `org.springframework.core.retry` 패키지에 있다. 동기 애너테이션 호출이 최종 실패하면 호출자가 복구 정책을 적용한다.
+
+서드파티 조회가 두 번 실패하고 세 번째에 성공했다면 업무 요청 1건에 외부 호출 3회, 재시도 2회다. Spring Retry의 `maxAttempts=3`에 해당하는 Framework 설정은 `maxRetries=2`다. 대시보드에서도 최종 요청의 성공률과 외부 호출 시도별 실패율은 분모가 다르다. 실제 타이머 집계는 [[Micrometer와 분산 트레이싱 연동]]에서 비교한다.
 
 Framework 7.0.9의 `@ConcurrencyLimit`는 기본적으로 한도 초과 호출을 대기시키며, 7.0.3부터 `policy=REJECT`로 `InvocationRejectedException`을 즉시 발생시킬 수 있다. 타입 수준 제한을 상속하는 메서드들은 같은 프록시 인스턴스의 제한을 공유하고, 메서드에 직접 선언한 제한은 그 메서드의 별도 카운터를 사용한다. JVM 전체나 모든 파드의 전역 제한은 아니다.
 
@@ -74,11 +94,13 @@ Framework 7.0.9의 `@ConcurrencyLimit`는 기본적으로 한도 초과 호출�
 
 Framework 7.0.9 네이티브 `@Retryable`은 반환 타입에 따라 처리 경계가 다르다. 동기 호출을 비동기로 바꿀 때 애노테이션이 그대로 있다고 같은 장애 복구가 유지되는 것은 아니다.
 
-| 메서드 형태 | 실패 시 실제 동작 | 실무 확인 |
-|---|---|---|
-| 일반 반환 타입 | 메서드 호출을 다시 실행 | 최초 시도와 재시도에 같은 업무 멱등키 사용 |
-| `CompletableFuture` 반환 | 반환 뒤 Future의 예외 완료는 재시도 대상이 아님 | 비동기 작업 자체의 실패·재생성 경계를 명시 |
-| `Mono`/`Flux` 반환 | 이미 반환된 Publisher에 다시 구독 | 구독 시마다 외부 작업이 새로 시작되는지 확인 |
+| 반환 형태 | 장애 후 다시 실행되는 단위 |
+|---|---|
+| 일반 값 | 메서드 호출 |
+| `CompletableFuture` | 이미 반환한 Future의 예외 완료는 재시도하지 않음 |
+| `Mono` 또는 `Flux` | 메서드가 반환한 Publisher에 대한 구독 |
+
+외부 쓰기 호출을 실제로 반복한다면 처음과 같은 업무 멱등키를 사용한다. 비동기 작업에서는 구독할 때 새 호출을 만드는지, 기존 작업의 결과만 돌려주는지 확인한다.
 
 예를 들어 이미 실행한 Future를 `Mono.fromFuture(future)`로 감싸면 재구독해도 같은 실패 결과를 다시 받는다. 새 호출이 필요하면 `Mono.defer(...)` 또는 supplier 기반 생성처럼 구독마다 작업을 만드는 구조를 사용한다. `Mono`를 반환하기 전에 메서드 본문에서 동기 예외가 발생하면 이 버전의 리액티브 재시도 경로에 들어가지 않는다. 재시도 소진 예외도 일반 동기 경로의 원본 예외와 Reactor 경로의 래핑 예외를 구분해 처리한다.
 
@@ -104,7 +126,9 @@ A. Retry가 바깥이면 개별 시도가 서킷 통계에 반영되며, open �
 A. Spring Retry 2.0.13은 반환 타입·원본 인자·선택적 Throwable 인자를 고려하고 해당 예외 계층에 더 가까운 복구 메서드를 찾는다. Throwable 인자가 없는 기본 복구 메서드도 지원한다. 복구를 구성했는데 적합한 메서드를 찾지 못하면 `ExhaustedRetryException`이 발생할 수 있다. Framework 7.0.9·7.1.0의 동기 `@Retryable`은 소진 시 마지막 원본 예외를 전달한다.
 
 ### Q. Framework의 `RetryTemplate`에서 재시도 소진을 어떻게 처리하는가?
-A. `org.springframework.core.retry.RetryTemplate.execute()`는 마지막 실패와 실패 목록, 재시도 횟수를 제공하는 체크 예외 `RetryException`을 던진다. `invoke()`로 호출할 때 마지막 원인이 런타임 예외나 `Error`이면 해당 원본을 다시 던진다. Spring Retry의 `RecoveryCallback`을 사용하던 코드는 해당 호출 경계에서 그 결과 또는 예외를 받아 복구 분기를 명시한다. Framework 7.1은 템플릿의 성공·실패 재시도 콜백에 `RetryState`를 받는 오버로드를 추가했다. 추가된 기본 메서드는 이전 시그니처에 위임하므로 기존 리스너도 호출된다. 최초 시도까지 관측하려면 `onRetryableExecution`을 사용한다.
+A. Framework의 `org.springframework.core.retry` 패키지에서 `RetryTemplate.execute()`는 마지막 실패·실패 목록·재시도 횟수를 담은 체크 예외 `RetryException`을 던진다. `invoke()`는 마지막 원인이 런타임 예외나 `Error`이면 그 원인을 다시 던진다. Spring Retry의 `RecoveryCallback`에서 수행하던 복구는 최종 결과나 예외를 받은 호출자가 결정한다.
+
+Framework 7.1은 성공·실패 콜백에 `RetryState`를 받는 오버로드를 추가했다. 기본 구현이 이전 시그니처에 위임하므로 기존 리스너도 호출된다. 최초 시도까지 보려면 `onRetryableExecution`을 사용한다.
 
 ### Q. Resilience4j의 재시도 기능과 Spring Retry/네이티브 재시도의 근본적인 차이는 무엇인가?
 A. Resilience4j는 재시도·서킷 브레이커·벌크헤드·레이트 리미터를 하나의 일관된 데코레이터 체인으로 조합하도록 설계된 반면, Spring Retry(또는 Framework 7 네이티브)는 재시도(및 동시성 제한) 자체에 집중한 경량 기능이다. 여러 회복탄력성 패턴을 함께 조합해야 하는 복잡한 마이크로서비스 환경에서는 Resilience4j 쪽이 정책 조합의 일관성을 관리하기 유리하고, 단순히 특정 메서드에 재시도만 걸고 싶은 경우에는 어노테이션 하나로 끝나는 Spring 쪽이 더 가볍다.
@@ -116,12 +140,12 @@ A. `maxAttempts`(총 실행 횟수 기준)를 `maxRetries`(재시도 횟수만 �
 A. Framework 7.0.9 구현은 메서드 진입부터 반환까지 제한하고, 반환된 Publisher가 구독·완료될 때까지 카운터를 유지하지 않는다. 빠르게 Mono를 반환하는 메서드는 한도가 1이어도 여러 구독이 동시에 실행될 수 있다. 리액티브 작업은 구독부터 종료·취소까지 permit을 관리하는 제한 수단을 사용한다. 기본 BLOCK 정책으로 이벤트 루프를 대기시키는 것도 피한다.
 
 ## 관련 개념
-- [[프록시 기반 AOP 동작 원리]]
-- [[Advice 종류와 실행 순서]]
-- [[Transactional 동작 원리]]
-- [[트랜잭션 전파와 격리]]
-- [[HTTP 호출 타임아웃과 재시도 예산]]
-- [[Bulkhead 패턴]]
+- [프록시 기반 AOP 동작 원리](../AOP/프록시%20기반%20AOP%20동작%20원리.md)
+- [Advice 종류와 실행 순서](../AOP/Advice%20종류와%20실행%20순서.md)
+- [Transactional 동작 원리](../데이터%20접근과%20트랜잭션/Transactional%20동작%20원리.md)
+- [트랜잭션 전파와 격리](../데이터%20접근과%20트랜잭션/트랜잭션%20전파와%20격리.md)
+- [HTTP 호출 타임아웃과 재시도 예산](../웹%20심화/HTTP%20호출%20타임아웃과%20재시도%20예산.md)
+- [Bulkhead 패턴](../../시스템%20설계/안정성%20패턴/Bulkhead%20패턴.md) — 일시 실패 뒤 다시 부를 횟수와 동시에 진행시킬 호출 수를 따로 제한한다.
 
 ## 참고 자료
 

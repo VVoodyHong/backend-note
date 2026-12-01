@@ -17,25 +17,31 @@ gRPC는 Google에서 시작한 CNCF의 오픈소스 원격 프로시저 호출(R
 ```protobuf
 // order.proto
 service OrderService {
-  rpc GetOrder (OrderRequest) returns (OrderResponse);           // Unary
-  rpc StreamOrders (OrderQuery) returns (stream OrderResponse);   // Server streaming
-  rpc UploadItems (stream ItemRequest) returns (UploadSummary);   // Client streaming
-  rpc Chat (stream ChatMessage) returns (stream ChatMessage);     // Bidirectional streaming
+  rpc GetOrder(OrderRequest)
+      returns (OrderResponse);
+  rpc StreamOrders(OrderQuery)
+      returns (stream OrderResponse);
+  rpc UploadItems(stream ItemRequest)
+      returns (UploadSummary);
+  rpc Chat(stream ChatMessage)
+      returns (stream ChatMessage);
 }
 ```
-`.proto` 파일을 `protoc`(또는 Gradle/Maven 플러그인)로 컴파일하면 언어별 메시지 클래스와 서비스 스텁이 생성된다. 서버는 스켈레톤을 상속해 비즈니스 로직만 구현하고, 클라이언트는 생성된 스텁을 통해 원격 메서드를 로컬 함수처럼 호출한다.
+예제에서 메시지 타입 선언은 생략했다. `protoc`와 언어별 gRPC 코드 생성 플러그인을 쓰면 메시지 타입과 서비스 코드를 생성한다. 서버는 생성된 서비스 계약을 구현하고, 클라이언트는 스텁을 통해 원격 메서드를 호출한다.
 
 ### 4가지 통신 방식
-| 방식 | 설명 | 사용 예 |
+| RPC 방식 | 메시지 방향과 개수 | 주문 서비스의 예 |
 |---|---|---|
-| Unary | 요청 1개, 응답 1개 (일반 함수 호출과 동일) | 단건 조회 |
-| Server streaming | 요청 1개, 응답 스트림 | 대량 조회 결과 순차 전송 |
-| Client streaming | 요청 스트림, 응답 1개 | 파일/이벤트 업로드 후 요약 |
-| Bidirectional streaming | 요청/응답 모두 스트림 | 실시간 채팅, 양방향 동기화 |
+| Unary | 요청 1개, 응답 1개 | `GetOrder`로 주문 한 건 조회 |
+| Server streaming | 요청 1개, 응답 스트림 | `StreamOrders`로 주문을 차례로 수신 |
+| Client streaming | 요청 스트림, 응답 1개 | `UploadItems`로 여러 항목을 보낸 뒤 요약 수신 |
+| Bidirectional streaming | 요청·응답이 각각 스트림 | `Chat`에서 양쪽이 독립적으로 메시지를 전송 |
 
 ### HTTP/2 매핑
 ```mermaid
 sequenceDiagram
+    accTitle: HTTP 200을 받은 주문 RPC의 성공과 즉시 실패
+    accDescr: 정상 조회는 헤더, 주문 응답 메시지, 상태 0인 트레일러 순이다. 주문을 찾지 못하면 서버가 메시지 없이 HTTP 200과 gRPC 상태 5를 함께 보낼 수 있다. 클라이언트는 gRPC 상태로 호출 결과를 판단한다.
     participant C as gRPC 클라이언트
     participant S as gRPC 서버
     C->>S: HEADERS (POST /OrderService/GetOrder,<br/>application/grpc+proto, 기한 지정 시 grpc-timeout)
@@ -50,15 +56,29 @@ sequenceDiagram
 ```
 gRPC는 RPC 호출 하나를 HTTP/2 스트림 하나에 매핑한다. 일반 응답은 초기 HEADERS·메시지 DATA·최종 트레일러 순서로 오며, 트레일러의 `grpc-status`가 업무 성공·실패를 표현한다. 서버가 즉시 오류를 반환하면 메시지 DATA 없이 첫 HEADERS 블록에 상태를 포함한 `Trailers-Only` 응답도 가능하다. 따라서 HTTP가 `200 OK`여도 RPC는 실패일 수 있다. `grpc-timeout`은 호출자의 남은 시간 예산을 하위 서비스에 전달할 때 사용한다.
 
-gRPC는 기본적으로 deadline을 설정하지 않으므로 호출자가 명시해야 한다. Java/Go 등 일부 구현은 받은 deadline을 하위 호출에 자동 전파하지만 모든 언어에 공통인 보장은 아니다. 취소가 DB 트랜잭션 rollback이나 외부 부작용 취소를 보장하지 않으므로 멱등성도 필요하다. proto 예시는 서비스 선언 발췌이며 실제 컴파일에는 syntax/edition과 참조 message 정의 및 gRPC protoc 플러그인이 필요하다.
+gRPC는 기본적으로 deadline을 설정하지 않으므로 호출자가 명시해야 한다. Java/Go 등 일부 구현은 받은 deadline을 하위 호출에 자동 전파하지만 모든 언어에 공통인 보장은 아니다. 취소가 DB 트랜잭션 rollback이나 외부 부작용 취소를 보장하지 않으므로 멱등성도 필요하다.
 
 ## 실무 관점
 
 ### 재시도와 스트리밍의 완료 경계
 
-gRPC의 내장 재시도는 실패 호출의 이력을 새 스트림에 재생하는 방식이다. 기본 재시도 정책은 없으며, 명시적 정책이 없어도 서버 애플리케이션이 처리하지 않았다고 판단할 수 있는 일부 전송 실패에는 투명 재시도(transparent retry)가 가능하다. 응답 헤더를 받으면 호출이 확정(committed)되어 내장 재시도를 더 수행하지 않는다. 여기서 확정은 gRPC 재시도 경계이며 DB 커밋을 뜻하지 않는다. gRPC-Go 1.85.0에서는 `UNAVAILABLE`을 재시도하도록 설정한 같은 메서드도 초기 헤더 없이 `Trailers-Only`로 실패하면 재시도했지만, `SendHeader`로 초기 헤더를 먼저 보낸 뒤 같은 상태로 실패하면 첫 시도에서 종료됐다.
+gRPC 클라이언트가 **초기 응답 헤더**를 받으면 그 호출은 내장 재시도 관점에서 확정된다. 업무 데이터가 DB에 커밋됐다는 뜻은 아니다. gRPC-Go 1.85.0에서 같은 메서드에 `UNAVAILABLE` 재시도 정책을 적용한 뒤 서버 응답만 바꿨다.
 
-서버 스트림을 일부 받은 뒤 끊겼다면 단순 재호출로 이어받기가 보장되지 않는다. 업무 수준의 커서·이벤트 ID·중복 처리 규칙을 정하고 남은 deadline 안에서 재개해야 한다. 상태 코드만으로 쓰기 RPC의 중복 실행 안전성을 판단하지 않는다.
+| 서버의 첫 시도 | 클라이언트의 동작 |
+|---|---|
+| 초기 헤더 없이 `Trailers-Only`로 실패 | 호출 이력을 새 스트림에서 재생 |
+| `SendHeader` 후 같은 상태로 실패 | 첫 시도의 오류를 반환 |
+
+명시적 정책이 없으면 위 상태 코드 자체가 재시도를 지시하지 않는다. 다만 서버 앱이 처리하지 않았다고 판단할 수 있는 일부 전송 실패에는 별도의 투명 재시도가 가능하다.
+
+<details>
+<summary>주문 42를 받은 뒤 스트림이 끊겼다. 다시 호출하면 43부터 올까?</summary>
+
+위 `StreamOrders` 서버가 주문 42 한 건을 보내고 `UNAVAILABLE`로 종료하도록 했다. Python gRPC 1.80.1 클라이언트는 첫 메시지에서 42를 읽고 다음 메시지를 기다릴 때 오류를 받았다. 같은 요청을 새로 보내자 다시 **42**를 받았다.
+
+</details>
+
+호출의 최종 실패는 이미 받은 메시지를 취소하지 않는다. 처리한 주문 ID, 다시 시작할 커서, 중복 수신 시의 처리 규칙을 서비스 계약으로 정하고 남은 deadline을 확인한다. 쓰기 RPC도 상태 코드만으로 재실행의 안전성을 판단할 수 없다.
 
 스트림에 쓰기를 넘긴 것은 네트워크 전송이나 상대 업무 처리의 완료를 뜻하지 않는다. 양쪽이 읽기를 멈춘 채 대량 쓰기만 기다리면 흐름 제어로 교착될 수 있으므로 읽기·쓰기를 함께 진행하고 대기 버퍼를 제한한다. 실제 수신·처리 확인이 필요하면 애플리케이션 응답 계약으로 표현한다.
 
@@ -97,6 +117,8 @@ message UpdateNotificationRequest {
 
 `grpc.health.v1.Health`의 `Check`는 한 번의 상태 확인이고 `Watch`는 이후 상태 변경을 받는 스트림이다. gRPC-Go 1.85.0의 `health.Server`에서 이름을 생략한 상태는 초기 `SERVING`이며 별도로 등록한 서비스의 상태와 독립적이다. 등록하지 않은 이름의 `Check`는 `NOT_FOUND`로 끝나고, `Watch`는 `SERVICE_UNKNOWN`을 보낸 뒤 새 상태를 받을 수 있다.
 
+gRPC keepalive의 HTTP/2 PING은 연결 상대가 응답하는지 확인한다. PING 응답을 받아도 같은 연결에서 호출하는 주문 서비스는 `NOT_SERVING`일 수 있다. 서버의 허용 정책을 넘는 PING에 `too_many_pings`를 담은 GOAWAY를 받을 수도 있으므로 서버와 중간 프록시의 정책을 같은 경로에서 확인한다.
+
 클라이언트가 `healthCheckConfig.serviceName`과 상태 확인을 지원하는 정책을 설정하면, 전송 연결이 살아 있어도 지정한 서비스가 `SERVING`인 백엔드만 선택할 수 있다. gRPC-Go 1.85.0에서는 `round_robin`으로 이 경로를 사용할 수 있다. 서버가 전송을 닫기 전에 `NOT_SERVING`을 알리더라도 이미 배정된 호출의 처리는 별도 종료 단계에서 정리한다.
 
 ### 서버 종료 유예와 진행 중인 핸들러
@@ -106,28 +128,34 @@ gRPC-Go의 `GracefulStop()`은 새 RPC를 받지 않고 진행 중인 RPC가 끝
 ## 심화 Q&A
 
 ### Q. 내부 마이크로서비스 통신에서 gRPC가 REST/JSON보다 유리한 이유는 구체적으로 무엇인가?
-세 가지가 결합된다. 첫째, protobuf 바이너리 직렬화는 JSON 텍스트보다 페이로드가 작고 인코딩/디코딩이 빠르다. 둘째, `.proto`로 계약을 강제하므로 로컬 코드와 생성 스키마 사이의 타입 오류를 컴파일 시 찾을 수 있다. 독립 배포된 원격 버전의 불일치·업무 의미 오류는 런타임 검증과 호환성 시험이 필요하다. 셋째, HTTP/2 기반이라 커넥션 하나로 다수 요청을 멀티플렉싱하고 스트리밍 RPC를 표준으로 지원해, REST에서 별도로 구현해야 하는 서버 푸시/양방향 스트림을 프레임워크 차원에서 얻는다. 다만 이 이점은 스키마를 공유하고 관리할 수 있는 내부 서비스 간 통신에서 극대화되며, 불특정 다수 클라이언트를 상대하는 공개 API에서는 스키마 배포/버전 관리 부담이 오히려 커질 수 있다.
+`.proto` 계약을 공유하는 서비스에서는 생성된 코드로 요청·응답 타입을 컴파일할 때 검사할 수 있다. 실제로 따로 배포된 두 버전이 맞는지는 호환성 시험으로 확인한다. HTTP/2 연결 하나에서 여러 RPC를 처리하고 스키마에 선언한 스트리밍을 사용할 수 있어, 여러 응답을 순차적으로 받아야 하는 내부 호출에 맞는다.
+
+Protobuf는 필드 이름 대신 번호를 써서 전송량을 줄일 수 있다. 메시지 구조, 압축, 언어별 라이브러리에 따라 크기와 변환 비용은 달라진다. 공개 API는 외부 클라이언트가 스키마를 받아 갱신할 수 있는지도 함께 본다.
 
 ### Q. 브라우저에서 gRPC를 직접 호출할 수 없는 이유는 무엇이고, gRPC-Web은 이를 어떻게 우회하는가?
 gRPC는 HTTP/2의 트레일러(trailer)에 최종 상태(`grpc-status`)를 싣는데, 브라우저의 `fetch`/`XMLHttpRequest` API는 트레일러에 접근하는 표준 방법을 제공하지 않고, 스트림을 세밀하게 제어하는 저수준 HTTP/2 프레임 접근도 허용하지 않는다. gRPC-Web은 클라이언트 라이브러리가 HTTP/1.1 또는 제한된 HTTP/2 위에서 요청을 보내고, 서버 앞단의 프록시(Envoy 등)가 이를 표준 gRPC(HTTP/2 + 트레일러)로 변환해 백엔드에 전달하며 응답도 반대로 변환해준다. 즉 브라우저 호환성 문제를 프록시 계층으로 흡수하는 구조다.
 
 ### Q. HTTP/2의 장수명 연결 특성이 로드밸런싱에서 왜 문제가 되고, 어떻게 대응하는가?
-L4 로드밸런서는 연결(connection) 단위로 트래픽을 분산하는데, gRPC 클라이언트가 커넥션을 한 번 맺으면 그 위로 수많은 RPC를 멀티플렉싱해 계속 사용하므로, 새 연결이 생기는 시점에만 로드밸런싱이 일어난다. 그 결과 트래픽 패턴이 바뀌거나 인스턴스 수가 늘어도 기존 연결은 재분배되지 않아 부하가 특정 인스턴스에 쏠릴 수 있다. 대응책은 서버가 주기적으로 연결 최대 수명(`MAX_CONNECTION_AGE`)을 설정해 강제로 재연결을 유도하거나, 클라이언트 사이드 로드밸런싱(각 RPC를 여러 백엔드 주소 중에서 직접 분산)을 쓰거나, Envoy/Istio 같은 L7 프록시가 스트림 단위로 라우팅하도록 구성하는 것이다.
+L4 로드밸런서는 새 TCP 연결을 만들 때 대상을 고른다. gRPC 클라이언트가 같은 HTTP/2 연결로 계속 RPC를 보내면, 서버를 추가해도 기존 연결의 요청은 기존 대상에 간다.
+
+`MAX_CONNECTION_AGE`로 새 연결을 맺는 시점을 마련할 수 있다. 요청마다 대상을 선택해야 한다면 클라이언트 측 로드밸런싱이나 Envoy·Istio처럼 HTTP/2 스트림을 라우팅하는 L7 프록시를 사용한다.
 
 ### Q. protobuf 필드 번호를 잘못 다루면 어떤 장애로 이어지는가?
 필드 번호는 와이어 포맷(wire format)에서 실제 필드를 식별하는 키다. 이미 배포된 필드의 번호를 재사용해 다른 타입/의미의 새 필드에 붙이면, 구버전 클라이언트/서버가 그 번호를 예전 의미로 역직렬화해 잘못된 값을 읽거나 타입 불일치로 파싱이 깨진다. 특히 롤링 배포 중에는 신버전과 구버전이 동시에 트래픽을 처리하므로, 필드 제거 시 번호를 재사용하지 않도록 `reserved` 예약을 걸어두는 것이 필수적이다.
 
 ### Q. 마이크로서비스 호출 체인에서 데드라인(deadline) 전파가 안 되면 어떤 문제가 생기는가?
-서비스 A→B→C로 이어지는 호출에서 A가 5초 타임아웃을 걸었는데 B가 자체적으로 새로운 5초 타임아웃을 C에 거는 방식이면, A는 이미 타임아웃으로 요청을 포기했는데도 B와 C는 계속 자원을 소비하며 작업을 이어간다. gRPC는 `grpc-timeout`으로 남은 시간을 다음 홉에 전파해, 남은 시간 예산을 전달할 수 있게 한다. 언어별 자동 전파 지원을 확인하고, 취소를 받은 애플리케이션도 자체 작업을 중단해야 한다. 이게 없으면 이미 무의미해진 요청이 하위 서비스 자원을 계속 점유해 장애가 전파(cascading failure)되기 쉽다.
+하위 호출에는 새 타이머를 처음부터 시작하기보다 상위 요청의 남은 시간을 전달한다. A→B→C에서 A의 제한이 5초인데 B가 C에 새로 5초를 주면, A가 응답 대기를 끝낸 뒤에도 B와 C의 작업이 자원을 점유할 수 있다.
+
+gRPC는 `grpc-timeout`으로 다음 호출에 남은 시간을 전파할 수 있다. 언어별 자동 전파 지원을 확인하고, 취소를 받은 애플리케이션도 자체 작업을 중단해야 한다. 이미 필요 없어진 작업이 계속 쌓이면 하위 서비스까지 장애가 번질 수 있다.
 
 ### Q. gRPC 응답이 HTTP 레벨에서는 200 OK인데 실패로 처리해야 하는 경우가 있다는 것은 무엇을 의미하는가?
 RPC 결과는 `grpc-status`로 판정한다. 프록시가 만든 응답 등에서 이 값이 아예 없으면 gRPC 클라이언트가 HTTP 코드에 따른 대체 상태를 사용한다. 예를 들어 `grpc-status`가 없는 HTTP 503은 `UNAVAILABLE`로 해석되며, 같은 응답에 `grpc-status`가 있으면 그 값을 사용한다. 프록시와 모니터링은 HTTP 오류, gRPC 오류, 상태가 누락된 응답을 구별해야 전송 문제와 업무 실패를 찾을 수 있다.
 
 ## 관련 개념
-- [[HTTP 1.1과 HTTP 2 HTTP 3 비교]]
-- [[MSA와 모놀리식 비교]]
-- [[REST와 GraphQL과 gRPC 비교]]
-- [[서킷 브레이커와 장애 격리]]
+- [HTTP 1.1과 HTTP 2 HTTP 3 비교](../HTTP와%20HTTPS/HTTP%201.1과%20HTTP%202%20HTTP%203%20비교.md)
+- [MSA와 모놀리식 비교](../../시스템%20설계/아키텍처%20패턴/MSA와%20모놀리식%20비교.md)
+- [REST와 GraphQL과 gRPC 비교](REST와%20GraphQL과%20gRPC%20비교.md)
+- [서킷 브레이커와 장애 격리](../../시스템%20설계/확장성%20설계%20원칙/서킷%20브레이커와%20장애%20격리.md) — 실패하는 RPC를 반복 호출할 때 어떤 조건에서 새 요청을 차단하고 언제 다시 열지 살펴본다.
 
 ## 참고 자료
 
@@ -136,7 +164,7 @@ RPC 결과는 `grpc-status`로 판정한다. 프록시가 만든 응답 등에�
 - [gRPC Status Codes](https://grpc.io/docs/guides/status-codes/) — `OK`(0)와 `NOT_FOUND`(5) 등 최종 상태 코드.
 - [HTTP to gRPC Status Code Mapping](https://github.com/grpc/grpc/blob/master/doc/http-grpc-status-mapping.md) — `grpc-status` 누락에 한정된 클라이언트 대체 매핑.
 - [gRPC Deadlines](https://grpc.io/docs/guides/deadlines/) — deadline 기본 없음·언어별 전파·취소 처리.
-- [gRPC Keepalive](https://grpc.io/docs/guides/keepalive/) — HTTP/2 PING·server policy.
+- [gRPC Keepalive](https://grpc.io/docs/guides/keepalive/) — HTTP/2 PING과 서비스 헬스체크의 범위, 허용 간격과 GOAWAY.
 - [Protocol Buffers proto3 guide](https://protobuf.dev/programming-guides/proto3/) — 스키마 진화, 바이너리 unknown field 보존, `oneof` 미설정과 최종 선택 규칙, JSON 변환·필드 복사 시 손실.
 - [Spring Boot 4.2.0 gRPC](https://raw.githubusercontent.com/spring-projects/spring-boot/v4.2.0/documentation/spring-boot-docs/src/docs/antora/modules/reference/pages/io/grpc.adoc) — 서버 스타터, Netty의 기본 포트, 서블릿 HTTP/2 구성.
 - [gRPC Wait-for-Ready](https://grpc.io/docs/guides/wait-for-ready/) — 일시 연결 실패 시 전송 대기와 deadline.

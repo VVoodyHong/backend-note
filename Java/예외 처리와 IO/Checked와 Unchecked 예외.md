@@ -7,26 +7,24 @@ updated: 2026-12-01
 # Checked와 Unchecked 예외
 
 ## 핵심 정의
-Checked 예외가 발생할 수 있는 메서드에서는 컴파일러가 처리 여부를 확인한다. 예를 들어 `IOException`을 처리하려면 `try-catch`로 잡거나 메서드의 `throws`로 호출자에게 전파한다고 선언한다. `SQLException`도 checked 예외다.
+파일의 첫 줄을 읽는 메서드가 `IOException`을 던질 수 있다면, 호출 코드는 이를 잡거나 자기 `throws` 절에 선언해야 컴파일된다. 컴파일러가 이런 처리를 확인하는 예외를 **checked 예외**라고 한다.
 
-`RuntimeException`·`Error`와 각각의 하위 타입은 unchecked여서 컴파일러가 처리를 강제하지 않는다. `NullPointerException`, `IllegalArgumentException`, `IllegalStateException`이 대표적이다. `Throwable` 계층의 나머지 타입은 checked이며, 일반적인 사용자 정의 checked 예외는 `Exception`을 상속한다.
-
-Checked/unchecked 구분만으로 복구·재시도 가능성을 판단하지 않는다. `UncheckedIOException`은 외부 I/O 실패인 `IOException`을 unchecked로 감싸는 표준 사례이며, checked 예외라도 영구적인 권한 문제라면 같은 요청의 반복으로 해결되지 않는다. 예외 계층은 컴파일러의 처리 의무를 정하고, 실제 대응은 실패 원인과 호출자가 가진 대안으로 정한다.
+`RuntimeException`과 `Error`, 그리고 그 하위 타입은 **unchecked**여서 같은 선언 의무가 없다. 예외 타입은 호출 코드의 처리 의무를 정한다. 읽기를 재시도할 수 있는지는 원인에 달려 있다. 권한이 없는 파일은 같은 요청을 반복해도 열리지 않는다.
 
 ## 동작 원리 / 구조
 
-```mermaid
-graph TD
-    Throwable --> Error
-    Throwable --> Exception
-    Exception --> RuntimeException
-    Exception --> IOException["IOException (checked)"]
-    Exception --> SQLException["SQLException (checked)"]
-    RuntimeException --> NPE["NullPointerException"]
-    RuntimeException --> IAE["IllegalArgumentException"]
-    RuntimeException --> ISE["IllegalStateException"]
-    Error --> OOM["OutOfMemoryError"]
-    Error --> SOE["StackOverflowError"]
+`IOException`과 `SQLException`은 보통 만나는 checked 예외다. `Throwable` 계층에서 `RuntimeException`·`Error` 계열을 제외한 타입이 여기에 속하며, 사용자 정의 checked 예외는 대개 `Exception`을 상속한다. `UncheckedIOException`은 같은 `IOException`을 unchecked로 감싸 전달하므로 외부 I/O 실패가 항상 checked 타입으로 보이는 것은 아니다.
+
+```text
+Throwable
+├─ Error (unchecked)
+│  ├─ OutOfMemoryError
+│  └─ StackOverflowError
+└─ Exception
+   ├─ RuntimeException (unchecked)
+   │  └─ NullPointerException
+   ├─ IOException (checked)
+   └─ SQLException (checked)
 ```
 
 - `Error`, `RuntimeException` 및 각각의 하위 클래스는 unchecked이고, `Throwable` 자체와 나머지 하위 클래스는 checked이다. 이 구분은 상속 계층으로 결정되며 별도 마커 인터페이스가 있는 게 아니다.
@@ -35,27 +33,29 @@ graph TD
 
 ```java
 // checked 예외: 호출자가 처리 강제됨
-public void readFile(String path) throws IOException {
-    Files.readAllLines(Path.of(path));
+public List<String> readFile(String path) throws IOException {
+    return Files.readAllLines(Path.of(path));
 }
 
-// unchecked 예외: 처리 강제 없음, 버그성 상황
+// unchecked 예외: 호출자가 catch나 throws를 작성할 의무는 없음
 public void setAge(int age) {
     if (age < 0) throw new IllegalArgumentException("age must be >= 0");
 }
 ```
 
+파일이 실제로 있는지는 실행할 때 안다. 그래도 호출자가 `readFile(path)`만 호출하고 바깥 메서드에 `throws IOException`도, `catch`도 없으면 컴파일되지 않는다. 반대로 `setAge(-1)`는 처리 선언 없이 컴파일되고, 그 줄을 실행할 때 `IllegalArgumentException`이 전파된다.
+
 ## 실무 관점
-- **API 설계 관점**: checked 예외는 API 사용자에게 처리를 강제하지만, 그만큼 시그니처 오염과 보일러플레이트(try-catch 남발, `throws` 전파)를 유발한다. Spring, Hibernate 등 현대 프레임워크는 checked 예외를 대부분 unchecked로 감싸서 던지는 방향으로 설계되어 있다(`DataAccessException` 계층이 대표적).
-- **트레이드오프**: checked 예외는 "무시하면 안 되는 예외를 강제로 인지시킨다"는 장점이 있지만, 다층 아키텍처에서 하위 계층의 checked 예외가 상위 계층까지 `throws`로 전파되면 계층 간 결합도가 높아진다. 이 때문에 서비스 계층에서 checked 예외를 잡아 도메인 unchecked 예외로 변환(wrapping)하는 패턴이 널리 쓰인다.
-- **흔한 실수**: `catch (Exception e) {}`처럼 빈 catch 블록으로 checked 예외를 삼켜버리는 패턴. 컴파일 에러를 피하려고 무의미하게 잡기만 하면 장애 발생 시 원인 추적이 불가능해진다. 정의한 복구나 대체 결과가 없다면 원인을 포함해 전파한다(`throw new CustomException(e)`). 로그만 남긴 뒤 정상 결과를 반환하면 실패가 성공으로 보일 수 있다. 로그는 진단 수단이며 복구 동작을 대신하지 않는다.
-- **트랜잭션 관련 함정**: Spring `@Transactional`은 기본적으로 unchecked 예외(`RuntimeException`, `Error`)에서만 롤백한다. checked 예외로도 롤백해야 한다면 `rollbackFor`를 명시한다. Spring Framework 6.2+에서는 `@EnableTransactionManagement(rollbackOn = ALL_EXCEPTIONS)`로 전역 기본값을 바꿀 수도 있다. 실제 커밋 여부는 전파 방식, rollback-only 상태, 별도 롤백 규칙에도 좌우된다.
+
+- 파일 조회 API에서는 호출자가 ‘설정 파일 없음’과 ‘읽기 실패’를 구분해 기본 설정으로 계속할지 결정할 수 있다. 이때 원래 예외 타입을 보존할 이유가 있다. 저장 방식이 바뀌어도 서비스 호출자는 ‘설정을 불러올 수 없음’ 하나만 처리한다면 서비스 예외로 변환하고 원래 예외를 원인으로 담는다. Spring의 `DataAccessException` 계층도 기술별 데이터 접근 실패를 공통 타입으로 전달한다.
+- **잡은 예외의 처리** — `catch (Exception e) {}`처럼 비워 두면 호출자는 실패를 알 수 없다. 복구하거나 대체 결과를 제공할 수 없으면 원인을 담아 전파한다(`throw new CustomException(e)`). 로그를 남기고 정상 결과를 반환하는 경로도 실패를 성공으로 보이게 할 수 있다.
+- Spring의 기본 `@Transactional`은 `RuntimeException`과 `Error`에서 롤백을 시도한다. checked 예외에도 적용하려면 `rollbackFor`에 해당 타입을 적는다. Spring Framework 6.2부터 `@EnableTransactionManagement`의 `rollbackOn`을 `ALL_EXCEPTIONS`로 설정해 전역 기본값을 바꿀 수도 있다. 실제 커밋 여부는 트랜잭션 전파와 rollback-only 상태, 개별 롤백 규칙에도 좌우된다.
 - **로깅/모니터링**: unchecked 예외 중에서도 `Error` 계열(`OutOfMemoryError`, `StackOverflowError`)은 애플리케이션이 정상적으로 복구하기 어려운 심각한 상황을 의미하므로 일반 예외 처리 로직과 분리해서 다뤄야 한다(예: `catch (Exception e)`는 `Error`를 잡지 않음).
 
 ## 심화 Q&A
 
 ### Q. Spring 계열 프레임워크가 checked 예외 대신 unchecked 예외 중심으로 설계된 이유는?
-A. 다층 아키텍처에서 checked 예외는 인터페이스 시그니처에 구현 세부사항(예: JDBC의 `SQLException`)을 노출시켜 계층 간 추상화를 깨뜨린다. 예를 들어 DAO 구현체를 JDBC에서 JPA로 바꾸면 던지는 checked 예외 타입도 바뀌어 상위 계층 코드까지 수정해야 한다. Spring은 `DataAccessException`이라는 unchecked 예외 계층으로 이를 추상화해 구현 기술이 바뀌어도 호출부 코드가 영향받지 않도록 했다.
+A. 서비스가 `SQLException` 같은 구현별 예외를 그대로 노출하면 호출자도 저장 기술의 예외 타입을 알아야 한다. Spring은 자신이 변환하는 데이터 접근 실패를 공통 unchecked 계층인 `DataAccessException`으로 전달한다. 도메인 수준의 checked 예외로 실패를 표현해도 저장 기술을 숨길 수 있다. 차이는 호출자에게 그 예외를 잡거나 선언하도록 컴파일러가 요구하는지다.
 
 ### Q. checked 예외를 unchecked로 감쌀 때 원본 예외 정보가 유실되지 않도록 하려면?
 A. 새 예외를 생성할 때 원인(cause)을 반드시 함께 전달해야 한다. `throw new ServiceException("메시지", e)`처럼 원인 체이닝을 하지 않으면 스택 트레이스에서 원본 checked 예외의 발생 지점이 사라져 장애 원인 분석이 어려워진다. `Throwable(String message, Throwable cause)` 생성자를 활용하는 것이 표준 관행이다.
@@ -82,13 +82,14 @@ A. 전파되지 않는다. JLS 25의 finally가 return 또는 새 throw로 급�
 A. 인터럽트 가능한 대기 API는 InterruptedException을 던지며 상태를 지우는 경우가 있으므로, 상위에 예외를 그대로 전파할 수 없다면 취소 정책에 맞춰 인터럽트 상태를 복원한 뒤 변환하거나 작업을 종료한다. 무조건 로그만 남기고 루프를 계속하면 취소 요청을 잃는다. checked/unchecked 분류는 복구·재시도 여부를 자동으로 결정하지 않는다.
 
 ## 관련 개념
-- [[try-with-resources]]
-- [[Java NIO]]
+- [try-with-resources](try-with-resources.md)
+- [Java NIO](Java%20NIO.md)
 
 ## 참고 자료
 
 - [JLS 25 §11](https://docs.oracle.com/javase/specs/jls/se25/html/jls-11.html) — checked·unchecked 분류, 컴파일 시점 검사와 정밀한 재던지기.
 - [JLS 25 §14.20](https://docs.oracle.com/javase/specs/jls/se25/html/jls-14.html#jls-14.20) — multi-catch·finally·suppressed 예외.
 - [Spring Framework: Rolling Back](https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/rolling-back.html) — 기본 롤백 규칙과 6.2+ ALL_EXCEPTIONS.
+- [Spring DataAccessException](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/dao/DataAccessException.html) — 저장 API에 독립적인 unchecked 예외 계층.
 - [Java SE 25 Thread](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Thread.html) — 인터럽트와 대기 API의 상태 처리.
 - [Java SE 25 UncheckedIOException](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/io/UncheckedIOException.html) — I/O 실패의 unchecked 예외 포장.

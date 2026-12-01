@@ -17,16 +17,26 @@ ConfigMap은 `data`와 `binaryData`를 제공한다. Secret은 `data`와 쓰기 
 
 ### 주입 방식
 ```mermaid
-flowchart LR
-    CM[ConfigMap/Secret] -->|1. envFrom / valueFrom| Env[환경변수]
-    CM -->|2. volumes.configMap/secret| Vol[볼륨 마운트<br/>파일로 노출]
-    Env --> Pod[Pod 컨테이너]
-    Vol --> Pod
+flowchart TD
+    accTitle: ConfigMap과 Secret이 컨테이너에 전달되는 두 경로
+    accDescr: 키와 값을 환경변수로 주입하거나 볼륨에 파일로 마운트한다. 앱이 값을 읽는 위치와 시점은 주입 경로에 따라 달라진다.
+    CM["ConfigMap / Secret"]
+    CM --> E["환경변수로 주입"]
+    CM --> V["볼륨의 파일로 노출"]
+    E --> P["앱에서 값 읽기"]
+    V --> P
 ```
 
-- **환경변수 주입**: `envFrom` 또는 `env.valueFrom.configMapKeyRef`/`secretKeyRef`로 특정 키를 환경변수로 매핑. 컨테이너 시작 시점에 값이 확정되며, 이후 ConfigMap/Secret이 바뀌어도 **재시작 없이는 반영되지 않는다**.
-- **볼륨 마운트**: `volumes.configMap`/`volumes.secret`으로 파일 시스템에 마운트. kubelet이 동기화 루프에서 주기적으로(기본 동기화 주기, 캐시 지연 존재) 변경을 감지해 파일 내용을 갱신하므로 컨테이너 재시작 없이 반영될 수 있다. 단 subPath 마운트는 자동 갱신되지 않으며 애플리케이션이 파일 변경을 감지해 재로드하는 로직이 없다면 여전히 반영되지 않는다.
-- **불변(immutable) 오브젝트**: `immutable: true`로 생성하면 이후 데이터 변경이 API 서버 단에서 거부된다. kubelet이 해당 오브젝트를 watch할 필요가 없어져 대규모 클러스터에서 API 서버 부하가 줄고, 실수로 운영 중인 설정을 덮어쓰는 사고도 방지한다. 값을 바꾸려면 새 이름(버전/해시 포함)으로 다시 만들고 워크로드가 참조하는 이름을 바꿔야 한다.
+실행 중 값을 바꿀 수 있는 ConfigMap에서 로그 수준을 `INFO`에서 `DEBUG`로 변경했다고 하자. 같은 Pod에서 어느 값을 읽는지는 주입 방법과 애플리케이션이 다시 읽는 시점에 달려 있다.
+
+| 같은 컨테이너가 값을 읽는 경로 | 변경이 전달된 뒤의 값 | 새 설정을 적용하는 시점 |
+|---|---|---|
+| 시작할 때 주입한 환경변수 | `INFO` | 새로 시작한 컨테이너가 환경변수를 받을 때 |
+| 일반 볼륨에서 경로를 다시 열어 읽음 | `DEBUG` | kubelet이 볼륨을 갱신하고 앱이 파일을 다시 열 때 |
+| 일반 볼륨이지만 변경 전에 열어 둔 파일을 계속 읽음 | `INFO` | 파일을 닫고 같은 경로를 다시 열면 `DEBUG` |
+| `subPath`로 마운트한 단일 파일 | `INFO` | 새 Pod에서 다시 마운트할 때 |
+
+환경변수로 모든 키를 가져오려면 `envFrom`, 특정 키를 가져오려면 `env.valueFrom`을 사용한다. 아래 예제처럼 `immutable: true`인 ConfigMap은 데이터 수정을 거부한다. 새 이름으로 설정을 만들고 Pod 템플릿의 참조를 바꾸면 구버전과 신버전의 사용 대상을 구분할 수 있다.
 
 ```yaml
 apiVersion: v1
@@ -48,26 +58,45 @@ stringData:            # 쓰기 전용 평문 입력; API 서버가 data로 병�
   password: "s3cr3t"
 ```
 
+두 오브젝트를 Pod와 같은 네임스페이스에 만든 뒤 Pod 템플릿에서 사용 경로를 지정한다. 예를 들어 설정 볼륨을 `/etc/app/config`에 마운트하면 `application.yml` 키는 `/etc/app/config/application.yml` 파일이 된다. 앱이 이 경로에서 설정을 읽도록 따로 구성한다. DB 비밀번호를 환경변수로 쓴다면 `env[].valueFrom.secretKeyRef`에 이름 `db-secret`과 키 `password`를 지정한다. Pod 이벤트에서 참조 이름이나 키가 틀렸는지 확인할 수 있다.
+
 ### Secret의 실제 보안 수준
 업스트림 기본 설정에서 Secret은 암호화되지 않은 채 etcd에 저장된다. base64는 API JSON의 표현이다. 자체 운영 클러스터는 API 서버의 저장 시 암호화(encryption at rest) 설정을 확인한다. 관리형 서비스의 기본값은 별도다. Amazon EKS는 Kubernetes v1.28 이상에서 Kubernetes API 데이터 전체에 봉투 암호화를 기본 적용하고 기존 데이터의 마이그레이션도 수행한다.
 
 ```mermaid
 flowchart TB
-    A[kubectl apply] --> B[API Server]
-    B -->|첫 provider가 암호화를 지원| C[해당 provider로 암호화]
-    B -->|설정 없음 또는 첫 provider가 identity| D[저장 암호화 없이 저장]
+    accTitle: API 서버가 etcd에 쓰기 전에 적용하는 저장 암호화
+    accDescr: 대상 리소스에 설정한 첫 프로바이더가 암호화를 지원하면 암호화해서 저장한다. 설정이 없거나 첫 프로바이더가 identity면 이 계층의 암호화가 적용되지 않는다.
+    A["API 서버에 쓰기 요청"] --> B{"첫 프로바이더"}
+    B -->|암호화| C["암호문"]
+    B -->|identity 또는 미설정| D["원래 값"]
     C --> E[(etcd)]
     D --> E
 ```
 키 수명주기 분리가 필요한 운영 환경에서는 KMS 프로바이더(AWS KMS, GCP KMS 등)를 통한 봉투 암호화(envelope encryption)를 검토하며, 암호화 키 자체를 클러스터 외부에 두는 방식이다.
 
-크기 제한은 Secret data 값의 합, ConfigMap data와 binaryData의 합에 적용되며 metadata를 포함한 직렬화 파일 전체가 정확히 1MiB라는 뜻이 아니다. immutable은 false로 되돌릴 수 없고 삭제 후 재생성은 가능하지만 기존 Pod 마운트 재사용에 의존하지 않는다. Kubernetes v1.37.2의 기본 볼륨 갱신은 새 디렉터리에 파일을 쓴 뒤 `..data` 심볼릭 링크를 교체한다. 이미 열린 파일 디스크립터를 다시 읽으면 이전 내용이 남으므로 변경 감지 후 경로를 새로 열어야 한다. 링크 전환 전후에 파일을 하나씩 열면 서로 다른 버전을 섞어 읽을 수 있다. 함께 바뀌어야 하는 설정은 단일 파일로 전달하거나, 여러 파일을 읽는 동안 `..data` 대상이 바뀌면 다시 읽는다.
+Secret의 1MiB 제한은 `data` 값의 합, ConfigMap의 제한은 `data`와 `binaryData`의 합에 적용한다. 두 리소스 모두 `immutable`을 켠 뒤에는 끌 수 없다. 삭제 후 같은 이름으로 다시 생성할 수는 있지만 사용 중인 Pod에는 재생성이 필요할 수 있다.
+
+Kubernetes v1.37.2의 기본 볼륨 갱신은 새 디렉터리에 파일을 쓴 뒤 `..data` 심볼릭 링크를 교체한다. 링크 교체 전에 열어 둔 파일 디스크립터에는 이전 내용이 남는다. 여러 설정이 함께 바뀌어야 한다면 하나의 파일에 담거나, 여러 파일을 읽는 사이 링크 대상이 바뀌면 다시 읽는다.
 
 ## 실무 관점
-- **변경 후 롤아웃 강제**: 환경변수로 주입한 설정은 재시작 전까지 반영되지 않는다는 점을 놓쳐 "설정을 바꿨는데 왜 안 먹히지" 하는 문제가 잦다. Helm/Kustomize에서 ConfigMap 내용의 해시를 Pod 템플릿의 annotation에 넣어(`checksum/config`) 내용이 바뀌면 Pod 스펙 자체가 바뀐 것으로 인식시켜 자동 롤아웃을 트리거하는 패턴을 쓴다.
-- **불변 ConfigMap + 버전 네이밍 패턴**: `app-config-<content-hash>` 형태로 이름을 짓고 Deployment가 항상 최신 이름을 참조하도록 하면, 설정 변경이 곧 새 리소스 생성이 되어 변경 이력이 명확히 남고 롤백도 이전 이름으로 되돌리면 된다. Kustomize 5.8.1의 `configMapGenerator`는 내용 해시가 붙은 이름을 만들고 Deployment의 `configMapRef` 같은 표준 참조를 함께 바꾼다. 커스텀 리소스가 별도 필드로 참조하면 `nameReference`를 구성하거나 렌더링 결과에서 참조를 검증한다. `disableNameSuffixHash: true`에서는 데이터만 바뀌어 Pod 템플릿이 이전과 같을 수 있으므로 자동 롤아웃이 필요하면 템플릿도 갱신한다.
-- **RBAC 최소 권한**: 네임스페이스 전체에 대한 `get secrets` 권한을 광범위하게 부여하면, 특정 앱만 필요로 하는 시크릿을 다른 서비스 계정도 읽을 수 있게 된다. Role/RoleBinding을 리소스 이름 단위로 좁히거나, 애초에 Secret 오브젝트 자체를 최소화하고 [[시크릿 관리]]에서 다루는 외부 저장소를 쓰는 방향으로 가는 것이 최근 흐름이다.
-- **Secret이 로그/디스크에 남는 경로**: 환경변수는 `docker inspect`, 코어 덤프, 예외 스택 트레이스로 노출될 수 있고, Linux의 Secret 볼륨은 tmpfs를 사용하지만 Windows나 swap·덤프·애플리케이션 복사까지 디스크 무기록을 보장하지 않는다. 민감도가 높을수록 볼륨 마운트를 선호하는 이유 중 하나다.
+### 설정값을 바꾸면 Deployment의 Pod 템플릿도 바뀔까?
+
+환경변수는 컨테이너를 띄울 때 주입된다. Kustomize의 `configMapGenerator`에 `LOG_LEVEL=INFO`를 넣고, Deployment의 `envFrom.configMapRef.name`은 생성 전 이름인 `orders-settings`로 썼다. kubectl v1.37.2의 `kubectl kustomize`로 같은 입력을 두 번 빌드한 뒤 값만 `DEBUG`로 바꿔 빌드했다.
+
+| 이름 생성 설정 | INFO로 두 번 빌드 | DEBUG로 바꾼 빌드 |
+|---|---|---|
+| 기본값 | 같은 이름·같은 Pod 템플릿 | ConfigMap 이름과 Pod가 참조하는 이름이 함께 바뀜 |
+| 해시 접미사 비활성 | 같은 이름·같은 Pod 템플릿 | ConfigMap 내용만 바뀌고 Pod의 참조는 그대로 |
+
+기본 설정에서 생성된 이름의 끝은 `b8tmtmkcf9`에서 `fhk8t6h5tc`로 바뀌었다. 새 매니페스트를 적용하면 Deployment는 달라진 Pod 템플릿을 보고 롤아웃할 수 있다. 접미사를 끄고 이름을 유지하면 **이 값 변경만으로는** Deployment 템플릿이 바뀌지 않는다. 이 경우 별도의 롤아웃이나 템플릿 체크섬 변경이 필요하다. 이전 리비전을 되돌릴 기간에는 그 리비전이 참조하는 ConfigMap도 보존한다.
+
+Kustomize가 기본으로 인식하는 참조와도 구분한다. 커스텀 리소스의 별도 필드가 ConfigMap 이름을 가진다면 `nameReference`를 구성하거나 생성된 매니페스트의 이름을 대조한다.
+
+### Secret의 접근 범위와 복사본 확인
+
+- Secret을 읽어야 하는 서비스 계정의 네임스페이스·동사·리소스 이름을 기준으로 Role과 RoleBinding을 좁힌다. 앱의 신원으로 외부 저장소에서 읽는 방식은 [[시크릿 관리]]에서 비교한다.
+- Linux의 Secret 볼륨은 tmpfs를 사용하지만 앱이 남긴 파일·덤프·로그, Windows의 저장 경로까지 같은 보장을 제공하지는 않는다. 환경변수로 전달하면 프로세스·컨테이너 진단 정보에 값이 포함되는지도 점검한다.
 - **네임스페이스 스코프 한계**: ConfigMap/Secret은 네임스페이스 리소스라 여러 네임스페이스에서 같은 값을 쓰려면 복제해야 한다. Kyverno의 generate 정책, Reflector 같은 컨트롤러로 동기화하거나, 애초에 External Secrets Operator로 외부 저장소에서 각 네임스페이스에 배포하는 방식을 쓴다.
 - **1MiB 크기 제한**: TLS 인증서 체인이 길거나 대용량 설정 파일을 통째로 넣으면 한도를 넘을 수 있다. 이 경우 초기화 컨테이너(init container)에서 외부 스토리지(S3 등)로부터 내려받는 방식으로 우회한다.
 
@@ -92,7 +121,7 @@ A. base64 인코딩 외에 API 서버 차원에서 Secret에는 몇 가지 추�
 A. 같은 객체의 데이터를 변경할 수 없으므로 새 이름을 참조하는 방식을 권장한다. 이때 Deployment의 Pod 템플릿을 갱신해 롤링 업데이트를 유발해야 하고, 이는 "재시작 없이 반영"이라는 편의는 포기하는 대신 변경 이력 추적, API 서버 부하 감소, 실수 방지라는 이득을 얻는 설계다. 민감하지 않고 자주 바뀌는 설정(피처 플래그 등)은 가변 ConfigMap + 볼륨 마운트로 빠르게 반영하고, 구조적으로 중요한 설정은 불변 방식으로 배포 파이프라인에 태우는 식으로 혼용하는 것이 일반적이다.
 
 ### Q. Secret을 볼륨으로 마운트했는데 애플리케이션이 시작 시점에 한 번만 읽고 캐싱한다면, 로테이션이 실제로 반영되는가?
-A. 아니다. kubelet이 파일 내용을 갱신해도 그것은 파일 시스템 레벨의 변화일 뿐이고, 애플리케이션 프로세스가 그 파일을 다시 읽지 않으면 메모리에 캐싱된 옛 값을 계속 쓴다. Kubernetes v1.37.2의 기본 ConfigMap·Secret 볼륨은 새 디렉터리에 데이터를 준비하고 `..data` 심볼릭 링크를 교체한다. 기존 파일 디스크립터를 계속 읽으면 이전 내용이 남을 수 있으므로 갱신을 감지한 뒤 경로를 다시 열어 읽는다. Linux에서 직접 감시한다면 마운트 디렉터리의 `..data` 링크 교체를 감지할 수 있는지 확인한다. 파일을 읽은 뒤 실제 연결 풀이나 TLS 설정이 갱신되는지도 따로 검증한다.
+시작할 때 읽은 값만 보관하는 앱은 볼륨 파일이 교체돼도 이전 자격증명을 쓴다. 실행 중 재적용하려면 마운트 디렉터리에서 갱신을 감지하고, 경로를 다시 열어 읽고, 새 값으로 클라이언트나 연결 풀을 갱신해야 한다. Linux 파일 감시기를 쓴다면 위의 `..data` 링크 교체가 감지되는지 확인한다. 마지막 검증은 새 자격증명으로 **새 연결이 성공하는가**다.
 
 ### Q. 왜 Secret을 환경변수로 주입하는 것이 "가장 쉬운데 가장 위험한 방식"이라고 하는가, 구체적으로 어떤 공격 경로가 있는가?
 A. 애플리케이션 내부 코드와 기본적으로 환경을 상속한 자식 프로세스가 값을 읽을 수 있다. 다른 프로세스의 /proc/<pid>/environ 접근은 UID·ptrace·namespace 권한에 달려 있다. 원격 코드 실행이나 환경을 노출하는 디버그 엔드포인트는 유출 경로지만 SSRF만으로 파일 읽기가 자동 성립하지는 않는다. 파일 마운트도 해당 UID의 코드 실행으로 읽힐 수 있으므로 접근 권한·덤프·로그 노출을 함께 통제한다.
@@ -106,9 +135,9 @@ A. 자체 운영 클러스터에서 첫 번째 provider가 이후 쓰기에 사�
 A. Kubernetes의 Secret/ConfigMap은 설계상 네임스페이스 스코프 리소스라 다른 네임스페이스 객체를 Pod의 secretKeyRef/volume으로 직접 참조할 수 없다. API 클라이언트는 권한을 받으면 다른 네임스페이스를 조회할 수 있다. 복제 방식(Reflector, Kyverno generate policy 등)을 쓰면 네임스페이스별 격리(다른 팀이 실수로 접근하기 어려움)는 유지하면서 값만 동기화할 수 있지만, 복제본 수만큼 갱신 지연과 정합성 관리 비용이 생긴다. 반대로 External Secrets Operator처럼 외부 저장소를 단일 진실 공급원(source of truth)으로 두고 각 네임스페이스가 필요한 시점에 동기화받는 구조가 관리 비용과 감사 추적 측면에서 더 널리 쓰인다.
 
 ## 관련 개념
-- [[시크릿 관리]]
-- [[Kubernetes 핵심 오브젝트]]
-- [[리소스 Requests와 Limits]]
+- [시크릿 관리](../IaC와%20배포/시크릿%20관리.md)
+- [Kubernetes 핵심 오브젝트](Kubernetes%20핵심%20오브젝트.md)
+- [리소스 Requests와 Limits](리소스%20Requests와%20Limits.md)
 
 ## 참고 자료
 

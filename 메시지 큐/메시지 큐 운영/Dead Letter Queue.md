@@ -9,11 +9,9 @@ updated: 2026-12-01
 
 ## 핵심 정의
 
-DLQ(Dead Letter Queue)는 정상적으로 처리할 수 없는 메시지를 원래 큐나 토픽에서 분리해 보관하는 곳이다. 예를 들어 필수 필드가 빠진 주문은 같은 데이터로 계속 재시도해도 처리되지 않는다. 이 메시지를 격리하면 다른 주문 처리를 이어가면서 나중에 원인을 수정하고 재처리(redrive)할 수 있다.
+주문 이벤트에 필수 필드가 빠졌다면 같은 입력을 반복해도 결제를 끝낼 수 없다. DLQ(Dead Letter Queue)는 이런 메시지를 격리해 다른 주문 처리를 이어가고, 원인을 고친 뒤 다시 처리할 수 있게 한다. DLQ 적재는 결제 성공과 별개의 결과다.
 
-격리 조건과 실제 이동 주체는 브로커·소비 방식에 따라 다르다. DLQ에 도착했다는 것은 원본 업무가 성공했다는 뜻이 아니므로, 격리 이후의 모니터링과 재처리 경로까지 정한다.
-
-RabbitMQ는 큐에 Dead Letter Exchange(DLX)를 설정하고, AWS SQS는 재구동 정책(redrive policy)을 사용한다. Kafka 일반 컨슈머 그룹은 Spring Kafka 등의 처리 계층이 Dead Letter Topic(DLT)으로 발행하며, Kafka 4.4 공유 그룹은 개별 확인 상태를 바탕으로 브로커 DLQ를 설정할 수 있다. RabbitMQ의 DLX·ACK 흐름은 [[메시지 확인 ACK]]에서 이어서 다룬다.
+**누가 격리하는가?** RabbitMQ와 SQS는 브로커 정책으로 옮길 수 있다. Kafka의 일반 컨슈머 그룹에서는 처리 애플리케이션이 DLT에 발행하고, 4.4 공유 그룹은 브로커 DLQ를 설정할 수 있다.
 
 ## 동작 원리 / 구조
 
@@ -23,40 +21,47 @@ RabbitMQ는 큐에 Dead Letter Exchange(DLX)를 설정하고, AWS SQS는 재구�
 2. **처리 불가능한 메시지(poison message)**: 역직렬화 실패, 스키마 불일치 등 원인 수정 전 같은 처리 코드로 재시도해도 성공하기 어려운 메시지.
 3. **메시지 TTL(Time-To-Live) 만료**: 큐에서 일정 시간 이상 대기한 메시지. 큐 자체의 만료·삭제와 구분한다.
 
-```mermaid
-flowchart TD
-    Q["원본 큐 또는 토픽"] --> C["Consumer 처리"]
-    C -->|성공| OK["ACK 또는 offset 커밋"]
-    C -->|실패| R{"재시도로 회복 가능한가?"}
-    R -->|가능, 횟수 남음| B["제한된 재시도"] --> C
-    R -->|불가능 또는 한도 초과| K["Kafka 사례: 앱이 DLQ 토픽으로 발행 후 원본 offset 처리"]
-    R -->|RabbitMQ에서 DLX 구성| D["재큐잉 없이 거부하면 브로커가 DLX로 라우팅"]
-    K --> H["격리된 레코드·오류 원인 확인"]
-    D --> H
-    H -->|원인 수정·중복 영향 확인 후 재발행| Q
-```
+| 처리 결과 | 다음 동작 |
+|---|---|
+| 성공 | 원본을 확인(ACK)하거나 소비 위치를 커밋한다. |
+| 재시도할 수 있는 실패 | 대기 후 다시 처리한다. |
+| 실패가 계속되거나 한도를 넘음 | 메시지를 격리하고 실패 원인과 이전 처리의 효과를 확인한다. |
 
-### 브로커별 구현
+Kafka 일반 그룹에서는 애플리케이션이 격리 토픽(DLT)에 발행한 뒤 원본 오프셋을 처리한다. RabbitMQ에서는 소비자가 재큐잉 없이 거부하면 브로커가 데드레터 익스체인지(DLX)의 바인딩을 따라 전달한다.
 
-**RabbitMQ (DLX)**. 큐에 `x-dead-letter-exchange`를 지정하면 거부(`basic.nack`/`basic.reject`, `requeue=false`), TTL 만료, 큐 길이 초과로 폐기된 메시지가 DLX로 라우팅된다. `x-death`는 DLX를 거친 이력을 기록한다. Quorum queue의 `delivery-limit` 기본값은 4.0부터 20이며, 4.3부터는 실패 횟수(`x-delivery-count`)를 기준으로 적용한다. `basic.reject`나 연결 실패는 실패 횟수를 늘리고 `basic.nack`으로 반환하면 할당 횟수(`x-acquired-count`)만 늘어난다. 예를 들어 한도가 2이면 세 번째 `basic.reject(requeue=true)`에서 실패 횟수가 한도를 넘어 DLX로 전송된다. 이때 `x-death`의 `reason`은 `delivery_limit`다.
+### RabbitMQ에서 DLX로 라우팅하는 조건
+
+원본 큐에 `x-dead-letter-exchange`를 지정하면 재큐잉 없는 거부, 메시지 TTL 만료, 큐 길이 초과로 폐기되는 메시지가 해당 DLX로 간다. `x-death`는 큐와 사유별로 그 이력을 담는다.
+
+Quorum queue는 실패 횟수가 `delivery-limit`을 넘어도 격리한다. 기본 한도는 4.0부터 20이다. 4.3부터는 `basic.reject`나 연결 실패가 실패 횟수(`x-delivery-count`)를 늘린다. `basic.nack`으로 반환하면 할당 횟수(`x-acquired-count`)만 늘어난다. 한도가 2일 때 세 번째 `basic.reject(requeue=true)`로 한도를 넘으면 `x-death`의 `reason`은 `delivery_limit`이다.
+
+메시지의 보관 시간(`x-message-ttl`)과 사용하지 않는 큐의 유지 시간(`x-expires`)은 결과가 다르다. RabbitMQ 4.4.1 classic 큐에서 같은 메시지 A와 같은 DLX를 두고 각각 250ms로 설정했다. 메시지 보관 시간이 지나면 원본 큐는 남고 A는 `x-death.reason=expired`로 격리 큐에 도착했다. 사용하지 않는 큐가 만료되면 원본 큐는 사라졌고 A는 격리 큐에 오지 않았다.
+
+#### 격리 큐가 메시지를 받기 전까지 어디에 보관하는가
 
 기본 DLX 전송은 at-most-once라 대상 장애나 바인딩 누락으로 메시지가 유실될 수 있다. 소스 quorum queue에 `dead-letter-strategy=at-least-once`, `overflow=reject-publish`, DLX를 구성하고 `stream_queue` 기능 플래그를 켜면 대상 큐들의 발행 확인을 받을 때까지 소스가 메시지를 보관한다. 바인딩이 누락됐거나 대상이 확인하지 않으면 내부 워커가 다시 시도한다. RabbitMQ 4.4.1의 기본 재시도 간격은 180초라 경로 복구 뒤에도 배달이 지연될 수 있고, 재시도 중 대상 큐에 중복이 생길 수 있다. DLX 전송은 원래 배달 모드를 유지하므로 대상이 classic queue라면 재시작 후 메시지를 보존하려면 durable 큐와 persistent 발행이 필요하다.
 
+#### 재전달 시각과 실패 횟수
+
 RabbitMQ 4.3부터 quorum queue는 네이티브 지연 재시도(delayed retry)를 지원한다. 기본값은 `delayed-retry-type=disabled`이며, 활성화할 때 최소 지연 `delayed-retry-min`(밀리초)이 필요하다. `all`은 모든 반환을, `failed`는 실패 횟수가 증가한 반환을, `returned`는 실패 횟수가 증가하지 않은 반환을 지연한다. AMQP 0-9-1에서 `basic.reject(requeue=true)`는 `failed`의, `basic.nack(requeue=true)`는 `returned`의 지연 대상이다.
 
-RabbitMQ 4.4.1은 지연을 `min(최소 지연 × max(1, 누적 실패 횟수), 최대 지연)`으로 계산한다. `delayed-retry-max`를 생략하면 최솟값이 최대 지연에도 적용돼 고정 지연이 된다. 실패 이력 없이 `basic.nack`만 반복하면 `returned` 또는 `all`에서 매번 최소 지연이 적용된다. 이전 실패가 있으면 `basic.nack`에도 누적 횟수에 해당하는 지연이 적용된다. 지연이 끝나면 재전달 대상이 되며 실제 전달은 소비자 여유에 따라 늦어질 수 있다. 반환 지연과 최대 실패 횟수는 별도 제어다.
+RabbitMQ 4.4.1은 누적 실패 횟수를 최소 1회로 잡고, 그 횟수에 최소 지연을 곱한다. 결과가 최대 지연을 넘으면 최대 지연을 쓴다. `delayed-retry-max`를 생략하면 최솟값이 최대 지연에도 적용돼 고정 지연이 된다. 실패 이력 없이 `basic.nack`만 반복하면 `returned` 또는 `all`에서 매번 최소 지연이 적용된다. 이전 실패가 있으면 `basic.nack`에도 누적 횟수에 해당하는 지연이 적용된다. 지연이 끝나면 재전달 대상이 되며 실제 전달은 소비자 여유에 따라 늦어질 수 있다. 반환 지연과 최대 실패 횟수는 별도 제어다.
 
 RabbitMQ 4.4 quorum queue에서는 발행 시 `x-opt-delivery-time`에 미래 Unix 시각을 밀리초로 지정할 수 있다. AMQP 0-9-1은 헤더를, AMQP 1.0은 메시지 어노테이션을 쓴다. 브로커는 즉시 라우팅·복제하고 안전하게 복제되면 발행을 확인한다. 메시지는 지정한 시각부터 전달 대상이 되고 그 전에도 큐 길이 한도를 차지한다. 재발행으로 지연을 구현한다면 새 메시지의 confirm을 받고 원본을 ACK하며, 두 동작 사이 장애로 생기는 중복을 업무 이벤트 ID로 처리한다.
 
-**Kafka 일반 컨슈머 그룹의 DLT**. Spring Kafka의 `@RetryableTopic`은 처리 실패 시 지연을 담은 재시도 토픽으로 메시지를 재발행한다. 재시도 토픽 컨슈머는 지정 시각까지 해당 파티션 소비를 일시 정지(pause)했다가 재개한다. 모든 재시도가 소진되면 Dead Letter Topic으로 보낸다.
+### Kafka 일반 컨슈머 그룹의 DLT
+
+Spring Kafka의 `@RetryableTopic`은 처리 실패 시 지연을 담은 재시도 토픽으로 메시지를 재발행한다. 재시도 토픽 컨슈머는 지정 시각까지 해당 파티션 소비를 일시 정지(pause)했다가 재개한다. 모든 재시도가 소진되면 Dead Letter Topic으로 보낸다.
+
+Spring Kafka 4.1.1에서 리스너와 DLT 처리기를 같은 빈에 둔다. `BackOff`는 `org.springframework.kafka.annotation`에 있다. 순수 Spring 구성에서는 `@EnableKafkaRetryTopic`과 `TaskScheduler`, 리스너 팩토리, 발행용 `KafkaTemplate`을 구성한다. 토픽을 자동으로 만들려면 `KafkaAdmin`도 필요하다. 주문 이벤트 타입과 처리 서비스는 생략했다.
 
 ```java
 @RetryableTopic(
     attempts = "4",
-    backoff = @Backoff(delay = 1000, multiplier = 2.0, maxDelay = 10000),
+    backOff = @BackOff(delay = 1000, multiplier = 2.0, maxDelay = 10000),
     exclude = {DeserializationException.class, ClassCastException.class}
 )
-@KafkaListener(topics = "orders")
+@KafkaListener(topics = "orders", groupId = "orders-service")
 public void consume(OrderEvent event) {
     orderService.process(event);
 }
@@ -67,13 +72,45 @@ public void handleDlt(ConsumerRecord<?, ?> record, @Header(KafkaHeaders.EXCEPTIO
 }
 ```
 
-역직렬화 자체가 실패하는 메시지(poison message)는 리스너 메서드까지 도달하지 못하므로, `ErrorHandlingDeserializer`와 `DefaultErrorHandler`의 조합으로 역직렬화 단계 실패도 DLT로 보내도록 별도 처리해야 한다. 위 예제의 DLT 처리기는 실패 원문 byte[]도 받을 수 있는 레코드 형식을 쓴다. DLT 발행 Serializer도 정상 객체와 원문 byte[]를 모두 지원해야 하며 non-blocking retry의 원본 순서 변경·배치/컨테이너 트랜잭션 제약을 확인한다.
+일반 처리 예외는 최초 호출과 재시도 세 번을 거쳐 DLT로 간다. `ErrorHandlingDeserializer`를 적용하면 역직렬화 오류는 `consume`을 호출하지 않고 재시도 인프라에서 곧바로 DLT로 보낸다. 이때 발행 Serializer는 정상 객체와 원문 `byte[]`를 모두 지원해야 한다.
 
-**Kafka 4.4 공유 그룹의 브로커 DLQ**. 클러스터의 확정된 `share.version`이 2 이상이고 공유 그룹에 `errors.deadletterqueue.topic.name`을 설정하면, 명시적으로 거부(`REJECT`)되거나 허용된 배달 시도를 소진한 레코드가 DLQ 대상이 된다. `share.delivery.count.limit`는 최초 배달을 포함한 총 시도 한도다. 예를 들어 한도가 2일 때 두 번째 배달을 `RELEASE`하면 세 번째 배달 없이 DLQ 대상이 된다. 토픽 이름은 브로커의 허용 접두사(기본 `dlq.`)를 따르며, 토픽을 직접 만들 때는 `errors.deadletterqueue.group.enable=true`를 설정한다. DLQ 토픽 자동 생성은 기본적으로 꺼져 있다.
+`ConsumerRecord<?, ?>`만 선언해도 원문이 보존되는 것은 아니다. 원문을 처리하려면 DLT 토픽의 값에는 `ByteArrayDeserializer`를 사용한다. 예를 들어 같은 팩토리에서 `DelegatingByTopicDeserializer`로 `orders-dlt`에는 바이트 디코더, 주문과 재시도 토픽에는 주문 디코더를 선택할 수 있다. 이 구성에서는 정상적으로 역직렬화됐으나 처리에 실패한 주문도 DLT에서 바이트로 받는다. 재시도 중 원본 순서가 달라질 수 있으며 배치 리스너·컨테이너 트랜잭션에는 비차단 재시도를 적용할 수 없다.
 
-기본 DLQ 레코드에는 원본 토픽·파티션·오프셋 등 실패 문맥만 담긴다. 원본 키·값이 필요하면 `errors.deadletterqueue.copy.record.enable=true`를 설정하고 원본 토픽에서 해당 레코드가 보존되는 시간을 함께 확인한다. DLQ 쓰기와 공유 그룹 상태 갱신은 별도라 DLQ 레코드가 중복되거나, 비재시도 오류로 DLQ 쓰기에 실패한 뒤 원래 전달만 종료될 수 있다. DLQ 적재뿐 아니라 브로커의 DLQ 발행 오류도 감시한다.
+### Kafka 4.4 공유 그룹의 브로커 DLQ
 
-**AWS SQS (redrive policy)**: 큐 속성에 `RedrivePolicy`로 `deadLetterTargetArn`과 `maxReceiveCount`(SetQueueAttributes API 문서는 기본값 10을 명시한다. 운영 정책에서는 원하는 값을 명시한다. 값이 낮을수록(예: 1) 일시적 오류에도 바로 DLQ로 이동하므로 충분한 재시도를 허용할 만큼 여유 있게 설정하는 것이 권장된다)를 지정한다. 메시지의 수신 횟수(`ApproximateReceiveCount`)가 `maxReceiveCount`를 초과하면 SQS가 자동으로 DLQ로 이동시킨다. Standard 큐의 DLQ는 Standard 큐여야 하고 FIFO 큐의 DLQ는 FIFO 큐여야 한다. 별도로 `RedriveAllowPolicy`를 설정해 어떤 소스 큐가 이 DLQ를 사용할 수 있는지 제한할 수 있다(`allowAll`/`denyAll`/`byQueue`). DLQ에 쌓인 메시지를 원본 큐로 되돌리는 것은 `StartMessageMoveTask` API(콘솔의 DLQ 재구동 기능)로 지원한다. 이동 속도는 `MaxNumberOfMessagesPerSecond`로 초당 최대 500건까지 제한할 수 있고 값을 비우면 SQS가 백로그 크기에 맞춰 속도를 자동 조절한다. 단, 하나의 큐(DLQ)당 동시에 활성화할 수 있는 이동 작업은 1개뿐이며, 진행 상태는 `ListMessageMoveTasks`로 조회하고 `CancelMessageMoveTask`로 중단할 수 있다.
+클러스터에서 확정한 `share.version`이 2 이상이면 공유 그룹에 DLQ 토픽을 지정할 수 있다. 그룹의 총 시도 한도에는 최초 배달도 포함된다. 한도가 2라면 두 번째 배달에서 `RELEASE`할 때 세 번째 배달 없이 DLQ 대상이 된다. 명시적 거부(`REJECT`)도 DLQ 대상이다.
+
+```properties
+# 공유 그룹 설정 예시
+errors.deadletterqueue.topic.name=dlq.orders
+share.delivery.count.limit=2
+```
+
+브로커가 허용하는 접두사의 기본값은 `dlq.`다. DLQ 토픽 자동 생성은 기본적으로 꺼져 있다. 토픽을 직접 만들 때는 아래 토픽 설정을 켠다.
+
+```properties
+errors.deadletterqueue.group.enable=true
+```
+
+기본 DLQ 레코드에는 원본 토픽·파티션·오프셋 등 실패 문맥만 담긴다. 원본 키·값까지 복사하려면 아래 그룹 설정을 켜고, 원본 레코드가 그때까지 보존되는지 확인한다.
+
+```properties
+errors.deadletterqueue.copy.record.enable=true
+```
+
+DLQ 쓰기와 공유 그룹 상태 갱신은 별도다. DLQ 레코드가 중복되거나 재시도할 수 없는 오류로 DLQ 쓰기만 실패한 채 원래 전달이 끝날 수 있다. DLQ 적재 건수와 브로커 발행 오류를 함께 본다.
+
+### SQS에서 DLQ로 격리한 메시지를 다시 보낼 때
+
+원본 큐는 `RedrivePolicy`의 `deadLetterTargetArn`으로 DLQ를 지정하고 `maxReceiveCount`로 수신 횟수 한도를 정한다. 한도를 1로 두면 일시 장애 후 다시 처리할 기회가 적다.
+
+| 단계 | 대상과 동작 |
+|---|---|
+| 격리 | 수신 횟수가 한도를 넘으면 원본 큐에서 DLQ로 옮긴다. |
+| 사용 허용 | DLQ의 `RedriveAllowPolicy`에서 `allowAll`, `denyAll`, `byQueue`로 원본 큐의 허용 범위를 정한다. 큐 유형은 Standard끼리, FIFO끼리 맞춘다. |
+| 재처리 | 결함을 고친 뒤 `StartMessageMoveTask`로 DLQ에서 원본 또는 지정한 대상 큐로 돌려보낸다. 소비자가 감당할 속도로 보낸다. |
+
+`SetQueueAttributes`의 `maxReceiveCount` 문서 기본값은 10이다. 운영 정책에는 허용할 횟수를 명시한다. 재처리 작업에서 `MaxNumberOfMessagesPerSecond`로 지정할 수 있는 최대 속도는 초당 500건이며, 생략하면 SQS가 적체량에 맞춰 조절한다. 같은 DLQ에서 동시에 활성화할 수 있는 이동 작업은 한 개다. `ListMessageMoveTasks`로 진행을 확인하고 `CancelMessageMoveTask`로 중단할 수 있다.
 
 ## 실무 관점
 
@@ -85,7 +122,7 @@ public void handleDlt(ConsumerRecord<?, ?> record, @Header(KafkaHeaders.EXCEPTIO
   - 재시도 정책 없이 즉시 DLQ로 보내, 일시적 장애(순간적인 DB 커넥션 풀 고갈 등)로 충분히 복구 가능했던 메시지까지 DLQ로 밀어넣는 경우.
   - DLQ에서 원본 큐로 재구동할 때 실패 원인을 고치지 않고 그대로 되돌려 무한히 DLQ와 원본 큐를 오가는 경우.
   - Kafka에서 DLT 재발행 시 원본 키·토픽·파티션·오프셋·이벤트 버전을 잃는 경우. 키를 유지해도 이미 진행한 원본 스트림과 재처리의 시간 순서는 자동 복구되지 않는다.
-- **설정/튜닝 포인트**: 재시도 횟수와 백오프 전략(고정/지수), poison message를 즉시 DLQ로 보낼 예외 타입 화이트리스트/블랙리스트, DLQ 자체의 보존 기간(retention), DLQ 적재량 임계치 알림, 재구동 시 배치 크기와 속도 제한(원본 시스템에 순간 부하를 주지 않도록).
+- **격리 전**에는 어떤 오류를 즉시 보낼지, 나머지는 몇 번·어떤 간격으로 재시도할지 정한다. **격리 후**에는 DLQ 보존 기간과 적체 알림을 설정한다. 원본 큐로 돌려보내는 배치의 크기와 속도는 소비자가 다시 감당할 수 있는 양에 맞춘다.
 
 ## 심화 Q&A
 
@@ -121,23 +158,26 @@ DLQ도 결국 큐/토픽이므로 용량, 보존 기간, 파티션/샤드 한계
 
 ## 관련 개념
 
-- [[메시지 확인 ACK]]
-- [[멱등성과 메시지 순서 보장]]
-- [[오프셋 관리와 정확히 한 번 처리]]
-- [[Exchange와 Queue 바인딩]]
+- [메시지 확인 ACK](../RabbitMQ/메시지%20확인%20ACK.md) — 소비자가 거부했을 때 재큐잉과 DLX 라우팅이 갈리는 조건을 확인한다.
+- [멱등성과 메시지 순서 보장](../메시징%20기본%20개념/멱등성과%20메시지%20순서%20보장.md)
+- [오프셋 관리와 정확히 한 번 처리](../Kafka/오프셋%20관리와%20정확히%20한%20번%20처리.md)
+- [Exchange와 Queue 바인딩](../RabbitMQ/Exchange와%20Queue%20바인딩.md)
 
 ## 참고 자료
 
-- [Dead Letter Exchanges](https://www.rabbitmq.com/docs/dlx) — RabbitMQ 4.3: DLX 트리거·x-death·전송 유실 범위. 4.4: 큐 전체 만료 시 잔여 메시지의 dead-letter 제외.
+- [Dead Letter Exchanges](https://www.rabbitmq.com/docs/dlx) — DLX 발생 조건, `x-death`, 전송 유실 범위, 큐 만료 때 남은 메시지의 처리.
 - [Quorum Queues](https://www.rabbitmq.com/docs/quorum-queues) — RabbitMQ 4.3 이후의 실패 횟수와 지연 재시도, 4.4의 at-least-once DLX·원래 배달 모드 유지·발행 시 지연 전달과 큐 한도.
-- [RabbitMQ 4.4.1 DLX 워커](https://github.com/rabbitmq/rabbitmq-server/blob/v4.4.1/deps/rabbit/src/rabbit_fifo_dlx_worker.erl#L350-L360) — 라우팅 대상이 없을 때 전송 대기 상태에 보관, 543~553행의 재시도 타이머.
+- [RabbitMQ 4.4.1 DLX 워커](https://github.com/rabbitmq/rabbitmq-server/blob/v4.4.1/deps/rabbit/src/rabbit_fifo_dlx_worker.erl#L350-L360) · [DLX 재시도 타이머](https://github.com/rabbitmq/rabbitmq-server/blob/v4.4.1/deps/rabbit/src/rabbit_fifo_dlx_worker.erl#L543-L553) — 라우팅 대상이 없을 때 전송 대기 상태에 보관, 543~553행의 재시도 타이머.
 - [RabbitMQ 4.4.1 Rabbit 애플리케이션 설정](https://github.com/rabbitmq/rabbitmq-server/blob/v4.4.1/deps/rabbit/Makefile#L116-L119) — 내부 DLX 워커의 발행 확인 재시도 간격 기본값.
 - [RabbitMQ 4.4.1 Quorum 지연 계산](https://github.com/rabbitmq/rabbitmq-server/blob/v4.4.1/deps/rabbit/src/rabbit_fifo.erl#L2623-L2642) · [설정 처리](https://github.com/rabbitmq/rabbitmq-server/blob/v4.4.1/deps/rabbit/src/rabbit_quorum_queue.erl#L2007-L2027) — 반환 유형·누적 실패 횟수·지연 상한과 최대 지연 생략 시 동작.
 - [Kafka 4.4 Basic Operations](https://kafka.apache.org/44/operations/basic-kafka-operations/#configuring-dead-letter-queues-dlq-on-share-groups) — 공유 그룹 DLQ의 기능 버전, 토픽 정책·접두사, 원문 복사 설정.
 - [Kafka 4.4 Group Configs](https://kafka.apache.org/44/configuration/group-configs/#groupconfigs_share.delivery.count.limit) — 공유 그룹의 배달 시도 한도.
 - [Kafka KIP-1191](https://cwiki.apache.org/confluence/spaces/KAFKA/pages/373885564/KIP-1191%2BDead-letter%2Bqueues%2Bfor%2Bshare%2Bgroups) — Kafka 4.4 공유 그룹의 DLQ 대상, 원본 만료, 재시도 불가 오류·상태 갱신·중복 경계.
-- [Non-Blocking Retries](https://docs.spring.io/spring-kafka/reference/retrytopic.html) — Spring Kafka 4.1, DLT 패턴·제약.
-- [Handling Exceptions](https://docs.spring.io/spring-kafka/reference/kafka/annotation-error-handling.html) — Spring Kafka 4.1, 역직렬화 실패 원문·DLT Serializer.
+- [Non-Blocking Retries](https://docs.spring.io/spring-kafka/reference/4.1/retrytopic.html) — Spring Kafka 4.1의 DLT 패턴·제약.
+- [Spring Kafka 4.1.1 RetryableTopic 소스](https://raw.githubusercontent.com/spring-projects/spring-kafka/v4.1.1/spring-kafka/src/main/java/org/springframework/kafka/annotation/RetryableTopic.java) — `backOff`와 총 시도 횟수.
+- [Spring Kafka 4.1 Retry Topic Configuration](https://docs.spring.io/spring-kafka/reference/4.1/retrytopic/retry-config.html) — 리스너 설정·토픽과 그룹·정상 객체 및 실패 원본 바이트의 발행 설정.
+- [Spring Kafka 4.1 Serialization and Deserialization](https://docs.spring.io/spring-kafka/reference/4.1/kafka/serdes.html) — 원본 바이트 처리와 토픽별 디코더.
+- [Handling Exceptions](https://docs.spring.io/spring-kafka/reference/4.1/kafka/annotation-error-handling.html) — Spring Kafka 4.1의 역직렬화 실패 원문·DLT Serializer.
 - [SQS SetQueueAttributes](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SetQueueAttributes.html) — redrive·maxReceiveCount 기본 10·큐 타입.
 - [SQS StartMessageMoveTask](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_StartMessageMoveTask.html) — 이동 속도 500·동시 작업 1.
 - [SQS Dead Letter Queues](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html) — Standard/FIFO 보존 시간과 반복 수신·이동에 따른 나이 지표 해석.

@@ -16,32 +16,30 @@ updated: 2026-12-01
 
 ### 프록시 생성과 호출 흐름
 
-아래는 동기 JDBC에서 새 물리 트랜잭션을 시작하는 대표 흐름이다. 기존 트랜잭션에 참여한 내부 메서드는 종료 시 물리 COMMIT을 수행하지 않는다. rollback-only 표시·커밋 자체의 실패는 아래 예외 규칙과 별도로 고려하며, 실제 커넥션 획득 시점은 지연 획득 설정에 따라 다르다. `ReactiveTransactionManager`는 Reactor Context를 사용하므로 이 ThreadLocal 모델과 구분한다.
+아래는 동기 JDBC의 새 물리 트랜잭션이다. 매니저는 연결의 `autoCommit`을 꺼서 시작한다. 지연 획득 설정에서는 연결을 얻는 시점이 늦어질 수 있다. 기존 트랜잭션에 참여한 내부 메서드는 종료 시 물리 COMMIT을 수행하지 않는다. rollback-only 표시와 커밋 자체의 실패도 확인한다. 리액티브 매니저의 문맥은 아래에서 다룬다.
 Spring은 빈 후처리기(`BeanPostProcessor`)의 일종인 `InfrastructureAdvisorAutoProxyCreator`(트랜잭션 관련 어드바이저를 처리)를 통해, `@Transactional`이 붙은 빈에 대해 프록시를 생성한다.
 - 대상 클래스가 인터페이스를 구현하면 기본적으로 JDK 동적 프록시(interface 기반)
 - 인터페이스가 없거나 클래스 기반 프록시를 강제하면(`proxyTargetClass=true`, Spring Boot는 기본적으로 CGLIB 계열을 기본으로 사용하도록 설정됨) CGLIB 기반 클래스 상속 프록시
 
 ```mermaid
 sequenceDiagram
-    participant Caller
-    participant Proxy as Transactional Proxy
-    participant TM as PlatformTransactionManager
-    participant Target as 실제 Service 객체
-    participant DB
+    accTitle: 트랜잭션 프록시가 커밋이나 롤백을 선택하는 시점
+    accDescr: 프록시는 서비스를 실행한 뒤 그 결과와 예외 규칙을 보고 매니저에게 롤백 또는 커밋을 요청한다. 커밋 시도 자체도 실패할 수 있으므로 호출자가 최종 결과를 받는 때는 그 뒤다.
+    participant C as 호출자
+    participant P as 프록시
+    participant T as 매니저
+    participant S as 서비스
 
-    Caller->>Proxy: service.method() 호출
-    Proxy->>TM: getTransaction() - 새 트랜잭션 시작
-    TM->>DB: Connection 획득, autoCommit=false
-    Proxy->>Target: 실제 메서드 실행
-    Target-->>Proxy: 정상 반환 / 예외 발생
-    alt 롤백 표시가 없고 롤백 규칙에 해당하지 않음
-        Proxy->>TM: commit()
-        TM->>DB: COMMIT
-    else RuntimeException/Error 등 롤백 대상
-        Proxy->>TM: rollback()
-        TM->>DB: ROLLBACK
+    C->>P: 메서드 호출
+    P->>T: 트랜잭션 시작
+    P->>S: 실제 호출
+    S-->>P: 결과 또는 예외
+    alt 롤백 규칙에 해당
+        P->>T: 롤백
+    else 커밋 경로
+        P->>T: 커밋 시도
     end
-    Proxy-->>Caller: 결과 반환/예외 전파
+    P-->>C: 결과 또는 예외
 ```
 
 핵심 구성 요소:
@@ -50,7 +48,7 @@ sequenceDiagram
 - `TransactionAttribute`: `@Transactional`의 속성(propagation, isolation, timeout, readOnly, rollbackFor 등)을 담은 메타데이터.
 
 ### 프록시 기반이기 때문에 생기는 제약
-- **자기 호출(self-invocation) 무시**: 같은 클래스 내부에서 `this.method()`로 호출하면 프록시를 거치지 않아 트랜잭션이 적용되지 않는다.
+- **자기 호출(self-invocation)** — 대상 빈 내부에서 `this.method()`로 부르면 해당 호출에 대한 트랜잭션 인터셉터를 거치지 않는다. 이미 열려 있는 트랜잭션은 계속 사용할 수 있다.
 - **클래스 기반 프록시의 제약**: CGLIB는 `private`·`final` 메서드를 가로챌 수 없다. JDK 프록시는 인터페이스 호출을 가로채므로 target 구현 메서드가 final이라는 이유만으로 적용 불가가 되는 것은 아니다.
 - **생성자에는 적용 불가**: 프록시가 생성되기 전 시점이므로 생성자 로직에는 트랜잭션이 걸리지 않는다.
 
@@ -59,21 +57,30 @@ sequenceDiagram
 - `RuntimeException`과 `Error`가 발생하면 롤백
 - 체크 예외(`Exception`을 상속하지만 `RuntimeException`이 아닌 것)는 커밋
 
-이 규칙은 `rollbackFor`·`noRollbackFor`로 바꿀 수 있다. Spring 6.2부터 `@EnableTransactionManagement(rollbackOn = RollbackOn.ALL_EXCEPTIONS)`로 체크 예외도 롤백하는 전역 기본 규칙을 지정할 수 있다. 일치하는 규칙 중 던져진 예외 타입에 상속 거리가 가장 가까운 규칙이 우선한다. 예를 들어 `rollbackFor = Exception.class`와 `noRollbackFor = ExpectedFailure.class`를 선언하면 `ExpectedFailure`에서는 롤백하지 않는다. DB/JPA가 이미 rollback-only로 표시한 경우에는 그 플래그가 남는다.
+메서드별로는 `rollbackFor`와 `noRollbackFor`로 예외를 지정한다. 두 규칙이 모두 맞으면 실제 예외와 상속 거리가 가까운 쪽이 이긴다. 예를 들어 `rollbackFor = Exception.class`와 `noRollbackFor = ExpectedFailure.class`를 함께 쓰면 `ExpectedFailure`를 던져도 인터셉터가 롤백을 요청하지 않는다. DB/JPA가 이미 표시한 rollback-only 상태는 유지된다.
 
-`rollbackForClassName`·`noRollbackForClassName`은 예외와 상위 타입의 전체 클래스명에서 부분 문자열을 찾는다. 예를 들어 `"ReportFailure"`는 상속 관계가 없는 `ReportFailureFollowup`에도 일치할 수 있다. `*` 등의 와일드카드는 해석하지 않는다. 타입과 하위 타입을 기준으로 판단할 때는 클래스 리터럴을 사용한다.
+애플리케이션 전체에서 체크 예외도 기본 롤백하려면 Spring 6.2부터 `@EnableTransactionManagement(rollbackOn = RollbackOn.ALL_EXCEPTIONS)`를 사용할 수 있다.
+
+`rollbackForClassName`과 `noRollbackForClassName`은 예외와 상위 타입의 전체 클래스명에서 부분 문자열을 찾는다. 예를 들어 `"ReportFailure"`는 상속 관계가 없는 `ReportFailureFollowup`에도 일치할 수 있다. `*` 등의 와일드카드는 해석하지 않는다. 타입과 하위 타입을 기준으로 판단할 때는 클래스 리터럴을 사용한다.
 
 ```java
-@Transactional(rollbackFor = Exception.class) // 체크 예외에서도 롤백하도록 확장
-public void process() throws IOException { ... }
+@Transactional(rollbackFor = IOException.class)
+public void process() throws IOException {
+    jdbc.update("insert into receipt (id) values (?)", 42);
+    throw new IOException("확인 파일을 쓸 수 없음");
+}
 ```
 
-새 트랜잭션에서 `process()`를 실행했고, DB에는 쓰기가 있었으며 `IOException`이 메서드 밖으로 나오는 예다. rollback-only 표시나 커밋 오류는 없다고 가정한다.
+Framework 7.1.0과 H2 2.5.252에서 롤백 규칙만 바꿔 두 번 비교했다. 각 실행은 빈 테이블로 시작했다. 프록시를 거친 메서드가 영수증을 넣은 뒤 호출자에게 같은 체크 예외 `IOException`을 던졌다.
 
-| 선언 | 쓰기 트랜잭션 결과 | 호출자에게 전달되는 결과 |
-|---|---|---|
-| 기본 `@Transactional` | 커밋 | `IOException` 전파 |
-| 예제의 `rollbackFor = Exception.class` | 롤백 | `IOException` 전파 |
+| 롤백 규칙 | 호출 뒤 영수증 42 |
+|---|---|
+| `@Transactional` 기본값 | 행 1개 남음 |
+| `IOException`을 롤백 대상으로 지정 | 행 없음 |
+
+두 번째 선언은 `rollbackFor`에 `IOException.class`를 지정한다.
+
+파일까지 저장하는 요청에서는 DB 행의 결과와 파일의 수명을 따로 관찰한다. [[파일 업로드 처리#전송된 파일과 DB 메타데이터가 서로 다른 결과로 남는 경우|파일 복사 뒤 메타데이터 등록]]
 
 ### Future 반환과 롤백 시점
 
@@ -83,19 +90,41 @@ Spring Framework 6.1부터 명령형 트랜잭션의 일반 프록시 경로는 
 
 ### 리액티브 반환과 취소
 
-`ReactiveTransactionManager`를 사용하는 `@Transactional`은 반환된 Publisher를 구독할 때 트랜잭션을 시작하고, Reactor Context로 리소스를 전달한다. 트랜잭션을 감싼 Flux 아래에 `take(1)`이나 `next()`를 붙이면 첫 요소를 받은 뒤 구독이 취소될 수 있다. 그 취소가 활성 트랜잭션 경계에 도달하면 이미 실행한 트랜잭션 내 SQL도 롤백된다. `TransactionalOperator`에서도 같은 경계가 적용된다. `operator.transactional(source).take(1)`은 중간 취소가 바깥에서 들어올 수 있고, `operator.transactional(source.take(1))`은 잘라 낸 소스의 정상 완료를 받아 커밋할 수 있다. 커밋 여부는 첫 요소가 아니라 트랜잭션 종료 후 별도 조회로 검증한다.
+`ReactiveTransactionManager`를 쓰면 반환한 Publisher를 구독할 때 트랜잭션을 시작한다. 리소스는 Reactor Context에 연결한다. 첫 요소를 받았다는 사실로 커밋을 판단할 수 없다.
+
+- **트랜잭션 바깥에서 한 건만 받기** — 첫 요소 뒤 취소가 활성 트랜잭션에 닿으면 이미 실행한 SQL도 롤백한다. 바깥에서 `next()`를 붙여도 취소가 전달될 수 있다.
+
+  ```java
+  operator.transactional(source)
+          .take(1);
+  ```
+- **트랜잭션 안쪽에서 소스 줄이기** — `take(1)`이 만든 소스는 첫 건을 전달한 뒤 트랜잭션 연산자에 정상 완료를 알린다. 이 경우 커밋할 수 있다.
+
+  ```java
+  operator.transactional(source.take(1));
+  ```
+
+실제 HTTP 연결에서도 첫 이벤트와 DB 커밋 사이에 시간이 있다. WebFlux가 진행 상태를 SSE로 보내는 예에서 서버는 R2DBC로 행을 INSERT하고 `started`를 보낸 뒤 다음 신호를 기다렸다. 트랜잭션은 `TransactionalOperator`로 **응답 Flux 전체**를 감쌌다.
+
+| HTTP 200과 `started` 수신 뒤 | 클라이언트가 더 받은 이벤트 | 서버 트랜잭션 종료 뒤 DB |
+|---|---|---|
+| 서버가 다음 값을 보내고 정상 완료 | `done` | 커밋, 1행 |
+| 클라이언트가 구독을 취소하고 서버에 취소가 전달됨 | 없음 | 롤백, 0행 |
+
+Framework 7.1.0, Reactor Netty 1.4.0의 HTTP/1.1, H2 2.5.252에서 첫 이벤트 직후에는 양쪽 모두 별도 연결에서 0행이었다. 종료 뒤에는 서버의 트랜잭션 동기화 콜백과 별도 DB 조회로 커밋·롤백을 확인했다. 반면 서버가 전송 **전에 이미 커밋한** 다운로드 시작 기록은 이후 클라이언트가 취소해도 남는다. [[HTTP 호출 타임아웃과 재시도 예산#200을 받은 뒤 다운로드가 시간 초과로 끝나는 경우|200 응답과 다운로드 결과]]
 
 ## 실무 관점
 - **`readOnly = true` 튜닝**: Hibernate의 flush 모드·읽기 전용 엔티티 처리와 JDBC read-only 힌트에 활용된다. 효과와 쓰기 차단 여부는 매니저·드라이버·DB에 따라 다르다. 이 속성만으로 읽기 replica가 자동 선택되지는 않으며, 별도의 DataSource 라우팅과 커넥션 획득 시점 설계가 필요하다.
 - **트랜잭션은 필요한 비즈니스 작업의 경계에 둔다**: 보통 서비스에서 설정하면 웹 처리와 분리하기 쉽다. 명령형 트랜잭션은 컨트롤러에 붙여도 해당 메서드의 호출 경계에서 종료되며 이후 뷰 렌더링·응답 직렬화까지 자동으로 감싸지 않는다. 메서드 안의 외부 API 호출 등은 트랜잭션과 커넥션 점유 시간을 늘릴 수 있다.
 - **메서드 가시성은 프록시 방식과 버전에 따라 다르다**: Spring 6.0부터 기본 클래스 기반 트랜잭션 프록시는 protected·package-visible 메서드도 처리한다. JDK 프록시는 public 인터페이스 메서드여야 한다. `publicMethodsOnly=true`로 제한한 설정인지도 확인한다. 모든 경우 실제 호출이 프록시를 거쳐야 한다.
+- **캐시와 DB의 롤백 범위** — 가격을 바꾸고 같은 트랜잭션에서 다시 읽은 뒤 롤백하면, 일반 로컬 캐시에는 미커밋 가격이 남을 수 있다. [[Spring Cache 추상화#DB 롤백 뒤 캐시에는 어떤 가격이 남는가?|캐시 제거를 커밋 뒤로 미룬 실험]]에서 DB 값과 다음 조회 값을 비교한다.
 - **테스트 코드의 자동 롤백 범위**: 테스트 관리 트랜잭션에 참여한 변경은 기본적으로 종료 시 롤백된다. 다른 스레드·실제 HTTP 서버·REQUIRES_NEW가 독립적으로 커밋한 데이터까지 정리되지는 않는다. 실제 커밋 이후 이벤트와 새 트랜잭션에서의 조회는 [[Spring 테스트 트랜잭션과 커밋 검증]]처럼 별도로 검증한다.
 - **`@Async`, `@Transactional`을 같은 메서드에 함께 사용할 때의 함정**: 둘 다 프록시 기반 AOP라 동작 순서가 프록시 체인에 좌우되며, 비동기로 실행된 스레드는 원래 스레드의 트랜잭션(스레드 로컬 기반 `TransactionSynchronizationManager`)을 이어받지 못한다. 새로운 트랜잭션이 필요하면 명시적으로 설계해야 한다.
 
 ## 심화 Q&A
 
 ### Q. `@Transactional`이 걸린 메서드를 같은 클래스의 다른 `@Transactional` 메서드에서 호출하면 왜 새 트랜잭션이 안 생기는가?
-Spring AOP는 프록시를 통해서만 부가 기능을 적용한다. 클래스 내부에서 `this.innerMethod()`처럼 호출하면 컴파일 시점에 이미 원본 객체의 메서드를 직접 호출하는 바이트코드가 생성되어 프록시를 거치지 않는다. 그 결과 `innerMethod()`에 설정된 전파 옵션(REQUIRES_NEW 등)이 완전히 무시되고 외곽 트랜잭션 컨텍스트 안에서 그대로 실행된다. 해결책은 해당 메서드를 별도 빈으로 분리해 외부에서 프록시를 통해 호출되도록 만드는 것이다.
+외곽 메서드 본문의 `this`는 실제 대상 빈이다. `this.innerMethod()`의 수신자가 그 빈이므로 내부 메서드에 선언한 `REQUIRES_NEW`를 처리할 프록시 호출이 생기지 않는다. 외곽 호출이 트랜잭션을 열었다면 내부 DB 작업도 그 트랜잭션 안에서 실행된다. 별도 빈에 내부 메서드를 두고 주입받은 프록시로 호출하면 새 경계를 적용할 수 있다.
 
 ### Q. 트랜잭션 매니저가 여러 개(JPA + JDBC 등) 등록된 상태에서 `@Transactional`은 어떤 매니저를 쓰는가?
 한 개의 후보 또는 명시된 기본 매니저를 사용한다. 여러 후보가 있으면 `@Transactional("txManagerBeanName")`, qualifier, `@Primary`, `TransactionManagementConfigurer` 등으로 선택 규칙을 명확히 한다. 모호한 구성의 실패가 항상 기동 시점에 드러나는 것은 아니며 첫 메서드 호출에서 발생할 수도 있다. 여러 DataSource의 로컬 매니저를 등록했다고 하나의 원자적 트랜잭션이 되지는 않는다. 여러 리소스를 원자적으로 묶을 때는 지원되는 JTA/XA 구성, 원자성이 필요하지 않을 때는 outbox나 보상 흐름을 검토한다.
@@ -104,22 +133,24 @@ Spring AOP는 프록시를 통해서만 부가 기능을 적용한다. 클래스
 있다. AspectJ의 컴파일 타임/로드 타임 위빙은 바이트코드 자체에 어드바이스를 삽입하므로 프록시를 거치지 않는 자기 호출에도 트랜잭션이 적용된다. 다만 빌드 파이프라인에 위빙 과정을 추가해야 하는 복잡성이 있어, 대부분의 Spring Boot 프로젝트는 기본 프록시 방식을 그대로 쓰고 자기 호출 문제는 설계로 회피하는 쪽을 선택한다.
 
 ### Q. `@Transactional(readOnly = true)`로 표시했는데 내부에서 실제로 INSERT를 실행하면 어떻게 되는가?
-매니저·드라이버 설정에 따라 다르므로 “언제나 힌트에 그친다”거나 “모든 쓰기를 막는다”고 단정하지 않는다. 예를 들어 Spring Framework 7.0.9의 `DataSourceTransactionManager`와 pgJDBC 42.7.13의 기본 `readOnlyMode=transaction` 조합은 autoCommit=false인 읽기 전용 트랜잭션을 `BEGIN READ ONLY`로 시작한다. PostgreSQL 18은 이 상태에서 일반 테이블 INSERT를 SQLSTATE `25006`으로 거부한다.
+PostgreSQL 18에서는 트랜잭션이 `BEGIN READ ONLY`로 시작했으면 일반 테이블 `INSERT`를 SQLSTATE `25006`으로 거부한다. Spring Framework 7.0.9의 `DataSourceTransactionManager`와 pgJDBC 42.7.13의 기본 `readOnlyMode=transaction` 조합은 autoCommit=false인 읽기 전용 트랜잭션을 이 방식으로 시작한다.
 
-같은 드라이버라도 `readOnlyMode=ignore`이면 JDBC 힌트만으로 차단되지 않는다. `DataSourceTransactionManager.setEnforceReadOnly(true)`는 별도 `SET TRANSACTION READ ONLY`를 실행하며, 해당 SQL을 지원하는 DB에서 강제할 수 있다. 이미 시작된 쓰기 트랜잭션에 `REQUIRED`로 합류하면 그 트랜잭션의 읽기 전용 속성을 따른다.
+같은 드라이버라도 `readOnlyMode=ignore`이면 JDBC 힌트만으로 쓰기가 차단되지 않는다. `DataSourceTransactionManager`에서 `setEnforceReadOnly(true)`를 켜면 `SET TRANSACTION READ ONLY`를 따로 실행한다. 이 방식은 해당 SQL을 지원하는 DB에서 쓸 수 있다. 이미 시작된 쓰기 트랜잭션에 `REQUIRED`로 참여하면 바깥의 읽기 전용 속성을 따른다.
 
 Spring Framework 7.1.0의 `JpaTransactionManager`와 Hibernate를 사용하는 별도의 읽기 전용 트랜잭션은 트랜잭션 전용 EntityManager에 `FlushMode.MANUAL`과 기본 읽기 전용 상태를 설정한다. Hibernate 7.1.36.Final·7.4.5.Final과 H2 2.5.252 조합에서 새로 로딩한 관리 엔티티의 스칼라 변경은 명시적으로 flush해도 반영되지 않았고, 명시적으로 실행한 JPQL 벌크 UPDATE는 반영됐다. 쓰기 제한은 실제 매니저·드라이버·DB와 권한 설정에서 확인한다.
 
-### Q. 명령형 `TransactionSynchronizationManager`는 어떤 역할을 하는가?
-현재 스레드에 진행 중인 트랜잭션 관련 리소스(커넥션, 동기화 콜백 목록 등)를 스레드 로컬(ThreadLocal)로 보관하는 역할을 한다. 같은 스레드 안에서 여러 리포지토리/매니저가 동일한 커넥션을 공유하도록 만들어주는 핵심 메커니즘이며, `@TransactionalEventListener`가 커밋/롤백 시점을 알 수 있는 것도 이 동기화 콜백 등록 덕분이다. 스레드 로컬 기반이기 때문에 비동기 스레드나 별도 스레드 풀로 작업이 넘어가면 트랜잭션 컨텍스트가 함께 전파되지 않는다는 한계가 여기서 비롯된다.
+### Q. 명령형 트랜잭션에서 여러 DAO는 어떻게 같은 커넥션을 쓰는가?
+`TransactionSynchronizationManager`는 현재 스레드에 데이터소스나 `EntityManagerFactory` 같은 리소스 키별로 연결된 핸들과 트랜잭션 동기화 콜백을 둔다. `@TransactionalEventListener`도 이 콜백을 사용해 트랜잭션 완료를 관찰한다. `JdbcTemplate`은 `DataSourceUtils`를 통해 해당 데이터소스에 바인딩된 연결을 사용한다. 원본 풀의 `DataSource.getConnection()`을 호출하면 트랜잭션이 열린 같은 스레드에서도 별도 연결을 빌릴 수 있다.
+
+Spring Boot 4.1.1·4.2.0의 `JpaTransactionManager`, HikariCP, H2 2.4.240·2.5.252 구성에서 수량 10을 8로 바꾼 뒤 커밋 전에 두 경로로 읽었다. 같은 데이터소스의 `JdbcTemplate`은 8을, 원본 풀에서 직접 빌린 연결은 10을 반환했다. 커밋 뒤 새 조회는 8이었다. 스레드를 옮긴 비동기 작업에는 이 명령형 리소스 바인딩이 전파되지 않는다.
 
 ### Q. 체크 예외에서는 기본적으로 롤백되지 않는다는 규칙이 실무에서 왜 자주 문제가 되는가?
 외부 API 클라이언트나 파일 I/O 코드가 체크 예외(`IOException` 등)를 던지도록 설계된 경우, 이를 서비스 메서드에서 그대로 전파시키면 트랜잭션이 커밋되어 DB에는 이미 일부 변경이 반영된 채로 예외만 호출자에게 전달되는 상황이 생긴다. 이는 "예외가 발생했으니 당연히 롤백됐겠지"라는 직관과 어긋나는 대표적인 함정이라, 체크 예외를 다루는 트랜잭션 메서드에는 `rollbackFor`를 명시하거나 체크 예외를 런타임 예외로 감싸 던지는 컨벤션을 팀 차원에서 정해두는 것이 안전하다.
 
 ## 관련 개념
-- [[트랜잭션 전파와 격리]]
-- [[JPA 영속성 컨텍스트]]
-- [[프록시 기반 AOP 동작 원리]]
+- [트랜잭션 전파와 격리](트랜잭션%20전파와%20격리.md)
+- [JPA 영속성 컨텍스트](JPA%20영속성%20컨텍스트.md)
+- [프록시 기반 AOP 동작 원리](../AOP/프록시%20기반%20AOP%20동작%20원리.md)
 
 ## 참고 자료
 
@@ -133,6 +164,7 @@ Spring Framework 7.1.0의 `JpaTransactionManager`와 Hibernate를 사용하는 �
 - [RollbackRuleAttribute 7.1.0 소스](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-tx/src/main/java/org/springframework/transaction/interceptor/RollbackRuleAttribute.java) — 클래스 타입과 예외명 패턴의 매칭.
 - [RuleBasedTransactionAttribute 7.1.0 소스](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-tx/src/main/java/org/springframework/transaction/interceptor/RuleBasedTransactionAttribute.java) — 상속 거리가 가장 가까운 규칙 선택.
 - [JpaTransactionManager API](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/orm/jpa/JpaTransactionManager.html) — 리소스 바인딩과 JDBC/JPA 경계.
+- [Spring Transaction Resource Synchronization](https://docs.spring.io/spring-framework/reference/data-access/transaction/tx-resource-synchronization.html) — `JdbcTemplate`·`DataSourceUtils`의 트랜잭션 연결 사용과 `TransactionAwareDataSourceProxy`.
 - [HibernateJpaDialect 7.1.0 소스](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-orm/src/main/java/org/springframework/orm/jpa/vendor/HibernateJpaDialect.java) — 읽기 전용 트랜잭션의 flush 모드와 트랜잭션 전용 세션의 기본 읽기 전용 상태.
 - [TestContext transaction management](https://docs.spring.io/spring-framework/reference/testing/testcontext-framework/tx.html) — 테스트 관리 트랜잭션·별도 스레드·독립 애플리케이션 트랜잭션.
 - [pgJDBC 연결 설정](https://jdbc.postgresql.org/documentation/use/#connection-parameters) — readOnlyMode 설정과 BEGIN READ ONLY 조건.

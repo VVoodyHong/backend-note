@@ -17,6 +17,8 @@ updated: 2026-12-01
 
 ```mermaid
 sequenceDiagram
+    accTitle: 풀이 연결을 빌려주거나 제한 시간 안에 확보하지 못한 경우
+    accDescr: 연결을 얻은 스레드는 SQL을 실행하고 close로 풀에 반납한다. 풀이 찬 채 connectionTimeout이 지나면 스레드는 예외를 받고 그 요청의 SQL은 DB에 도달하지 않는다.
     participant A as 애플리케이션 스레드
     participant P as HikariPool
     participant D as Database
@@ -37,16 +39,22 @@ sequenceDiagram
 
 ### 핵심 파라미터
 
-| 파라미터 | 의미 | 기본값 |
-|---|---|---|
-| `maximumPoolSize` | 풀이 가질 수 있는 최대 연결 수(유휴+사용중 합) | 10 |
-| `minimumIdle` | 유지할 최소 유휴 연결 수 (설정 안 하면 `maximumPoolSize`와 동일하게 취급되어 고정 크기 풀로 동작) | `maximumPoolSize`와 동일 |
-| `connectionTimeout` | getConnection()에서 연결 획득을 기다리는 최대 시간(ms); SQL 실행 제한과는 다름 | 30000 |
-| `idleTimeout` | 유휴 연결을 풀에서 제거하기까지의 시간(ms). `minimumIdle < maximumPoolSize`일 때만 의미가 있음 | 600000 |
-| `maxLifetime` | 연결의 최대 수명(ms). 초과 시 사용 중이 아닌 시점에 자동 폐기 후 재생성 | 1800000 |
-| `leakDetectionThreshold` | 이 시간 이상 반납되지 않은 연결을 "누수 의심"으로 로깅(ms). 0이면 비활성화 | 0 |
+HikariCP 7.1.0에서 JDBC 주소만 지정하고 설정을 검증했을 때의 기본값이다. 시간 설정은 밀리초(ms) 단위로 입력한다. 아래 표에는 읽기 쉽게 초·분으로 환산했다.
 
-풀 크기 산정의 출발점으로 HikariCP 위키가 제시하는 공식은 `connections = ((core_count * 2) + effective_spindle_count)`다. 이는 PostgreSQL 프로젝트에서 유래한 경험적 공식으로, "무조건 크게" 설정하는 것이 아니라 DB 서버가 동시에 효율적으로 처리할 수 있는 활성 커넥션 수에 맞춘다는 사고방식이 핵심이다. 여러 애플리케이션 인스턴스가 하나의 DB를 공유한다면 관리·배치·다른 서비스 연결과 배포 중 중복 파드를 제외한 연결 예산을 최대 인스턴스 수에 배분한다. 임의의 0.8 비율은 공식 산정 기준이 아니며 부하 테스트로 동시 실행 수를 조정한다.
+| HikariCP 설정 | 기본값과 의미 |
+|---|---|
+| `maximumPoolSize` | 10개, 유휴·대여 연결의 합계 상한 |
+| `minimumIdle` | 최대 크기와 같음, 유지할 유휴 연결 수 |
+| `connectionTimeout` | 30초, 대여 대기 기한 |
+| `idleTimeout` | 10분, 여유 유휴 연결의 만료 기준 |
+| `maxLifetime` | 30분, 물리 연결 수명 |
+| `leakDetectionThreshold` | 0, 반납 지연 기록 끔 |
+
+`minimumIdle`을 생략하면 `maximumPoolSize`와 같은 값으로 고정 크기 풀이 된다. `idleTimeout`은 최소 유휴 수가 최대 크기보다 작을 때만 적용된다. `connectionTimeout`은 `getConnection()`의 대기 시간이며 SQL 실행 제한은 드라이버나 쿼리에서 별도로 설정한다. 수명이 지난 연결은 사용 중이 아닐 때 폐기한다. 누수 감지 값이 0이면 반납 지연을 기록하지 않는다.
+
+HikariCP 위키는 풀 크기의 초기값으로 `connections = ((core_count * 2) + effective_spindle_count)`를 제시한다. PostgreSQL에서 유래한 경험식이다. 실제 크기는 DB가 동시에 처리할 수 있는 작업 수를 부하 테스트로 측정해 조정한다.
+
+여러 앱 인스턴스가 DB를 공유하면 관리·배치·다른 서비스의 연결 몫을 먼저 빼고 남은 연결 예산을 배분한다. 배포 중 구·신 인스턴스가 겹치는 순간도 합산한다.
 
 ### 고정 크기 풀을 권장하는 이유
 
@@ -54,18 +62,45 @@ HikariCP는 공식적으로 `minimumIdle`을 별도로 줄이지 않고 `maximum
 
 ### 연결 재사용과 세션 상태
 
-풀은 TCP 연결뿐 아니라 DB 세션도 재사용한다. HikariCP는 JDBC API로 감지한 격리 수준 등의 변경을 반납 시 복원하지만, SQL로 `SET SESSION ...`을 직접 실행한 변경까지 모두 추적하지 않는다. 격리 수준 변경에는 `Connection.setTransactionIsolation()`을 사용하고, 임의 세션 변수·임시 테이블 등의 생명주기는 별도로 관리한다. 반납이 새 DB 세션을 만드는 것과 같지는 않다.
+풀은 TCP 연결과 연결에 묶인 DB 세션을 재사용한다. HikariCP는 JDBC API 호출로 감지한 격리 수준 등의 상태를 반납할 때 복원한다. 같은 설정을 SQL로 바꾸면 상태가 다음 대여자에게 남을 수 있다.
+
+HikariCP 7.0.2·7.1.0과 PostgreSQL 19에서 풀 크기가 1이고 기본 격리 수준이 `READ COMMITTED`인 경우다. 연결을 반납하기 전후로 `pg_backend_pid()`가 같을 때 두 변경 방식의 결과를 비교한다.
+
+| 첫 대여자의 변경 | 같은 연결을 다시 빌리면 |
+|---|---|
+| JDBC 메서드로 변경 | `read committed`로 복원 |
+| SQL로 세션 격리 수준을 `SERIALIZABLE`로 변경 | `serializable` 유지 |
+
+첫 대여자가 실행한 두 변경은 다음과 같다. 같은 물리 세션을 다시 빌릴 때 JDBC 메서드로 알린 변경이 풀의 복원 대상이 된다.
+
+```java
+connection.setTransactionIsolation(
+    Connection.TRANSACTION_SERIALIZABLE);
+```
+
+```sql
+SET SESSION CHARACTERISTICS AS TRANSACTION
+    ISOLATION LEVEL SERIALIZABLE;
+```
+
+SQL로 바꾼 `application_name` 같은 세션 변수와 임시 테이블은 적용 범위와 정리 시점을 별도로 관리한다.
 
 ## 실무 관점
 
-- **최대 수명과 유휴 타임아웃을 구분**: 방화벽, 로드밸런서, DB `wait_timeout`(MySQL) 등이 유휴 연결을 강제로 끊는 경우, HikariCP가 이를 모르고 죽은 연결을 반환하면 애플리케이션에서 `Communications link failure` 같은 오류가 발생한다. `maxLifetime`을 인프라 타임아웃보다 짧게 설정해 최대 연결 수명 제한 전에 교체하도록 한다. 유휴 타임아웃은 유휴 연결에만 ping하는 `keepaliveTime`도 함께 조정한다(확인한 HikariCP README 기본값 120000ms, maxLifetime보다 작아야 함). 사용 중 연결은 maxLifetime이 지나도 즉시 중단하지 않으므로 장기 쿼리의 네트워크 제한을 대신 해결하지 않는다.
-- **풀 고갈(pool exhaustion) 장애 패턴**: 트랜잭션 안에서 외부 API 호출처럼 느린 I/O를 수행하면 그 시간 동안 커넥션을 계속 점유하게 된다. 동시 요청이 몰리면 풀의 모든 연결이 느린 작업에 묶여 나머지 요청이 `connectionTimeout` 대기 후 전부 실패하는 연쇄 장애로 이어진다. `@Transactional` 범위를 최소화하고, 트랜잭션 안에서 외부 호출을 하지 않는 것이 원칙이다.
+- **최대 수명과 유휴 타임아웃을 구분**: 방화벽, 로드밸런서, DB `wait_timeout`(MySQL) 등이 유휴 연결을 강제로 끊는 경우, HikariCP가 이를 모르고 죽은 연결을 반환하면 애플리케이션에서 `Communications link failure` 같은 오류가 발생한다. `maxLifetime`을 인프라 타임아웃보다 짧게 설정해 최대 연결 수명 제한 전에 교체하도록 한다. 유휴 타임아웃은 유휴 연결에만 ping하는 `keepaliveTime`도 함께 조정한다(HikariCP 7.1.0 기본값 120,000ms, 0이 아닌 `maxLifetime`보다 작게 설정). 사용 중 연결은 maxLifetime이 지나도 즉시 중단하지 않으므로 장기 쿼리의 네트워크 제한을 대신 해결하지 않는다.
+- **풀 고갈(pool exhaustion) 장애 패턴**: 물리 연결을 이미 빌린 트랜잭션에서 외부 API 응답을 기다리면, 그동안 연결도 점유한다. 풀의 연결이 모두 묶이면 새 대여 요청은 `connectionTimeout`까지 기다린 뒤 실패할 수 있다. 기본 JDBC 트랜잭션 매니저는 시작할 때 연결을 빌리지만, [[다중 데이터소스와 라우팅#읽기/쓰기 분리를 지연 커넥션 획득으로 처리|지연 연결 프록시]]를 사용하면 업무 SQL 전에는 연결을 점유하지 않을 수 있다. 트랜잭션 경계와 실제 대여·반납 시점을 함께 확인한다.
 - **leakDetectionThreshold는 회수 타이머가 아니다**: HikariCP 7.0.2는 임계 시간을 넘긴 연결의 대여 시점 스택을 기록할 뿐 연결을 강제 반환하거나 실행 중 SQL을 취소하지 않는다. 정상적인 장기 작업도 경고를 만들 수 있고, 이후 반납하면 `unleaked` 로그가 남는다. 이 설정만으로 풀 고갈이 복구된다고 기대하지 말고 대여 위치·점유 시간·DB의 실행 쿼리와 락 대기를 함께 확인한다. 쿼리 실행 제한은 드라이버·DB의 별도 timeout으로 설계한다.
 - **가상 스레드 사용 시 풀의 CPU 측정**: HikariCP 7.1.0은 풀의 `ConcurrentBag`에서 가상 스레드가 반복적으로 실행을 양보(yield)하는 경로를 수정했다. 가상 스레드 전환 후 연결 대기와 애플리케이션 CPU 사용률이 함께 늘면 풀 라이브러리 버전, 활성 연결 수, DB 부하를 함께 확인한다. 가상 스레드가 늘어도 동시에 빌릴 수 있는 실제 연결 수는 `maximumPoolSize`의 제한을 받는다.
-- **모니터링 지표**: HikariCP는 Micrometer를 통해 `hikaricp.connections.active`, `hikaricp.connections.pending`(대기 중인 요청 수), `hikaricp.connections.timeout` 같은 지표를 노출한다. `pending`이 지속되면 연결 공급보다 요구가 크다는 신호다. 작은 풀뿐 아니라 느린 SQL·락 대기·누수·연결 생성 실패를 먼저 구분한다.
+- **풀의 점유와 대기**. `hikaricp.connections.active`는 대여 중인 연결, `hikaricp.connections.pending`은 대여를 기다리는 요청을 센다. 대기 기한이 끝난 횟수는 `hikaricp.connections.timeout`으로 확인한다.
 - **다중 데이터소스 환경**: 읽기/쓰기 분리나 멀티 테넌트 구조에서 데이터소스별로 풀을 분리해서 만들면, 각 풀의 `maximumPoolSize` 합이 DB의 `max_connections`를 넘지 않도록 전체 설계를 해야 한다.
 
 ## 심화 Q&A
+
+### Q. 풀이 모두 active인데 DB에서는 실행 중인 SQL이 0개일 수 있는가?
+
+HikariCP 7.1.0에서 최대 연결을 하나로 두고 A가 연결을 빌려 조회한 뒤 그대로 보유했다. B는 같은 풀에서 대여를 기다렸다. 이때 풀은 **active 1, idle 0, pending 1**이었지만 PostgreSQL 19에서 A의 세션은 `idle`이었다. DB가 다음 명령을 기다려도 A가 연결을 반납하기 전에는 B가 빌릴 수 없다.
+
+A가 자동 커밋을 끄고 조회한 뒤 커밋하지 않자 DB 상태는 `idle in transaction`으로 바뀌고 풀의 active는 여전히 1이었다. A가 롤백하고 연결을 반납한 다음에야 B의 SQL이 실행됐다. 응답이 느릴 때는 **대여 대기 시간과 SQL 실행 시간**을 각각 확인한다.
 
 ### Q. `minimumIdle`을 `maximumPoolSize`보다 작게 설정하면 어떤 트레이드오프가 생기는가?
 A. 평소 유휴 연결 수를 줄여 DB 측 리소스(메모리, 연결 슬롯)를 절약할 수 있지만, 트래픽이 급증하는 순간 부족한 연결을 새로 생성해야 하므로 그 시점의 응답 지연이 늘어난다. HikariCP 자체가 고정 크기 풀을 권장하는 이유이며, 유휴 연결 비용보다 스파이크 대응이 더 중요한 서비스라면 굳이 `minimumIdle`을 줄이지 않는다.
@@ -80,24 +115,38 @@ A. 아니다. HikariCP 위키가 인용하는 사례처럼 과도하게 큰 풀�
 A. `readOnly = true` 자체가 별도의 풀을 쓰게 만들지는 않지만, 이 힌트를 드라이버/DB가 받아 제품별 읽기 전용 최적화나 라우팅 판단에 활용할 수 있다. [[읽기와 쓰기 분리]] 구조에서는 이 어노테이션을 `AbstractRoutingDataSource`의 라우팅 판단 근거로 삼아 서로 다른 HikariCP 풀(쓰기용/읽기용)로 연결을 분배하는 패턴이 흔하다.
 
 ### Q. 컨테이너 환경(Kubernetes)에서 파드(pod)를 수평 확장하면 커넥션 풀 설정을 어떻게 조정해야 하는가?
-A. 파드마다 독립적인 HikariCP 풀이 생기므로, 파드 수가 늘어날수록 DB에 도달하는 총 연결 수가 비례해서 증가한다. `(파드당 maximumPoolSize) × (최대 파드 수)`가 DB의 `max_connections`를 넘지 않도록 설계해야 하며, 파드 수가 동적으로 변하는 환경(HPA)에서는 오히려 PgBouncer 같은 외부 커넥션 풀러를 앞단에 두어 DB 쪽 연결 수를 상한선 안에서 통제하는 구성을 함께 검토한다.
+A. Pod마다 독립적인 풀이 있다면 같은 DB를 향하는 풀의 `maximumPoolSize`를 모두 합한다. HPA의 `maxReplicas`로 계산한 값은 정상 운영의 상한 추정치다. [[배포 전략 Blue-Green Canary Rolling|롤링 배포]] 중에는 `maxSurge`로 생긴 Pod와 종료 유예 중 아직 연결을 반환하지 않은 Pod가 겹칠 수 있다.
+
+관리자·배치·다른 서비스의 연결 몫을 먼저 빼고, 배포 중 겹치는 풀까지 남은 DB 연결 예산에 맞춘다. Pod 수의 변동 폭이 크다면 PgBouncer 같은 외부 풀러에서 DB 쪽 연결 수를 제한하는 구성도 검토할 수 있다.
 
 ### Q. 커넥션 누수(leak)와 풀 고갈은 어떻게 구분해서 진단하는가?
 A. 풀 고갈은 빌릴 수 있는 연결이 소진된 상태로, 정상 트래픽 폭증·느린 작업·누수 모두 원인이 될 수 있다. 일시적 부하 때문이면 트래픽이 줄 때 `active`도 감소하는 경향이 있지만 누수는 트래픽이 줄어도 `active`(또는 사용 중 연결 수)가 계속 높은 수준에 머무는 패턴으로 나타난다. `leakDetectionThreshold`로 확보한 스택 트레이스나, 애플리케이션 코드에서 예외 발생 시 `close()`가 누락된 경로가 있는지를 함께 확인한다.
 
 ### Q. DB가 한가한데 모든 요청이 풀에서 대기하는 경우도 있는가?
-A. 각 요청이 연결 하나를 보유한 채 두 번째 연결을 기다리면 가능하다. 예를 들어 같은 풀에서 바깥 트랜잭션을 유지한 채 `REQUIRES_NEW`가 새 연결을 요구하면, 모든 연결이 바깥 작업에 묶여 안쪽 작업이 진행하지 못할 수 있다. HikariCP FAQ의 `T × (C - 1) + 1`은 최대 T개 작업이 각각 최대 C개 연결을 동시에 필요로 하는 단순 자원 모델에서 이 순환 대기를 피하는 최소 수량이며 최적 성능 공식은 아니다. 먼저 중첩 점유를 줄이고 동시 진입 수를 제한한 뒤 DB 연결 예산 안에서 산정한다.
+A. 각 요청이 연결 하나를 보유한 채 두 번째 연결을 기다리면 가능하다. 예를 들어 같은 풀에서 바깥 트랜잭션을 유지한 채 `REQUIRES_NEW`가 새 연결을 요구하면, 모든 연결이 바깥 작업에 묶여 안쪽 작업이 진행하지 못할 수 있다. [[트랜잭션 전파와 격리#REQUIRES_NEW의 일시 중단은 DB 잠금 해제가 아니다|연결을 얻은 뒤 DB 잠금을 기다리는 경우]]와는 관측 지점이 다르다.
+
+HikariCP 7.0.2와 7.1.0에서 작업 두 개가 바깥 연결을 하나씩 쥔 채, 각각 두 번째 연결을 빌려 `SELECT 1`을 실행하도록 했다. 대여 제한은 1초이고, 두 작업 모두 안쪽 대여 시도를 끝낼 때까지 바깥 연결을 반납하지 않았다.
+
+| 풀 크기 | 두 번째 연결을 기다리는 작업 | 안쪽 SQL 결과 |
+|---:|---|---|
+| 2 | 둘 다 대기 | DB에 도달한 쿼리 0건. 두 대여 모두 시간초과 |
+| 3 | 첫 작업이 남은 연결을 쓰는 동안 다른 한 작업만 대기 | 첫 작업이 안쪽 연결을 반납해 둘 다 성공 |
+
+이 예의 최소 연결 수는 `2 × (2 − 1) + 1 = 3`이다. HikariCP의 `T × (C − 1) + 1`은 최대 T개 작업이 각각 최대 C개 연결을 보유할 때 모든 작업이 두 번째 연결을 기다리며 동시에 막히는 상황을 피할 수 있는 하한이다. DB 처리량을 최대로 만드는 풀 크기는 별도로 측정한다.
 
 ## 관련 개념
-- [[읽기와 쓰기 분리]]
-- [[리플리케이션]]
-- [[트랜잭션 격리 수준]]
+- [읽기와 쓰기 분리](읽기와%20쓰기%20분리.md)
+- [리플리케이션](../복제와%20분산/리플리케이션.md)
+- [트랜잭션 격리 수준](../트랜잭션과%20동시성%20제어/트랜잭션%20격리%20수준.md)
 
 ## 참고 자료
 
-- [HikariCP README](https://github.com/brettwooldridge/HikariCP) — 파라미터 기본값·close·keepalive·maxLifetime.
-- [HikariCP Pool Sizing](https://github.com/brettwooldridge/HikariCP/wiki/About-Pool-Sizing) — 경험식 및 DB 동시성에 따른 풀 산정.
-- [Spring Framework 7.0.9 LazyConnectionDataSourceProxy](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/jdbc/datasource/LazyConnectionDataSourceProxy.html) — Spring 트랜잭션과 read-only 연결.
-- [HikariCP FAQ](https://github.com/brettwooldridge/HikariCP/wiki/FAQ) — SQL로 바꾼 격리 수준의 누출, pool-locking 산식·성능 산정과의 구분.
+- [HikariCP 7.1.0 README](https://github.com/brettwooldridge/HikariCP/blob/HikariCP-7.1.0/README.md) — 파라미터 기본값·close·keepalive·maxLifetime.
+- [HikariCP Pool Sizing](https://github.com/brettwooldridge/HikariCP/wiki/About-Pool-Sizing) — 경험식, pool-locking을 피하는 최소 수량과 DB 처리량을 위한 풀 산정.
+- [Kubernetes Deployment](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#rolling-update-deployment) — v1.37 롤링 배포의 `maxSurge`와 종료 유예 중 추가 Pod.
+- [Spring Framework 7.0.9 LazyConnectionDataSourceProxy](https://docs.spring.io/spring-framework/docs/7.0.9/javadoc-api/org/springframework/jdbc/datasource/LazyConnectionDataSourceProxy.html) — Spring 트랜잭션과 read-only 연결.
+- [HikariCP FAQ](https://github.com/brettwooldridge/HikariCP/wiki/FAQ) — SQL로 바꾼 세션 격리 수준이 다음 대여자에게 남는 원인.
+- [HikariCP 7.1.0 Pool MXBean](https://raw.githubusercontent.com/brettwooldridge/HikariCP/HikariCP-7.1.0/src/main/java/com/zaxxer/hikari/HikariPoolMXBean.java) — 대여 중인 연결과 대여 대기 스레드 지표.
+- [HikariCP 7.1.0 ProxyConnection](https://github.com/brettwooldridge/HikariCP/blob/HikariCP-7.1.0/src/main/java/com/zaxxer/hikari/pool/ProxyConnection.java) — JDBC setter 호출로 변경한 상태를 반납 때 복원.
 - [HikariCP 7.0.2 ProxyLeakTask](https://github.com/brettwooldridge/HikariCP/blob/HikariCP-7.0.2/src/main/java/com/zaxxer/hikari/pool/ProxyLeakTask.java) — 생성 시 스택 확보, `run()`의 경고, `cancel()`의 반환 로그; 강제 회수·SQL 취소 기능 없음.
 - [HikariCP 7.1.0 Changes](https://github.com/brettwooldridge/HikariCP/blob/HikariCP-7.1.0/CHANGES#L2-L5) — ConcurrentBag의 가상 스레드 yield 반복 수정.

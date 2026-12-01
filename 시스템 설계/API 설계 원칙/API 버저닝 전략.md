@@ -1,6 +1,7 @@
 ---
 category: "시스템 설계/API 설계 원칙"
 tags: ["system-design", "api-design", "versioning", "rest", "spring"]
+aliases: ["API Versioning"]
 updated: 2026-12-01
 ---
 
@@ -13,85 +14,145 @@ API 버저닝(API versioning)은 기존 계약을 바꾸어야 할 때 이전 �
 
 ### 버저닝 방식 비교
 
-| 방식 | 예시 | 장점 | 단점 |
-|---|---|---|---|
-| URI 경로 | `/api/v1/orders`, `/api/v2/orders` | 가장 직관적, 캐싱/라우팅 쉬움 | 리소스 URI가 버전마다 늘어남, REST 원칙상 리소스는 버전이 없어야 한다는 반론 존재 |
-| 쿼리 파라미터 | `/api/orders?version=2` | URI 구조 단순 유지 | 캐시 키 관리 까다로움, 문서화 시 눈에 덜 띔 |
-| 커스텀 헤더 | `X-API-Version: 2` | URI 오염 없음 | 헤더 누락 시 기본 동작을 어떻게 할지 별도 정의 필요, 브라우저 주소창 테스트 불편 |
-| 콘텐츠 협상(Accept 헤더) | `Accept: application/vnd.myapi.v2+json` | HTTP 표준(미디어 타입)에 부합, 표현의 버전을 콘텐츠 협상으로 선택 | 구현 복잡도 높음, 클라이언트 라이브러리 지원 필요 |
+| 위치 | 요청 예시 | 구분 기준 |
+|---|---|---|
+| URI 경로 | `/api/v2/orders` | 경로만 보고 버전을 식별할 수 있다. 버전마다 URI가 달라진다. |
+| 쿼리 | `/api/orders?version=2` | 경로는 같다. 캐시 정책에서 `version` 쿼리가 키에 포함되는지 본다. |
+| 요청 헤더 | `API-Version: 2` | URI가 같으므로 이 헤더를 구분한다. 누락 시 쓸 버전이나 오류를 계약에 정한다. |
+| 미디어 타입 | `Accept`에 v2 타입 지정 | 같은 URI에서 표현을 협상한다. 서버가 지원하는 미디어 타입을 클라이언트가 알아야 한다. |
 
 ### Spring MVC에서의 구현 예시
 
-URI 버저닝은 컨트롤러 매핑으로 단순하게 처리한다.
+URI가 버전을 결정하는 예다. 각 컨트롤러를 클래스 이름에 맞는 파일에 두고 Spring MVC의 컴포넌트 스캔에 포함한다. 본문은 형식 비교를 위해 입력 ID와 고정 예시 값을 반환한다.
 
 ```java
+import org.springframework.web.bind.annotation.*;
+
 @RestController
 @RequestMapping("/api/v2/orders")
 public class OrderV2Controller {
+    record OrderResponse(long id, String status) {}
+
     @GetMapping("/{id}")
-    public OrderV2Response getOrder(@PathVariable Long id) { ... }
+    public OrderResponse getOrder(@PathVariable("id") long id) {
+        return new OrderResponse(id, "PENDING");
+    }
 }
 ```
 
-미디어 타입 기반 협상은 `produces` 속성으로 구현할 수 있다.
+같은 URI에서는 Spring MVC가 요청의 `Accept`와 매핑의 `produces`를 대조해 처리기를 고른다. 아래 예제는 응답에 `Vary: Accept`를 추가해 공유 캐시도 같은 기준으로 두 표현을 구별하게 한다.
 
 ```java
-@GetMapping(value = "/orders/{id}", produces = "application/vnd.myapi.v1+json")
-public OrderV1Response getOrderV1(@PathVariable Long id) { ... }
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
 
-@GetMapping(value = "/orders/{id}", produces = "application/vnd.myapi.v2+json")
-public OrderV2Response getOrderV2(@PathVariable Long id) { ... }
+@RestController
+public class OrderMediaTypeController {
+    record OrderV1Response(long id) {}
+    record OrderV2Response(long id, String status) {}
+
+    @GetMapping(value = "/orders/{id}",
+            produces = "application/vnd.myapi.v1+json")
+    public ResponseEntity<OrderV1Response> getOrderV1(@PathVariable("id") long id) {
+        return ResponseEntity.ok().varyBy("Accept").body(new OrderV1Response(id));
+    }
+
+    @GetMapping(value = "/orders/{id}",
+            produces = "application/vnd.myapi.v2+json")
+    public ResponseEntity<OrderV2Response> getOrderV2(@PathVariable("id") long id) {
+        return ResponseEntity.ok().varyBy("Accept")
+                .body(new OrderV2Response(id, "PENDING"));
+    }
+}
 ```
 
-Spring Framework 7.1.0의 `WebMvcConfigurer.configureApiVersioning`과 `ApiVersionConfigurer`로 헤더·쿼리·경로·미디어 타입 파라미터에서 버전을 해석할 수 있다. `@GetMapping(version = "2")`는 고정 버전 매핑이고, `version = "2+"`는 기준 버전(baseline version) 2와 그 이상의 지원 버전에 매핑한다. 예를 들어 2.1을 처리하려면 해당 버전이 매핑에서 감지되거나 설정에 지원 버전으로 등록되어야 한다. 지원하지 않는 버전은 400으로 거부된다. 위 `produces` 예제는 응답 미디어 타입을 고르는 별도의 매핑 조건이다.
+`GET /orders/42`에서 `Accept: application/vnd.myapi.v1+json`이면 `{"id":42}`, `application/vnd.myapi.v2+json`이면 `{"id":42,"status":"PENDING"}`을 반환한다. 같은 URL에 지원하지 않는 v3 타입만 요청하면 이 매핑에서는 HTTP 406으로 응답한다.
 
-헤더 기반 버전에 따라 표현이 달라지는 캐시 가능 응답은 `Vary: API-Version`(사용한 헤더명) 또는 `Vary: Accept`와 실제 CDN 캐시 키 설정을 맞춰야 한다. 쿼리는 요청 URI의 일부다. CloudFront처럼 헤더·쿼리를 캐시 정책에서 선택하는 CDN을 사용하면 버전 값이 오리진에 전달되더라도 캐시 키에도 포함되는지 확인한다.
+### 버전을 지원해도 해당 경로가 400을 줄 수 있다
+
+Spring MVC의 `configureApiVersioning`에서 `useRequestHeader("API-Version")`을 설정하면 같은 경로에 버전별 메서드를 둘 수 있다. 고정 버전은 그 버전만, 기준 버전(`+`)은 이후 지원 버전까지 처리할 수 있다. 위의 `produces`는 미디어 타입을 고르는 별도 조건이다.
+
+`GET /api/orders/42`에 기준 매핑 `2+`와 고정 매핑 `2.2`를 두고 2.1·2.2·2.3을 지원 목록에 추가했다. Spring Framework 7.0.9·7.1.0에서 같은 요청의 헤더만 바꾼 결과다.
+
+| `API-Version` | 어떤 매핑을 선택하는가? |
+|---|---|
+| `2.1` | `2+`가 처리한다. 200 |
+| `2.2` | 더 최근에 도입된 고정 매핑 `2.2`가 처리한다. 200 |
+| `2.3` | 최신 후보 `2.2`는 고정 매핑이다. 이전 `2+`로 돌아가지 않아 400 |
+| `3` | 지원 목록에 없는 버전이므로 매핑 선택 전에 400 |
+
+2.2에서 바꾼 주문 표현을 2.3에서도 제공하려면 `2.2+`로 선언하거나 2.3 매핑을 추가한다. 지원 목록에 버전을 등록하는 것과 각 경로에 그 버전의 처리기가 있는 것은 별개의 조건이다.
+
+### 같은 URL의 v1과 v2를 캐시에서 구분하기
+
+두 앱이 같은 공개 주문 상태 코드 목록 `GET /order-statuses`를 읽고 `API-Version` 헤더로 버전을 고른다. NGINX 1.30.8의 빈 프록시 캐시에서 버전을 **1 → 2 → 2** 순서로 요청했다. 오리진은 60초간 공유 캐시에 저장해도 되는 응답을 보낸다.
+
+| 오리진의 응답 헤더 | 첫 번째 v2 요청 | 두 번째 v2 요청 |
+|---|---|---|
+| `Vary` 없음 | 캐시에서 v1 반환 | 다시 v1 반환 |
+| `Vary: API-Version` | 오리진에서 v2를 받아 저장 | 캐시에서 v2 반환 |
+
+첫 행에서는 v2를 요청했어도 오리진에 v2 요청이 한 번도 도착하지 않았다. HTTP 캐시에는 `Vary: API-Version`을 보내고, `Accept`로 표현을 고르면 `Vary: Accept`를 보낸다. CloudFront처럼 캐시 키와 오리진에 전달할 값을 따로 설정할 수 있는 CDN에서는 버전 헤더나 쿼리가 **캐시 키에도 포함되는지** 확인한다.
 
 ### 하위 호환을 유지하는 변경 vs 깨는 변경
 
-버저닝이 필요 없는 하위 호환 변경(additive change)과 반드시 새 버전이 필요한 파괴적 변경(breaking change)을 구분하는 것이 실무의 핵심이다.
-
-- **계약이 허용하면 하위 호환**: 새 필드 추가, 새 엔드포인트 추가, 선택적(optional) 파라미터 추가.
-- **기존 클라이언트에 영향을 주는 파괴적 변경 후보**: 필드 삭제/이름 변경, 필드 타입 변경, 필수 파라미터 추가, 응답 구조 변경, 에러 코드 의미 변경, 기본 동작(정렬 순서, 페이지 크기 등) 변경.
-
-클라이언트가 "모르는 필드는 무시한다(tolerant reader)" 원칙을 지킨다는 전제하에, 필드 추가만으로는 버전을 올리지 않는 것이 버전 폭증을 막는 핵심 원칙이다.
+새 서버에 기존 앱의 요청을 그대로 보냈을 때 그 앱이 같은 의미로 결과를 읽을 수 있는지 살핀다. 주문 응답에 선택 필드가 하나 늘어도 미지 필드를 허용하는 앱은 기존 필드를 읽을 수 있다. 반면 필드 이름·타입이나 오류 코드의 의미가 달라지면 앱의 기존 분기가 깨질 수 있다. 요청에 필수 파라미터를 새로 요구하거나 정렬 순서·기본 페이지 크기를 바꿀 때도 같은 기준을 적용한다.
 
 ### 폐기(deprecation) 프로세스
 
 ```mermaid
 graph LR
-    A[v1 정식 운영] --> B[v2 출시, v1과 병행]
-    B --> C[v1 Deprecation 공지 + Sunset 헤더]
-    C --> D[유예 기간 동안 v1 트래픽 모니터링]
-    D --> E[v1 종료]
+    accTitle: 주문 API v1 종료와 v2 전환 기간
+    accDescr: v2를 출시한 뒤 v1을 병행한다. 권고와 종료 일정을 알리고 v1 요청량을 확인한 뒤 종료한다.
+    A["v1 운영"] --> B["v2 출시 · v1 병행<br/>종료 일정 안내"]
+    B --> C["v1 호출량 확인"]
+    C --> D["v1 종료"]
 ```
 
-HTTP 표준 `Deprecation` 헤더(RFC 9745)와 `Sunset` 헤더(RFC 8594)를 응답에 실어, 클라이언트가 프로그램적으로 폐기 시점을 감지하고 마이그레이션을 계획할 수 있게 하는 것이 권장 관례다.
+v1을 계속 제공하면서 전환 일정을 응답 헤더로 알릴 수 있다. 아래 응답의 `Deprecation`은 2026년 9월 8일 00:00 UTC부터 v1 사용을 중단하도록 권고한다. `Sunset`은 12월 31일의 지정 시각 이후 이 URI가 응답을 멈출 수 있음을 알린다. 두 날짜 사이에는 기존 주문 응답을 계속 제공할 수 있다.
 
 ```
 Deprecation: @1788825600
 Sunset: Thu, 31 Dec 2026 23:59:59 GMT
-Link: <https://api.example.com/docs/migration-v2>; rel="deprecation"
+Link: </docs/v2>; rel="deprecation"
 ```
+
+이 예에서 `/docs/v2`는 같은 오리진에 있는 전환 안내 문서다. `Link`는 기존 호출자를 그 문서로 안내하고, API 자체의 응답은 위 일정에 따라 계속 제공한다.
 
 ## 실무 관점
 
-- **언제/왜**: 외부에 공개된 API, 여러 클라이언트 팀이 각자 다른 배포 주기로 소비하는 내부 API 모두에서 필요하다. 단일 팀이 프론트/백엔드를 함께 배포하는 내부 API라면 엄격한 버저닝보다 동시 배포로 해결하는 것이 오히려 단순할 수 있다.
-- **트레이드오프**: 버전을 세밀하게 나눌수록 안정성은 높아지지만 유지보수해야 할 코드 경로(v1, v2, v3 컨트롤러/서비스 로직)가 늘어나 기술 부채가 커진다. 실무에서는 동시에 유지하는 버전 수를 2개 이내로 제한하는 정책을 두는 경우가 많다.
-- **흔한 실수**: URI에 버전을 넣고도 실제로는 마이너한 필드 추가에도 버전을 올려 v7, v8까지 불필요하게 늘리는 경우가 흔하다. 위에서 정리한 "하위 호환 vs 파괴적 변경" 기준을 팀 컨벤션으로 명문화해야 한다.
-- **흔한 실수 2**: 구버전을 "언젠가 지운다"고만 하고 실제 트래픽 모니터링 없이 방치하면, 실제로는 특정 대형 파트너가 여전히 v1을 많이 호출하고 있는데 갑자기 종료해 장애로 이어지는 사례가 흔하다. Sunset 헤더와 함께 버전별 트래픽 대시보드를 반드시 운영해야 한다.
-- **튜닝 포인트**: 게이트웨이 레벨에서 버전별 라우팅과 트래픽 비율을 관리하면(예: 동일한 v2 계약을 제공하는 신구 구현 사이의 카나리 배포) 애플리케이션 코드 변경 없이도 점진적 전환이 가능하다. v1 계약으로 요청한 클라이언트를 무작위로 호환되지 않는 v2에 보내는 것은 카나리 배포만으로 안전해지지 않는다.
+- **구버전을 누가 쓰는가?** 서버와 함께 배포되지 않는 모바일 앱이나 파트너가 있다면 버전별 호출량과 마지막 사용 시점을 확인한다. 폐기 일정과 새 계약으로 옮기는 방법을 해당 소비자에게 전달한다.
+- **어떤 변경이 기존 호출을 깨는가?** 선택 필드 하나를 추가할 때마다 경로를 늘리기 전에 구버전 앱이 새 표현을 읽는지 검사한다. 새 버전을 유지하는 동안에는 지원하는 각 버전의 응답과 기본 동작을 시험해야 한다.
+- **점진적 전환의 대상은 무엇인가?** 같은 v2 계약을 구현하는 신구 서버 사이는 카나리 배포로 트래픽을 나눌 수 있다. v1을 요청한 앱에 호환되지 않는 v2 응답을 보내려면 앱이 새 계약을 선택하는 절차가 필요하다.
 
 ### 필드 추가와 응답 값의 확장을 같은 호환성으로 보지 않는다
 
-알 수 없는 JSON 필드를 무시하는 클라이언트도 기존 필드의 새로운 enum 값에는 실패할 수 있다. 예를 들어 주문 상태에 새 값이 생기면 엄격한 역직렬화나 모든 알려진 값만 다루는 분기에서 오류가 날 수 있다. 요청에서 허용할 enum 값을 늘리는 변경과 서버가 응답으로 새 값을 보내는 변경을 구분하고, 응답 값이 확장될 수 있다는 계약·미지 값 처리·실제 구버전 SDK를 함께 검증한다. 새 값이라는 이유만으로 무조건 새 API 버전이 필요한 것은 아니지만, 단순한 필드 추가와 같은 안전성을 가정하지 않는다.
+주문 42의 상태가 `PENDING`인 응답을 읽던 앱에서 무엇을 바꾸면 역직렬화가 실패할까? Jackson 3.1.8로 같은 주문을 읽었다. 앱은 처음 보는 필드를 무시하며, 기존 enum에는 `PENDING`, `SHIPPED`, 기본값 후보 `UNKNOWN`이 있다.
+
+| 서버가 보낸 변경 | 구버전 앱이 읽은 결과 |
+|---|---|
+| 기존 응답 그대로 | `PENDING` |
+| 새 필드 `channel: "WEB"` 추가 | 새 필드를 건너뛰고 `PENDING` |
+| 기존 `status` 값을 `"ON_HOLD"`로 변경 | 알려진 enum 값이 없어 변환 실패 |
+
+셋째 응답은 **이미 있던 필드에 새 값**을 보낸 경우다. 구버전 앱이 모르는 값을 받을 수 있다면 `UNKNOWN`에 `@JsonEnumDefaultValue`를 붙이고 Jackson 3.1.8에서 다음 읽기 옵션을 켤 수 있다.
+
+```java
+JsonMapper.builder()
+    .enable(EnumFeature.READ_UNKNOWN_ENUM_VALUES_USING_DEFAULT_VALUE)
+    .build();
+```
+
+이 설정에서는 같은 응답을 `UNKNOWN`으로 읽었다. 화면에서도 그 주문을 어떻게 표시할지 정한다. 서버가 요청에서 새 값을 받기만 할 때와, 구버전 앱에 새 값을 응답으로 돌려줄 때의 영향이 다르다.
 
 선택적 파라미터를 추가하더라도 생략했을 때의 동작이 달라지면 기존 호출자가 깨질 수 있다. 특히 전체 목록 API에 페이지네이션을 뒤늦게 추가해 기본 응답을 일부로 제한하면, 구버전 클라이언트가 그 일부를 전체로 오인한다. 스키마 비교뿐 아니라 기존 요청을 새 서버에 그대로 보냈을 때 결과와 기본 동작이 유지되는지 확인한다.
 
 ## 심화 Q&A
 
 ### Q. URI 버저닝이 REST 원칙에 어긋난다는 주장의 근거는 무엇이고, 그럼에도 실무에서 널리 쓰이는 이유는?
-REST에서 URI는 리소스(자원)를 식별해야 하는데, `/v1/orders`와 `/v2/orders`는 사실 같은 리소스(주문)를 가리키므로 URI가 서로 달라지는 것은 리소스 식별 원칙과 배치된다는 것이 이론적 반론이다. 그럼에도 실무에서 널리 쓰이는 이유는 캐싱(CDN, 프록시)이 URI 기준으로 동작하고, 라우팅 규칙이 단순하며, 문서화·디버깅·로그 분석에서 버전이 한눈에 보인다는 실용적 이점이 크기 때문이다. REST 명세가 URI의 버전 문자열이나 같은 대상을 식별하는 여러 URI를 금지하는 것은 아니다. 경로·헤더 선택 자체보다 표현·캐시·클라이언트 계약의 일관성을 평가한다.
+경로에 버전을 넣으면 같은 주문을 가리키는 `/v1/orders/42`와 `/v2/orders/42`가 별도 URI가 된다. 리소스 식별자를 오래 유지하려는 설계에서는 표현 버전을 헤더로 옮길 이유가 된다. REST가 버전 문자열을 금지하는 것은 아니다.
+
+경로를 나누면 프록시는 요청 URI로 캐시 항목을 구분할 수 있고, 라우팅 규칙과 액세스 로그에도 버전이 드러난다. 같은 URI에서 헤더로 표현을 고른다면 어떤 요청 헤더가 캐시 키에 포함되는지 함께 정한다.
 
 ### Q. 헤더 기반 버저닝을 선택했을 때 헤더가 누락된 요청은 어떻게 처리해야 하는가?
 암묵적으로 최신 버전을 기본값으로 주면, 이후 최신 버전이 파괴적으로 바뀔 때 헤더를 명시하지 않은 기존 클라이언트가 예고 없이 깨질 위험이 있다. 따라서 헤더 누락 시에는 문서화한 특정 지원 버전으로 고정하거나 버전 지정이 필수라면 요청을 거부하고, 이를 API 문서에 명확히 기술해야 한다.
@@ -106,19 +167,25 @@ API 버전과 DB 스키마 버전이 1:1로 묶여 있으면, DB 마이그레이
 클라이언트가 응답 JSON을 엄격 모드로 역직렬화(strict deserialization)하면 알 수 없는 필드에 예외를 던질 수 있다. 이것이 계약 위반인지는 기존 API가 미지 필드를 무시하도록 요구했는지에 달려 있으며, 엄격한 역직렬화 자체를 클라이언트의 잘못으로 단정하지 않는다. 새 필드를 배포한 뒤 문서에 무시 규칙을 추가해도 이미 배포된 클라이언트가 바뀌지는 않는다. 지원하는 구버전 SDK·소비자 계약으로 필드 추가의 영향을 확인하고, 기존 계약을 깨면 별도 버전이나 명시적 선택 기능으로 제공한다. 새 계약과 SDK에는 미지 필드 처리 규칙을 함께 정한다.
 
 ### Q. 모바일 앱처럼 강제 업데이트가 어려운 클라이언트에 대해 버전을 종료할 때 어떤 전략을 쓰는가?
-앱 스토어 심사/사용자의 자발적 업데이트 지연 때문에 구버전 클라이언트가 수개월~수년간 남아있을 수 있다. 이런 환경에서는 서버가 최소 지원 버전을 강제하는 "강제 업데이트(force update)" 팝업을 앱 자체에 내장해 두거나, 게이트웨이에서 구버전 API 호출에 대해 유예 기간 동안 기존 성공 본문 계약을 유지하는 deprecation 헤더·앱 내 안내을 주다가 최종적으로 해당 URI를 영구 폐기할 때 410 Gone 등을 계약에 맞춰 반환하는 단계적 접근을 쓴다.
+구버전 앱이 정상 응답을 계속 해석할 수 있는 유예 기간을 둔다. 그동안 버전별 활성 사용자와 호출량을 확인하고, 폐기 헤더와 앱 내 공지로 지원 종료일과 업데이트 경로를 안내한다. 업데이트 화면은 기존 앱에 그 흐름이 구현돼 있어야 표시할 수 있다. 종료 후 URI를 영구히 폐기한다면 API 계약에 따라 410 Gone 등을 반환할 수 있다.
 
 ## 관련 개념
 
-- [[API Gateway]]
-- [[MSA와 모놀리식 비교]]
+- [OpenAPI와 Swagger 문서화](../../Spring/API%20설계와%20문서화/OpenAPI와%20Swagger%20문서화.md) — 새 응답을 배포하기 전에 공개 스키마와 실제 직렬화 결과가 일치하는지 확인한다.
+- [API Gateway](../아키텍처%20패턴/API%20Gateway.md)
+- [MSA와 모놀리식 비교](../아키텍처%20패턴/MSA와%20모놀리식%20비교.md)
 
 ## 참고 자료
 
-- [RFC 9745](https://www.rfc-editor.org/rfc/rfc9745.html) — Deprecation의 Structured Field Date 문법 및 Link 관계; Deprecation Structured Field Date와 Sunset의 날짜 형식·의미 차이.
+- [RFC 9745](https://www.rfc-editor.org/rfc/rfc9745.html) — Deprecation의 Structured Field Date 문법, 폐기 안내 링크, Sunset과의 관계.
 - [RFC 8594](https://www.rfc-editor.org/rfc/rfc8594.html) — Sunset의 HTTP-date와 폐기 시점 의미.
+- [Spring Framework 7.1.0 ResponseEntity](https://github.com/spring-projects/spring-framework/blob/v7.1.0/spring-web/src/main/java/org/springframework/http/ResponseEntity.java) — 응답 빌더의 `varyBy`로 캐시 변형 선택 헤더를 지정하는 방법.
+- [RFC 8288 §3.2](https://www.rfc-editor.org/rfc/rfc8288.html#section-3.2) — HTTP Link 헤더에 담은 상대 참조의 해석.
 - [RFC 9111](https://www.rfc-editor.org/rfc/rfc9111.html) — 기본 캐시 키와 Vary 선택.
 - [Spring MVC API Version](https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-config/api-version.html) — Spring Framework 7.1.0 해석기·지원 버전 자동 감지·미지원 버전의 400 응답·폐기 처리기.
+- [Spring MVC VersionRequestCondition 7.1.0](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-webmvc/src/main/java/org/springframework/web/servlet/mvc/condition/VersionRequestCondition.java) — 가장 가까운 후보의 선택과 고정 버전 일치 검사.
 - [Spring MVC Request Mapping](https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-requestmapping.html) — Spring Framework 7.1.0 `produces` 조건과 고정·기준 버전 매핑.
+- [NGINX proxy_cache](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_cache_valid) — 1.30.8 프록시 캐시에서 응답의 `Cache-Control`과 `Vary`로 유효 기간과 변형을 구분하는 동작.
 - [CloudFront 캐시 정책](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/controlling-the-cache-key.html) — 헤더·쿼리를 캐시 키에 포함하는 AWS CloudFront 설정.
+- [Jackson Databind 3.1.8 EnumFeature](https://raw.githubusercontent.com/FasterXML/jackson-databind/jackson-databind-3.1.8/src/main/java/tools/jackson/databind/cfg/EnumFeature.java) — 알 수 없는 enum 입력을 기본값으로 읽는 설정과 기본 동작.
 - [Google AIP-180 Backwards compatibility](https://google.aip.dev/180) — 기존 클라이언트의 소스·전송·동작 호환성과 응답 enum·선택 필드·페이지네이션 변경의 영향.

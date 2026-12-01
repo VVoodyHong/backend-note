@@ -15,28 +15,29 @@ OWASP(Open Worldwide Application Security Project) Top 10은 웹 애플리케이
 
 ### OWASP Top 10:2025 전체 목록
 
-| 순위 | 범주 | 2021 대비 변화 |
-|---|---|---|
-| A01 | Broken Access Control | 1위 유지, SSRF(Server-Side Request Forgery)가 이 범주로 흡수 통합 |
-| A02 | Security Misconfiguration | 5위 → 2위로 상승 |
-| A03 | Software Supply Chain Failures | 신설 (2021 "Vulnerable and Outdated Components" 확장) |
-| A04 | Cryptographic Failures | 2위 → 4위로 이동 |
-| A05 | Injection | 3위 → 5위로 하락 |
-| A06 | Insecure Design | 순위 소폭 하락, 범주 자체는 유지 |
-| A07 | Authentication Failures | 순위 유지, 명칭 변경("Identification and Authentication Failures" → 단순화) |
-| A08 | Software or Data Integrity Failures | 순위 유지 |
-| A09 | Security Logging and Alerting Failures | 9위 유지, 명칭 변경(Monitoring → Alerting, 탐지 후 경보/대응 강조) |
-| A10 | Mishandling of Exceptional Conditions | 신설 (예외 처리 미흡, 로직 오류, fail-open 등) |
+| 2025년 범주 | 2021년판과 비교 |
+|---|---|
+| A01 · Broken Access Control | 1위 유지. 서버 측 요청 위조(SSRF)를 포함한다. |
+| A02 · Security Misconfiguration | 보안 설정 오류가 5위에서 2위로 이동했다. |
+| A03 · Software Supply Chain Failures | 취약하거나 오래된 구성 요소에서 소프트웨어 공급망 전반으로 확대했다. |
+| A04 · Cryptographic Failures | 암호화 실패가 2위에서 4위로 이동했다. |
+| A05 · Injection | 인젝션이 3위에서 5위로 이동했다. |
+| A06 · Insecure Design | 안전하지 않은 설계가 4위에서 6위로 이동했다. |
+| A07 · Authentication Failures | 7위 유지. 범주 이름에서 Identification을 뺐다. |
+| A08 · Software or Data Integrity Failures | 소프트웨어·데이터 무결성 실패가 8위를 유지했다. |
+| A09 · Security Logging and Alerting Failures | 9위 유지. 이름에 경보(Alerting)를 명시했다. |
+| A10 · Mishandling of Exceptional Conditions | 예외 상황을 잘못 처리하는 문제를 새 범주로 다룬다. |
 
 2021년 대비 핵심 변화는 신설 카테고리 2개(A03, A10), 통합 1건(SSRF → A01), 순위 변동 다수, 명칭 변경 3건이다. 10개 범주 중 8개는 실측 데이터(자동/수동 진단 결과) 기반이며, 나머지 2개는 커뮤니티 설문으로 선정된다.
 
 ```mermaid
 flowchart TD
-    A[취약점 데이터 수집\nCVE/CWE 매핑] --> B[빈도·심각도 산정]
-    C[실무자 설문] --> D[신흥 위험 범주 선정]
-    B --> E[OWASP Top 10 확정]
-    D --> E
-    E --> F[범주별 CWE 목록 매핑]
+    accTitle: 위험 범주에서 우리 서비스의 점검 순서로
+    accDescr: 진단 데이터와 실무자 설문으로 만든 범주를 서비스의 노출과 영향에 대조해 점검 우선순위를 정한다.
+    A["진단 데이터<br/>CWE · CVE"] --> C["2025년판 위험 범주"]
+    B["실무자 설문<br/>현장에서 본 위험"] --> C
+    C --> D["우리 서비스의 노출·영향 평가"]
+    D --> E["점검 우선순위 결정"]
 ```
 
 ### 범주별 핵심 포인트 (백엔드 관점)
@@ -51,14 +52,20 @@ flowchart TD
 - **A09 Security Logging and Alerting Failures**: 로그는 남지만 이상 징후에 대한 알림/대응 체계가 없는 경우.
 - **A10 Mishandling of Exceptional Conditions**: 예외 발생 시 기본값으로 인가를 허용(fail-open)하거나, catch 블록에서 보안 검증을 건너뛰는 패턴.
 
-Top 10은 인지 제고와 위험 대화의 출발점이며 모든 보안 요구사항이나 법규 준수의 충분조건이 아니다. 실제 검증은 위협 모델과 OWASP ASVS 등의 상세 요구사항으로 확장한다. 이 판의 8개 범주는 진단 데이터, 2개는 커뮤니티 설문을 활용한다.
-
 ## 실무 관점
-- OWASP Top 10:2025는 주요 위험을 공유하고 점검 우선순위를 정할 때 사용한다. 구현과 시험의 합격 기준이 필요하면 OWASP ASVS 5.0.0의 적용 요구사항을 선택한다. 발견한 결함은 CWE와 영향받는 기능까지 기록하면 원인과 재발 방지 범위를 추적하기 쉽다.
-- 정적 분석 도구(SAST)나 SCA(Software Composition Analysis) 도구를 CI 파이프라인에 넣을 때 이 목록을 기준으로 룰셋을 구성하는 경우가 많다. 특히 A03(공급망)은 `mvn dependency-check:check`(OWASP Dependency-Check Maven 플러그인), Snyk, Dependabot류 도구와 직결된다.
-- 흔한 실수: "OWASP Top 10만 막으면 안전하다"는 오해. Top 10은 발생 빈도·영향도가 큰 범주의 요약일 뿐이며, 비즈니스 로직 결함(가격 조작, 쿠폰 중복 사용 등)은 이 목록에 명시적으로 잡히지 않는 경우가 많다.
-- 2021 → 2025 Injection 순위 이동만으로 실제 공격 위험 감소나 ORM 보급의 인과 효과를 결론 내리지 않는다.
-- 팀 내 코드 리뷰 체크리스트나 신규 API 설계 리뷰 시 A01/A02/A05는 사실상 필수 점검 항목으로 삼는 것이 실무적으로 효율적이다.
+
+### 주문 조회에서 A01을 확인했다면 무엇을 시험할까?
+
+주문 42는 고객 가람의 주문이다. 이 API는 소유자만 읽게 하고 다른 고객에게는 주문 존재 여부를 공개하지 않는다고 정했다. ‘접근 통제 확인’이라는 항목을 다음처럼 판정 가능한 결과로 바꿀 수 있다.
+
+| 정상 자격 증명으로 조회한 사용자 | 이 API가 약속한 결과 |
+|---|---|
+| 주문 소유자 가람 | 200, 주문 42의 허용된 필드만 반환 |
+| 같은 역할을 가진 다른 고객 | 404, 응답에 주문 정보 없음 |
+
+두 고객이 모두 로그인했다는 사실로는 두 번째 행을 판정할 수 없다. 어떤 주문을 읽을 수 있는지 조건을 정하고, API의 응답과 저장소의 조회 범위를 함께 확인한다. [[RBAC와 ABAC 권한 모델]]
+
+다른 범주도 같은 방식으로 좁힌다. 배포물의 라이브러리를 조사한다면 [[의존성 취약점 관리|어떤 산출물과 버전을 검사했는지]]를 남기고, 예외 시 동작을 점검한다면 권한 확인 의존성이 응답하지 않을 때의 경로까지 정한다. OWASP ASVS 5.0.0에서 기능에 맞는 요구사항을 선택하고, 발견한 결함은 구체적인 약점 유형(CWE)과 영향을 받는 기능에 연결한다.
 
 ## 심화 Q&A
 
@@ -81,11 +88,11 @@ A. OWASP Top 10은 "범주(카테고리)" 단위 요약이고, 하나의 범주 
 A. 클라우드의 접근 정책, 서비스 기본값, 컨테이너·웹 서버 구성은 A02에 포함될 수 있다. IaC는 같은 오류를 반복 배포할 위험과 자동 검증으로 차단할 기회를 모두 제공한다. 다만 순위 변화만으로 클라우드 확산이 직접 원인이라고 확정하지 않으며 공식 진단 데이터의 범위와 결과를 구분해 읽는다.
 
 ## 관련 개념
-- [[SSRF와 아웃바운드 요청 검증]]
-- [[SQL Injection과 방어]]
-- [[XSS와 CSRF 방어]]
-- [[대칭키와 비대칭키 암호화]]
-- [[RBAC와 ABAC 권한 모델]]
+- [SSRF와 아웃바운드 요청 검증](SSRF와%20아웃바운드%20요청%20검증.md)
+- [SQL Injection과 방어](SQL%20Injection과%20방어.md)
+- [XSS와 CSRF 방어](XSS와%20CSRF%20방어.md)
+- [대칭키와 비대칭키 암호화](../암호화%20기초/대칭키와%20비대칭키%20암호화.md)
+- [RBAC와 ABAC 권한 모델](../인증과%20인가/RBAC와%20ABAC%20권한%20모델.md)
 
 ## 참고 자료
 

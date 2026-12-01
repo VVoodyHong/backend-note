@@ -24,37 +24,58 @@ Spring이 기본 제공하는 스코프는 다음과 같다.
 | application | ServletContext당 인스턴스 1개 | 웹 애플리케이션 컨텍스트 |
 | websocket | WebSocket 세션당 인스턴스 1개 | 웹소켓 컨텍스트 |
 
+### 같은 보고서 작업에서 몇 개의 객체를 쓰는가?
+
 ```java
 @Component
 @Scope("prototype")
 public class ReportGenerator {
-    public void generate() { /* 보고서 생성 로직 */ }
+    private String format = "기본";
+
+    public void prepare(String format) {
+        this.format = format;
+    }
+
+    public String generate() {
+        return format;
+    }
 }
 ```
 
-싱글톤 Bean이 프로토타입 Bean을 주입받는 경우가 문제의 핵심이다. 기본 의존성 주입은 해당 싱글톤 인스턴스 생성 시점에 한 번 일어나므로, 싱글톤 안에 주입된 프로토타입 참조는 그 최초 인스턴스에 고정되어 버린다. 이를 해결하는 방법이 스코프 프록시(scoped proxy)와 `ObjectProvider`다.
+프로토타입이 필요한 시점에 컨테이너 조회를 다시 하려면 `ObjectProvider`나 스코프 프록시(scoped proxy)를 쓴다. 두 방법은 아래처럼 대상 조회가 일어나는 시점이 다르다.
 
 아래는 각 방식으로 `ReportService.run()`을 두 번 호출할 때 쓰는 `ReportGenerator`다. R1과 R2는 서로 다른 인스턴스를 뜻하며, 두 열은 독립된 실행이다.
 
-| 시점 | 프로토타입을 직접 주입 | 아래 코드처럼 `ObjectProvider`를 주입 |
+| 시점 | 직접 주입 | 프로바이더 주입 |
 |---|---|---|
-| `ReportService` 생성 | R1을 생성하고 주입한다. | 프로바이더를 주입한다. |
-| 첫 `run()` | R1을 그대로 호출한다. | `getObject()`로 R1을 만든다. |
-| 두 번째 `run()` | 같은 R1을 호출한다. | `getObject()`로 새 R2를 만든다. |
+| 서비스 생성 | R1 생성·주입 | 프로바이더만 주입 |
+| 첫 실행 | R1 사용 | R1 생성·사용 |
+| 두 번째 실행 | 같은 R1 사용 | 새 R2 생성·사용 |
+
+프로바이더를 쓰는 열에서는 매 실행의 `getObject()`가 새 인스턴스를 요청한다.
+
+한 번의 보고서 작업이 `prepare("PDF")`로 형식을 지정한 뒤 `generate()`의 반환값을 읽는다. 두 메서드가 **같은 대상**을 사용해야 `"PDF"`가 반환된다.
+
+| 호출 순서 | 대상을 한 번 조회 | 프로토타입 스코프 프록시 |
+|---|---|---|
+| `prepare("PDF")` | R1에 PDF 저장 | R1에 PDF 저장 |
+| `generate()` | 같은 R1에서 `"PDF"` 반환 | 새 R2에서 초기값 `"기본"` 반환 |
+
+왼쪽은 아래처럼 `ObjectProvider`에서 실제 대상을 한 번 얻어 두는 방식이다. 오른쪽은 같은 프로토타입에 `proxyMode = ScopedProxyMode.TARGET_CLASS`를 지정해, 프록시가 각 메서드 호출 때 새 대상을 찾는 경우다. Framework 7.1.0에서 한 작업당 실제 대상은 왼쪽 1개, 오른쪽 2개였다.
 
 ```java
 @Component
 public class ReportService {
+    private final ObjectProvider<ReportGenerator> generators;
 
-    private final ObjectProvider<ReportGenerator> generatorProvider;
-
-    public ReportService(ObjectProvider<ReportGenerator> generatorProvider) {
-        this.generatorProvider = generatorProvider;
+    public ReportService(ObjectProvider<ReportGenerator> generators) {
+        this.generators = generators;
     }
 
-    public void run() {
-        ReportGenerator generator = generatorProvider.getObject(); // 호출 시점마다 새 인스턴스
-        generator.generate();
+    public String run() {
+        ReportGenerator report = generators.getObject();
+        report.prepare("PDF");
+        return report.generate();
     }
 }
 ```
@@ -63,21 +84,30 @@ Servlet의 request/session 스코프 Bean을 싱글톤에 주입할 때는 스�
 
 Framework 7.0.9·7.1.0의 Spring MVC `Callable`은 워커에서 요청 속성을 다시 연결한다. 초기 Servlet 디스패치에서 만든 request 스코프 빈의 소멸 콜백은 그 디스패치가 끝날 때 이미 실행될 수 있다. 같은 빈을 워커에서 조회할 수 있어도 빈이 보유한 자원의 수명은 별도로 관리한다. 일반 실행기에 전달하는 작업에는 필요한 값을 인자로 넘긴다.
 
-prototype을 스코프 프록시로 감싸면 프록시를 통해 위임하는 메서드 호출마다 새 대상이 생성된다. `setInput()` 다음 `generate()`가 같은 인스턴스를 사용할 것이라고 기대하면 상태가 이어지지 않는다. 여러 메서드를 한 작업의 같은 객체에 호출하려면 프록시 없는 prototype을 `ObjectProvider.getObject()`로 한 번 받아 지역 변수로 유지한다.
-
 ## 실무 관점
 
 - 일반적인 Controller·Service·Repository는 요청별 가변 상태를 보관하지 않는 무상태(stateless) singleton으로 설계하기 쉽다. 공유 캐시·연결 풀처럼 상태가 필요한 빈도 있으므로 상태의 소유권·동시성·수명을 따로 판단한다. singleton 스코프 자체가 스레드 안전성을 제공하지는 않는다.
-- 흔한 실수: 싱글톤 Service 안에 가변 인스턴스 필드를 두고 요청마다 값을 바꿔 쓰는 코드. 멀티스레드 환경에서 동시 요청이 들어오면 상태가 뒤섞이는 경쟁 상태(race condition) 버그로 이어진다. 요청별 상태가 필요하면 지역 변수나 request 스코프, 혹은 동기 Servlet 처리처럼 스레드 경계가 명확한 경우 `ThreadLocal`을 쓴다. 비동기·리액티브 흐름에는 자동 전파되지 않는다.
-- 프로토타입 인스턴스는 호출자가 사용을 마칠 때 정리한다. Spring 팩토리에서 얻은 인스턴스에 빈 정의의 소멸 절차를 적용해야 하면 `ConfigurableBeanFactory.destroyBean(beanName, instance)`로 호출한다. 팩토리가 종료될 때 프로토타입까지 자동으로 추적해 소멸시키지는 않는다. [[Bean 생명주기]]의 초기화·종료 콜백을 참고한다.
+- **동시 요청이 공유하는 필드** — 싱글톤 서비스의 가변 필드에 요청별 값을 저장하면 다음 요청이 값을 바꾸는 경쟁 상태(race condition)가 생길 수 있다. 요청별 값은 지역 변수나 요청 스코프로 전달한다. 동기 Servlet 처리처럼 스레드 경계가 분명할 때 쓰는 `ThreadLocal`은 비동기·리액티브 흐름에 자동 전파되지 않는다.
+- 프로토타입은 사용을 마친 호출자가 정리한다. 컨테이너의 소멸 절차까지 적용하려면 `ConfigurableBeanFactory`에서 `destroyBean(beanName, instance)`을 호출해 해당 인스턴스를 지정한다. [[Bean 생명주기]]
 - 스코프 프록시에는 대상 조회와 위임 비용이 있다. 클래스 기반 프록시는 CGLIB의 상속 제약 때문에 `final` 클래스와 `final` 메서드를 가로챌 수 없다. 인터페이스 기반 프록시는 구현 클래스가 final이어도 사용할 수 있지만 프록시 인터페이스에 노출된 메서드로 접근한다.
 - Servlet 스코프를 포함해 단독 검증한다면 `RequestContextHolder`에 테스트용 요청 속성을 바인딩하고 finally에서 해제하거나, Spring의 웹 테스트 지원을 사용한다. 객체의 비즈니스 로직만 검사하는 단위 테스트라면 객체를 직접 생성할 수 있다.
-- **선택적 조회와 후보 중복**: `ObjectProvider.getIfAvailable()`은 후보가 없을 때 null을 반환하지만, 후보가 여러 개이고 선택할 수 없으면 `NoUniqueBeanDefinitionException`을 던진다. 기본값 supplier도 이 모호성을 해결하지 않는다. `getIfUnique()`는 우선 후보가 없는 일반적인 중복에는 null을 반환하고, 하나만 `@Primary`라면 그 빈을 선택한다. 다만 Framework 7.0.9에서 같은 팩토리의 두 후보가 모두 Primary인 구성 오류는 `getIfUnique()`와 supplier형도 예외를 던진다. 선택적 조회를 모든 구성 오류를 기본값으로 바꾸는 기능으로 해석하지 않는다.
+- **선택적 조회** — `ObjectProvider`로 빈을 조회할 때 후보가 없으면 기본값을 줄 수 있다. 후보가 여러 개라면 우선순위를 보고 결정한다.
+
+  왼쪽 조회는 `getIfAvailable()`, 오른쪽 조회는 `getIfUnique()`다.
+
+  | 후보 | 사용 가능 조회 | 단일 후보 조회 |
+  |---|---|---|
+  | 없음 | `null` | `null` |
+  | 2개, 우선순위 같음 | 예외 | `null` |
+  | 하나만 `@Primary` | 해당 빈 | 해당 빈 |
+  | 둘 다 `@Primary` | 예외 | 예외 |
+
+  Framework 7.0.9에서 표의 예외는 `NoUniqueBeanDefinitionException`이었다. supplier를 넘겨도 후보 선택 중 발생한 예외는 그대로 전달된다.
 
 ## 심화 Q&A
 
 ### Q. 싱글톤 Service에 프로토타입 Repository를 필드로 직접 주입하면 왜 매번 새 인스턴스가 아니게 되는가?
-DI 컨테이너는 싱글톤 Bean을 초기화할 때 딱 한 번 의존성 그래프를 해석하고 주입을 완료한다. 이 시점에 프로토타입 Bean도 "그 순간 한 번" 생성되어 필드에 꽂히고, 이후 싱글톤 인스턴스가 재사용되는 한 그 필드 값도 그대로 재사용된다. 즉 프로토타입 스코프의 "매번 새로 생성"이라는 계약은 컨테이너에 새 인스턴스를 요청하는 시점에 성립하며, 싱글톤 생성 시 단 한 번 일어나는 필드 주입에는 적용되지 않는다. 매번 새 인스턴스가 필요하다면 `ObjectProvider`, `@Lookup` 메서드 주입, 또는 스코프 프록시로 조회 시점을 지연시켜야 한다.
+필드 주입은 그 싱글톤을 만들 때 한 번 일어난다. 위 표에서 싱글톤의 두 번째 `run()`도 R1을 쓰는 이유다. 호출마다 새 대상을 얻으려면 조회를 메서드 안으로 옮긴다. 그 작업의 여러 단계가 한 객체의 상태를 공유해야 하면 `getObject()`로 받은 대상을 지역 변수에 둔다.
 
 ### Q. `@Lookup` 메서드 주입과 `ObjectProvider` 중 어느 쪽을 선택해야 하는가?
 `@Lookup`은 컨테이너가 만드는 서브클래스에서 메서드를 오버라이드한다. 추상 메서드뿐 아니라 stub 구현도 사용할 수 있고 클래스·메서드는 final이면 안 된다. 팩토리 메서드인 `@Bean`으로 직접 반환한 인스턴스에는 이 메서드 주입을 적용할 수 없다. `ObjectProvider`는 조회 시점이 코드에 드러나고 `getIfAvailable()` 같은 선택적 조회를 지원하므로, 필요한 인스턴스를 작업 단위로 명확히 획득할 때 사용하기 편하다.
@@ -93,15 +123,16 @@ DI 컨테이너는 싱글톤 Bean을 초기화할 때 딱 한 번 의존성 그�
 
 ## 관련 개념
 
-- [[Bean 생명주기]]
-- [[ApplicationContext]]
-- [[순환 참조 문제]]
+- [Bean 생명주기](Bean%20생명주기.md)
+- [ApplicationContext](ApplicationContext.md)
+- [순환 참조 문제](순환%20참조%20문제.md)
 
 ## 참고 자료
 
 적용 범위: Spring Framework 7.0.9·7.1.0. request/session/application은 Servlet 웹 컨텍스트 기준.
 
 - [Bean Scopes](https://docs.spring.io/spring-framework/reference/core/beans/factory-scopes.html) — Bean 정의별 singleton·prototype 생명주기·웹 스코프·scoped proxy의 호출별 대상 조회.
+- [Bean Scopes — Framework 7.1.0](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/framework-docs/modules/ROOT/pages/core/beans/factory-scopes.adoc) — 프로토타입 스코프 프록시에서 메서드 호출별로 새 대상을 얻는 동작.
 - [ConfigurableBeanFactory 7.1.0 API](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/beans/factory/config/ConfigurableBeanFactory.html#destroyBean(java.lang.String,java.lang.Object)) — 팩토리에서 얻은 인스턴스의 명시적 소멸 처리.
 - [Lookup API](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/beans/factory/annotation/Lookup.html) — 메서드 주입의 구현과 final/@Bean 제한.
 - [ThreadLocal Java SE 25](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/ThreadLocal.html) — Java SE 25의 현재 스레드 값 교체·삭제 범위.

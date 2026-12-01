@@ -17,15 +17,11 @@ updated: 2026-12-01
 
 아래 `running` 예시에서 작업 스레드가 중단 신호를 확인하는 순서다.
 
-```mermaid
-sequenceDiagram
-    participant S as 중단을 요청하는 스레드
-    participant W as 작업 스레드
-    W->>W: running 읽기, true라면 계속 작업
-    S->>S: stop()에서 running = false 쓰기
-    Note over S,W: 이후 같은 volatile 변수에서 중단 신호를 확인
-    W->>W: running에서 false를 읽고 반복 종료
-```
+| 동작한 스레드 | 그 시점에 관찰할 수 있는 일 |
+|---|---|
+| 작업 스레드 | `true`를 읽고 한 회차를 시작한다. |
+| 중단 요청 스레드 | `requestStop()`이 `false`를 쓴다. 진행 중인 회차는 계속될 수 있다. |
+| 작업 스레드 | 다음 조건 검사에서 `false`를 읽고 루프를 끝낸다. |
 
 동기화 없이 공유 변수를 읽을 때는 JIT가 값을 레지스터에 유지하거나 명령을 재배치할 수 있다. 다른 스레드의 쓰기를 언제 관찰하는지는 JMM의 동기화 관계로 판단한다. `volatile`은 다음을 강제한다.
 
@@ -37,7 +33,7 @@ sequenceDiagram
 private volatile boolean running = true;
 
 // Thread A
-void stop() { running = false; }
+void requestStop() { running = false; }
 
 // Thread B
 void loop() {
@@ -47,7 +43,9 @@ void loop() {
 }
 ```
 
-이 예시에서 `running`이 `volatile`이 아니면 JIT 컴파일러가 `while (running)`을 `while (true)`로 최적화해버려(값이 바뀌지 않는다고 가정) Thread B가 영원히 루프를 빠져나오지 못하는 실제 장애가 발생할 수 있다.
+`작업 수행` 위치가 빈 큐의 `take()`에서 막힌 상태라면 `requestStop()`만으로 그 대기를 깨우지는 않는다. 큐에서 돌아와야 다음 조건 검사를 한다. 대기 자체를 중단해야 할 때의 `InterruptedException` 처리는 [[인터럽트와 작업 취소#인터럽트를 처리하는 위치]]에서 이어진다.
+
+`running`에서 `volatile`을 빼면 쓰기와 읽기 사이에 다른 동기화가 없는 이 코드에선 종료 신호가 관찰된다는 보장이 없다. 컴파일러가 반복문의 읽기를 밖으로 옮길 수도 있어, 테스트에서 루프가 종료됐더라도 같은 결과가 계속 보장되지는 않는다.
 
 반면 다음은 여전히 안전하지 않다.
 
@@ -56,7 +54,7 @@ private volatile int count = 0;
 void increment() { count++; } // read-modify-write, 원자적이지 않음
 ```
 
-`count++`은 "읽기 → 증가 → 쓰기" 세 단계로 이루어지므로 두 스레드가 동시에 실행하면 값 손실(lost update)이 발생한다. `volatile`은 가시성만 보장할 뿐 복합 연산의 원자성은 보장하지 않기 때문이다.
+두 스레드가 모두 `count`에서 `0`을 읽고 각자 `1`을 쓰면, 두 번 증가시켜도 최종값은 `1`이다. 한 스레드가 `1`을 쓴 뒤 다른 스레드가 읽으면 `2`가 된다. `volatile`은 각 읽기와 쓰기에 가시성·순서 보장을 제공하지만, 그 사이의 덧셈까지 한 연산으로 묶지는 않는다.
 
 ## 실무 관점
 - 플래그성 변수(종료 신호, 상태 전환 신호)처럼 "단순 읽기/쓰기"만 하는 경우에 `volatile`이 적합하다. 값 증가, 조건부 갱신처럼 read-modify-write가 필요하면 `AtomicInteger` 등 원자적 클래스나 락을 써야 한다.
@@ -90,7 +88,7 @@ void increment() { count++; } // read-modify-write, 원자적이지 않음
 `volatile` 플래그는 블로킹 없는 루프(polling loop)에서 협조적으로 종료 신호를 줄 때 직관적이고 가볍다. 하지만 스레드가 `sleep()`, `wait()`, I/O 등으로 블로킹되어 있으면 플래그를 아무리 바꿔도 다음 루프 검사 시점까지 반응하지 않는다. 이런 경우엔 `interrupt()`를 사용해 `InterruptedException`을 던지게 하거나 블로킹 API 자체가 인터럽트에 반응하도록 설계해야 종료 요청에 반응할 수 있다. 모든 블로킹 IO가 인터럽트를 지원하거나 즉시 종료된다고 가정하지 않는다.
 
 ### Q. `volatile` 필드를 가진 객체의 참조를 다른 스레드에 넘겼다고 해서 그 객체 내부의 모든 필드가 안전하게 보이는가?
-아니다. `volatile`은 해당 필드 자체의 읽기/쓰기에만 happens-before를 적용한다. 다만 객체 참조가 담긴 필드가 `volatile`이고, 그 객체가 완전히 생성된 이후(생성자 종료 후)에 그 참조를 `volatile` 필드에 대입했다면, 대입 시점의 happens-before 규칙 덕분에 그 객체의 필드들(대입 이전에 쓰인 것들)까지 함께 안전하게 공개된다. 하지만 참조를 넘긴 이후 그 객체의 내부 필드를 다시 변경한다면, 그 필드가 별도로 `volatile`이거나 다른 동기화 수단으로 보호되지 않는 한 가시성이 보장되지 않는다.
+완성한 객체의 참조를 `volatile` 필드에 쓰고 다른 스레드가 그 참조를 읽으면, 대입 전에 초기화한 필드 값도 공개된다. 같은 `volatile` 변수의 쓰기와 읽기가 그 앞의 쓰기까지 이어 준다. 참조 공개 뒤 내부 필드를 다시 바꾸는 작업에는 별도의 `volatile`이나 락 등 동기화가 필요할 수 있다.
 
 ### Q. CPU 캐시 일관성 프로토콜(MESI 등)이 있는데 왜 애플리케이션 코드에서 `volatile`이 따로 필요한가?
 A. 하드웨어의 캐시 일관성 프로토콜과 별개로, Java 코드는 JMM의 순서·가시성 계약을 따른다. `volatile` 쓰기는 동기화 순서상 같은 변수의 뒤따르는 읽기에 happens-before를 형성한다. JVM은 관찰 결과가 이 계약에 맞도록 컴파일러 최적화와 CPU 명령 배치를 조정한다. 실제 메모리 접근 경로는 CPU와 JVM 구현에 따라 달라진다.
@@ -99,16 +97,18 @@ A. 하드웨어의 캐시 일관성 프로토콜과 별개로, Java 코드는 JM
 A. 배열을 채운 뒤 volatile 참조에 대입하고, 소비자가 그 참조를 읽으면 대입 이전의 원소 초기화는 함께 공개된다. 그러나 이후의 `array[0] = value`는 일반 쓰기다. 초기 공개와 후속 변경을 구분하고, 원소를 계속 갱신하려면 원자적 배열이나 동일 락을 사용한다. 여러 원소를 묶은 스냅샷이 필요하면 배열을 복사해 새 참조를 공개한다.
 
 ### Q. `AtomicReference.compareAndSet`은 어떤 상태를 비교하는가?
-A. 현재 참조와 기대 참조를 `==`로 비교한다. 필드 값이 같은 별도 객체를 기대값으로 넘기면 실패한다. 다른 스레드가 참조를 `A → B → A`로 바꾸면 처음 읽은 `A`를 사용한 비교는 성공할 수 있다(ABA 문제). 중간 갱신 여부까지 확인해야 하면 갱신마다 버전 값을 바꾸는 규칙을 두고 `AtomicStampedReference`로 참조와 버전을 함께 비교한다.
+A. 현재 참조와 기대 참조를 `==`로 비교한다. 필드 값이 같은 별도 객체를 기대값으로 넘기면 실패한다. 다른 스레드가 참조를 `A → B → A`로 바꾸면 처음 읽은 `A`를 사용한 비교는 성공할 수 있다(ABA 문제).
+
+`AtomicStampedReference`에서 참조와 정수 버전을 함께 비교해도 버전을 정하는 쪽은 호출자다. `(A, 0) → (B, 1) → (A, 2)`로 갱신하면 처음 읽은 `(A, 0)`을 기대하는 CAS는 실패한다. 두 차례 모두 버전 0을 다시 쓰면 같은 CAS가 성공한다. [[StampedLock과 낙관적 읽기#Q. 낙관적 읽기가 다른 스레드를 전혀 블로킹하지 않는데도 데이터 일관성이 깨지지 않는 이유는?|쓰기 락 획득을 검증하는 stamp]]와는 용도가 다르다.
 
 ### Q. 루프 안에 sleep을 넣으면 일반 boolean 종료 플래그도 결국 보이는가?
 A. JLS 25 §17.3은 `sleep()`과 `yield()`에 동기화 효과가 없다고 명시한다. CPU를 양보하거나 시간을 충분히 기다려도 happens-before를 대신하지 못한다. volatile 또는 인터럽트 등 명시적인 종료 프로토콜을 사용한다.
 
 ## 관련 개념
-- [[synchronized와 Lock]]
-- [[ThreadLocal]]
-- [[데드락과 경쟁 상태]]
-- [[Java Memory Model과 happens-before]]
+- [synchronized와 Lock](synchronized와%20Lock.md)
+- [ThreadLocal](ThreadLocal.md)
+- [데드락과 경쟁 상태](데드락과%20경쟁%20상태.md)
+- [Java Memory Model과 happens-before](Java%20Memory%20Model과%20happens-before.md)
 
 ## 참고 자료
 

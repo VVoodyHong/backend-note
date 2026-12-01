@@ -10,7 +10,7 @@ updated: 2026-12-01
 ## 핵심 정의
 Spring AOT(Ahead-of-Time)는 애플리케이션이 시작할 때 수행할 빈 구성 분석 일부를 빌드 시점으로 옮긴다. 결과물은 컨텍스트 초기화 코드와 런타임 힌트(Runtime Hints)다. 이 초기화 코드는 JVM에서도 실행할 수 있다.
 
-GraalVM 네이티브 이미지(Native Image) 빌드는 도달 가능한 코드와 메타데이터를 분석해 대상 OS와 아키텍처용 실행 파일을 만든다. Spring Boot 4.1.1·Spring Framework 7.0.9를 기준으로 아래에서 AOT 생성, AOT를 사용한 JVM 실행, 네이티브 실행 파일 검증을 각 단계의 결과물로 구분한다.
+GraalVM 네이티브 이미지(Native Image) 빌드는 도달 가능한 코드와 메타데이터를 분석해 대상 OS와 아키텍처용 실행 파일을 만든다. Spring AOT가 만든 초기화 코드를 JVM에서 먼저 실행하고, 네이티브 바이너리는 실제 배포할 플랫폼에서 검증할 수 있다.
 
 ## 동작 원리 / 구조
 
@@ -31,11 +31,14 @@ GraalVM 네이티브 이미지의 폐쇄 세계 가정(Closed-world Assumption) 
 | 클래스패스와 빈 정의 집합 | AOT 처리 시 고정된 구성을 전제로 함 |
 | 이미 존재하는 빈이 읽는 URL·자격 증명 등의 값 | 그 값이 빈 선택에 관여하지 않는다면 런타임 외부 설정으로 제공 가능 |
 
-> [!example]- 빌드에서 true, 실행에서 false면 기능 빈은 남을까?
-> `app.feature-enabled=true`로 AOT 처리했다면 기능 빈의 등록 코드가 산출물에 들어 있다.
-> 이 산출물을 AOT 모드로 실행하면서 `false`를 전달해도 그 빈은 남는다.
+`app.feature-enabled=true`는 영수증 빈을 등록하는 조건이다. 별도 연결 빈은 생성자에서 `app.target`을 읽는다. 빌드할 때 조건은 `true`, 주소는 `build`였다. **같은 실행 JAR**에 `--app.feature-enabled=false --app.target=live`를 주면 어떻게 될까?
 
-런타임에 바꿀 플래그는 이미 만들어진 빈이 요청을 처리할 때 읽도록 설계할 수 있다. 비밀 값을 빌드 인수나 이미지에 포함할 이유는 없다.
+| JVM 실행 방식 | 영수증 빈 | 연결 빈이 읽은 주소 |
+|---|---|---|
+| 일반 실행 | 없음 | `live` |
+| AOT 생성 코드 사용 | 있음 | `live` |
+
+Boot 4.1.1·4.2.0에서 두 결과를 확인했다. 일반 실행은 시작할 때 등록 조건을 평가했고, AOT 실행은 빌드에서 생성한 빈 등록 코드를 사용했다. 연결 빈의 생성자에는 두 실행 모두 런타임 주소가 들어갔다. 요청마다 바뀌는 기능 플래그는 이미 등록한 빈이 읽도록 설계할 수 있다.
 
 ### 런타임 힌트
 
@@ -50,7 +53,20 @@ final class ReceiptHints implements RuntimeHintsRegistrar {
 }
 ```
 
-이 등록기를 필요한 구성 클래스에서 `@ImportRuntimeHints(ReceiptHints.class)`로 연결한다. 실제 리소스 파일도 빌드 입력에 있어야 한다. `RuntimeHintsPredicates`로 등록 결과를 검사할 수 있지만, 그 테스트만으로 모든 실행 경로의 힌트가 충분하다고 증명되지는 않는다.
+이 등록기는 필요한 설정에 `@ImportRuntimeHints(ReceiptHints.class)`로 연결한다. 예를 들어 클래스패스에는 `receipts/ko.txt`만 넣고 위 패턴을 등록했다. Framework 7.1.0에서 두 가지 질문의 답은 달랐다.
+
+| 조회한 리소스 | 힌트 패턴과 일치하는가? | 클래스패스에 파일이 있는가? |
+|---|---|---|
+| `receipts/ko.txt` | 예 | 예 |
+| `receipts/fr.txt` | 예 | 아니요 |
+
+힌트에 등록된 패턴 검사는 파일의 존재까지 확인하지 않는다. 아래 검사가 통과해도 프랑스어 영수증을 제공하려면 실제 파일을 빌드 입력에 넣고 대상 실행 파일에서 읽어 봐야 한다.
+
+```java
+RuntimeHintsPredicates.resource()
+    .forResource("receipts/fr.txt")
+    .test(hints);
+```
 
 ### JVM에서 먼저 확인
 
@@ -73,7 +89,7 @@ java -Dspring.aot.enabled=true -jar target/app.jar
 ## 심화 Q&A
 
 ### Q. AOT JVM 실행이 성공하면 네이티브 검증을 생략할 수 있는가?
-A. 아니다. 생성된 Spring 초기화 코드의 문제를 조기에 찾는 데 유용하지만, JVM에는 가능한 동적 접근이 네이티브에서는 힌트 부족으로 실패할 수 있다. 대상 네이티브 실행 파일로 주요 경로를 확인한다.
+A. JVM에서 AOT 초기화가 성공해도 리플렉션 등 동적 접근에 필요한 힌트가 빠져 있으면 네이티브 실행 파일에서 실패할 수 있다. JVM 실행으로는 생성한 Spring 초기화 코드를 먼저 점검하고, 주요 실행 경로는 대상 네이티브 실행 파일에서도 확인한다.
 
 ### Q. 환경마다 다른 DB URL 때문에 매번 다시 빌드해야 하는가?
 A. 빈 구성 자체가 같고 URL을 런타임에 읽는다면 보통 그럴 필요가 없다. 반면 프로파일·속성으로 JDBC/JPA 등 빈 집합 자체를 전환하려 하면 AOT 빌드 시 선택과 충돌한다. 연결 값과 빈 선택 조건을 구분한다.
@@ -82,20 +98,20 @@ A. 빈 구성 자체가 같고 URL을 런타임에 읽는다면 보통 그럴 �
 A. 누락 일부를 가릴 수 있지만 필요한 접근 범위를 설명하기 어렵고 포함 코드·메타데이터가 늘 수 있다. 사용 라이브러리의 지원 상태를 먼저 확인하고 실제 경로에 필요한 힌트를 등록·검증한다.
 
 ### Q. Java의 JVM AOT 캐시와 같은 기능인가?
-A. 아니다. Spring AOT는 프레임워크 빈 구성과 초기화 코드를 빌드 시 생성하는 기능이다. JVM의 클래스 로딩·링킹 관련 AOT 캐시는 별도 JVM 기능이다. 이름이 같아도 활성화 방법과 제한, 생성 산출물을 혼용하지 않는다.
+A. Spring AOT는 애플리케이션 빌드에서 빈 구성과 초기화 코드를 생성하고, JVM AOT 캐시는 JVM의 클래스 로딩·링킹을 앞당긴다. 이름이 같아도 활성화 방법과 제한, 생성 산출물을 혼용하지 않는다.
 
 ## 관련 개념
 
-- [[자동 구성 원리]]
-- [[Conditional과 조건부 빈]]
-- [[외부 설정과 ConfigurationProperties]]
-- [[ApplicationContext]]
-- [[애노테이션과 리플렉션]]
-- [[JIT 컴파일러]]
+- [자동 구성 원리](자동%20구성%20원리.md)
+- [Conditional과 조건부 빈](../설정과%20확장/Conditional과%20조건부%20빈.md)
+- [외부 설정과 ConfigurationProperties](../설정과%20확장/외부%20설정과%20ConfigurationProperties.md)
+- [ApplicationContext](../IoC와%20DI/ApplicationContext.md)
+- [애노테이션과 리플렉션](../../Java/언어%20핵심/애노테이션과%20리플렉션.md) — 네이티브 이미지에서 런타임에 클래스나 필드를 찾는 코드가 왜 별도 힌트를 요구하는지 살펴본다.
+- [JIT 컴파일러](../../Java/JVM과%20메모리%20관리/JIT%20컴파일러.md) — 같은 서비스의 첫 요청과 워밍업 뒤 요청을 JVM 실행과 비교할 때 참고한다.
 
 ## 참고 자료
 
 - [Introducing GraalVM Native Images — Boot 4.1.1](https://raw.githubusercontent.com/spring-projects/spring-boot/v4.1.1/documentation/spring-boot-docs/src/docs/antora/modules/reference/pages/packaging/native-image/introducing-graalvm-native-images.adoc) — 폐쇄 세계 가정과 Spring 생성 산출물.
 - [Ahead of Time Optimizations — Framework 7.0.9](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.0.9/framework-docs/modules/ROOT/pages/core/aot.adoc) — 빈 구성 고정·RuntimeHints API·AOT JVM 실행.
-- [Maven AOT plugin — Boot 4.1.1](https://raw.githubusercontent.com/spring-projects/spring-boot/v4.1.1/build-plugin/spring-boot-maven-plugin/src/docs/antora/modules/maven-plugin/pages/aot.adoc) — process-aot와 빌드 시 환경 설정.
+- [Maven AOT 처리 — Boot 4.2.0](https://raw.githubusercontent.com/spring-projects/spring-boot/v4.2.0/build-plugin/spring-boot-maven-plugin/src/docs/antora/modules/maven-plugin/pages/aot.adoc) — 빌드 환경의 조건 평가와 `process-aot` 실행 연결.
 - [Advanced Native Images Topics — Boot 4.1.1](https://raw.githubusercontent.com/spring-projects/spring-boot/v4.1.1/documentation/spring-boot-docs/src/docs/antora/modules/reference/pages/packaging/native-image/advanced-topics.adoc) — 실행 JAR의 플랫폼별 변환과 추적 기반 힌트 수집.

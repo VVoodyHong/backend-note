@@ -14,18 +14,26 @@ updated: 2026-12-01
 
 ## 동작 원리 / 구조
 
+### 주소 하나만 설정하면 어떤 값이 채워지는가?
+
+설정 파일에 주소 하나만 넣어 클라이언트 빈을 시작해 보자.
+
+```properties
+app.client.base-url=https://api.example.com
+```
+
+Boot 4.1.1과 4.2.0에서 [[#불변 설정 객체와 기동 시 검증|예제의 설정 record]]에 바인딩하면 주소는 입력한 URI, 연결 대기 시간은 2초, 최대 동시 요청 수는 32가 됐다. 여기에 `app.client.max-in-flight=0`만 더하면 검증 오류로 기동이 실패했다. 제약 검증에는 `spring-boot-starter-validation`이 필요하다.
+
 ### 설정값의 출처와 우선순위
 
 Boot 4.1.1에서 흔히 쓰는 운영 입력을 낮은 순서부터 요약하면 다음과 같다. JNDI·Servlet 초기화 값·테스트·Devtools 등 전체 목록은 공식 문서를 따른다.
 
-| 낮음 → 높음 | 입력 |
-|---|---|
-| 1 | `SpringApplication.setDefaultProperties(...)`로 제공한 기본값 |
-| 2 | Config Data: application.properties/yaml 및 import |
-| 3 | 운영체제 환경 변수 |
-| 4 | Java 시스템 프로퍼티(`-D...`) |
-| 5 | `SPRING_APPLICATION_JSON` |
-| 6 | 명령행 인자(`--...`, 명령행 바인딩 활성화 시) |
+1. `SpringApplication`의 `setDefaultProperties(...)`로 제공한 기본값
+2. Config Data에 해당하는 `application.properties`, YAML 및 import
+3. 운영체제 환경 변수
+4. `-D`로 전달한 Java 시스템 프로퍼티
+5. `SPRING_APPLICATION_JSON`
+6. 명령행 인자 `--…`(명령행 바인딩을 활성화한 경우)
 
 같은 위치의 `.properties`와 YAML이 함께 있으면 `.properties`가 우선한다. 기본 검색에서는 외부 설정 파일이 JAR 내부보다, 같은 위치 그룹에서는 프로파일별 파일이 일반 파일보다 우선한다. 같은 그룹의 여러 활성 프로파일이 같은 키를 설정하면 뒤에 나열한 프로파일의 값이 우선한다. import·location 그룹을 지정했다면 해당 규칙도 함께 적용한다.
 
@@ -39,9 +47,17 @@ Boot 4.1.1에서 흔히 쓰는 운영 입력을 낮은 순서부터 요약하면
 
 ### 불변 설정 객체와 기동 시 검증
 
-아래 예제는 Boot 4.1.1과 Jakarta Validation 구현체가 포함된 `spring-boot-starter-validation`을 전제로 한다. import는 `jakarta.validation.constraints.*`, `org.springframework.boot.context.properties.*`, `org.springframework.boot.context.properties.bind.DefaultValue`, `org.springframework.validation.annotation.Validated`를 사용한다.
-
 ```java
+import java.net.URI;
+import java.time.Duration;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotNull;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.context.properties.bind.DefaultValue;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.validation.annotation.Validated;
+
 @Validated
 @ConfigurationProperties("app.client")
 public record ClientProperties(
@@ -64,19 +80,17 @@ app:
     max-in-flight: 32
 ```
 
-예를 들어 YAML에 위 값 `2s`가 있고, 같은 키에 시스템 프로퍼티와 명령행 인자를 함께 지정했다고 하자.
-
-| 입력 | `app.client.connect-timeout` 값 |
-|---|---|
-| 위 YAML | `2s` |
-| `-Dapp.client.connect-timeout=3s` | `3s` |
-| `--app.client.connect-timeout=1s` | `1s` |
-
-명령행 속성이 활성화된 기본 구성이라면 `ClientProperties.connectTimeout()`에는 1초가 바인딩된다. HTTP 클라이언트까지 적용하는 코드는 이 바인딩 이후에 실행된다.
+위 YAML의 `2s`를 시스템 프로퍼티 `-Dapp.client.connect-timeout=3s`가 덮어쓴다. 이어 명령행 인자 `--app.client.connect-timeout=1s`가 우선하므로, 명령행 속성이 활성화된 기본 구성에서는 `ClientProperties.connectTimeout()`에 1초가 바인딩된다. HTTP 클라이언트까지 적용하는 코드는 이 바인딩 이후에 실행된다.
 
 단일 생성자나 일반 record는 생성자 바인딩(Constructor Binding)을 사용할 수 있다. 등록은 `@EnableConfigurationProperties` 또는 `@ConfigurationPropertiesScan`으로 한다. 같은 타입을 `@Component` 등 일반 빈 생성 경로로도 중복 등록하지 않는다. 일반 클래스의 생성자 매개변수 이름에는 `-parameters` 컴파일 설정을 확인한다.
 
-`@DefaultValue`는 설정 객체를 바인딩할 때 사용하는 기본값이며 `Environment`에 새 프로퍼티를 등록하지 않는다. 따라서 다른 빈의 `@Value`, placeholder, 조건 평가에서도 같은 기본값이 보인다고 가정하지 않는다.
+처음의 한 줄 입력으로 돌아가면 record의 `connectTimeout()`은 2초를 반환한다. 그 기본값이 실제 프로퍼티 소스에도 들어갔는지는 같은 컨텍스트에서 조회할 수 있다.
+
+```java
+environment.getProperty("app.client.connect-timeout"); // null
+```
+
+따라서 이 키의 존재를 요구하는 `@ConditionalOnProperty` 빈은 등록되지 않는다.
 
 ## 실무 관점
 
@@ -102,15 +116,17 @@ app:
 설정 바인딩 생성자는 프로퍼티 값을 받는 경계다. 다른 빈이 필요한 구성 로직은 설정 객체를 주입받는 별도 빈으로 옮긴다. 설정 객체가 인프라 초기화까지 수행하면 바인딩·검증·빈 생성 순서가 섞여 실패 원인을 찾기 어려워진다.
 
 ### Q. 설정 키 오타도 검증 애노테이션이 모두 잡아주는가?
-아니다. 기본 `ignoreUnknownFields=true`는 모르는 키를 허용하며, 필수 제약이 없거나 기본값이 있으면 의도와 다른 값으로 기동할 수 있다. 필요하면 해당 prefix에 `ignoreUnknownFields=false`를 사용하되 같은 prefix를 여러 타입이 나눠 쓰는 구성도 검토한다. 필수값 누락·오타·잘못된 단위·프로파일 덮어쓰기를 각각 시험한다.
+Boot 4.2.0의 기본 `ignoreUnknownFields=true`에서는 알 수 없는 설정 키를 건너뛰므로 검증 애노테이션만으로 키 오타를 찾을 수 없다. 예제에서 `base-url`을 올바르게 설정해도 `app.client.conect-timeout=1s`처럼 타임아웃 이름만 틀리면 `connectTimeout`의 기본값 **2초**가 남는다. 같은 접두사에 `ignoreUnknownFields=false`를 적용하면 미바인딩 키를 보고하며 기동이 실패한다.
+
+키를 올바르게 쓰고 값만 `app.client.connect-timeout=soon`으로 바꾸면 결과가 다르다. `Duration` 변환 자체가 실패하므로 기본 옵션에서도 기동이 실패한다. `@Min` 같은 값 검증, 알 수 없는 키 검사, 타입 변환은 각각 다른 오류를 다룬다.
 
 ## 관련 개념
 
-- [[ApplicationContext]]
-- [[Conditional과 조건부 빈]]
-- [[자동 구성 원리]]
-- [[Bean Validation]]
-- [[시크릿 관리]]
+- [ApplicationContext](../IoC와%20DI/ApplicationContext.md)
+- [Conditional과 조건부 빈](Conditional과%20조건부%20빈.md)
+- [자동 구성 원리](../Spring%20Boot%20내부%20동작/자동%20구성%20원리.md)
+- [Bean Validation](../Spring%20MVC/Bean%20Validation.md)
+- [시크릿 관리](../../인프라와%20운영/IaC와%20배포/시크릿%20관리.md)
 
 ## 참고 자료
 
@@ -119,7 +135,7 @@ app:
 - [ConfigurationProperties 4.1.1](https://raw.githubusercontent.com/spring-projects/spring-boot/v4.1.1/core/spring-boot/src/main/java/org/springframework/boot/context/properties/ConfigurationProperties.java) — prefix·ignoreUnknownFields와 바인딩 계약.
 - [Binder 4.1.1](https://raw.githubusercontent.com/spring-projects/spring-boot/v4.1.1/core/spring-boot/src/main/java/org/springframework/boot/context/properties/bind/Binder.java) — 여러 ConfigurationPropertySource에서 타입으로 바인딩.
 - [ConfigurationPropertyCaching 4.2.0](https://raw.githubusercontent.com/spring-projects/spring-boot/v4.2.0/core/spring-boot/src/main/java/org/springframework/boot/context/properties/source/ConfigurationPropertyCaching.java) — 소스별 캐시 활성화와 무효화.
-- [SpringIterableConfigurationPropertySource 4.2.0](https://raw.githubusercontent.com/spring-projects/spring-boot/v4.2.0/core/spring-boot/src/main/java/org/springframework/boot/context/properties/source/SpringIterableConfigurationPropertySource.java) — 가변 `MapPropertySource`에서 이름 매핑과 값 조회.
+- [Spring Boot 4.2.0 프로퍼티 소스 조회 구현](https://raw.githubusercontent.com/spring-projects/spring-boot/v4.2.0/core/spring-boot/src/main/java/org/springframework/boot/context/properties/source/SpringIterableConfigurationPropertySource.java) — 가변 `MapPropertySource`에서 이름 매핑과 값 조회.
 - [Boot 4.1.1 Validation](https://raw.githubusercontent.com/spring-projects/spring-boot/v4.1.1/documentation/spring-boot-docs/src/docs/antora/modules/reference/pages/io/validation.adoc) — Jakarta Validation 구현체와 검증 통합.
 - [Boot 4.1.1 Externalized Configuration](https://raw.githubusercontent.com/spring-projects/spring-boot/v4.1.1/documentation/spring-boot-docs/src/docs/antora/modules/reference/pages/features/external-config.adoc) — 설정 우선순위·파일 검색·생성자 바인딩·단위·검증, 컬렉션 병합·Map 키 보존과 JSON null 처리.
 - [Boot 4.2.0 Externalized Configuration](https://raw.githubusercontent.com/spring-projects/spring-boot/v4.2.0/documentation/spring-boot-docs/src/docs/antora/modules/reference/pages/features/external-config.adoc) — 상대 import·프로파일 변형·optional과 외부 wildcard.

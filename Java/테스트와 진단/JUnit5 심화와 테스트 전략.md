@@ -7,19 +7,21 @@ updated: 2026-12-01
 # JUnit5 심화와 테스트 전략
 
 ## 핵심 정의
-JUnit 5에서 Platform은 테스트를 발견하는 실행 인프라이고, Jupiter는 `@Test`로 작성한 테스트를 실행하는 모델과 엔진(test engine)이다. Vintage는 같은 Platform에서 JUnit 3과 4의 테스트를 실행하는 호환 엔진이다.
+Gradle에서 `@Test` 메서드를 돌리면 JUnit Platform이 등록된 엔진에 테스트 탐색·실행을 맡긴다. **Jupiter**는 JUnit 5 테스트를 작성하는 모델과 실행 엔진을 제공한다. 기존 JUnit 3·4 테스트를 같은 실행에서 다루는 호환 엔진은 **Vintage**다.
 
-세 역할을 나누어 빌드 도구는 공통 실행 계층을 쓰고, 테스트 코드는 필요한 엔진에 맞춰 작성할 수 있다. 확장 모델을 클래스당 하나의 runner를 선택하는 `@RunWith` 중심 구성에서 `Extension` 인터페이스 조합 방식으로 바꿔, 여러 확장을 동시에 조립할 수 있게 한 것이 JUnit 4 대비 가장 큰 구조적 변화다. 이 노트의 Jupiter 계약은 JUnit 5.13.4 User Guide를 기준으로 한다. JUnit 6.1.3(2026-08-07 릴리스)도 실행 Java 버전으로 17 이상을 요구한다. JUnit 6의 Jupiter·Platform·Vintage 구성은 이어지지만 Vintage는 폐기 예정(deprecated)이므로 레거시 테스트의 임시 이행 경로로 사용한다. 프로젝트에서는 Spring Boot·빌드 도구의 실제 BOM과 호환 버전을 확인해 적용한다.
+Jupiter는 클래스마다 runner를 하나 고르던 JUnit 4의 `@RunWith`와 달리 여러 확장(Extension)을 조합할 수 있다. 예를 들어 같은 테스트에서 목 객체 초기화와 Spring 컨텍스트 관리를 맡길 수 있다.
 
 ## 동작 원리 / 구조
 
 ### 아키텍처
 ```mermaid
 graph TD
-    L[Launcher API] --> P[JUnit Platform]
+    accTitle: 빌드 도구에서 실행한 테스트가 Jupiter와 Vintage로 전달되는 경로
+    accDescr: IDE나 빌드 도구가 Launcher를 호출하면 JUnit Platform이 엔진에 테스트 발견과 실행을 맡긴다. Jupiter는 Jupiter 테스트를, Vintage는 JUnit 3·4 테스트를 실행한다.
+    L["테스트 실행 요청 · Launcher"] --> P["JUnit Platform"]
     P --> J[Jupiter Engine]
     P --> V[Vintage Engine]
-    J --> E1[JUnit 5 테스트]
+    J --> E1["Jupiter 테스트"]
     V --> E2["레거시 JUnit 3/4 테스트"]
     IDE[IDE/Gradle/Maven] --> L
 ```
@@ -28,29 +30,37 @@ IDE나 빌드 도구는 Launcher API 하나만 알면 되고, Platform이 등록
 ### 확장 모델(Extension Model)
 `@ExtendWith`로 등록하는 `Extension`은 목적별 인터페이스로 세분화되어 있다.
 
-| 인터페이스 | 시점 | 용도 |
-|---|---|---|
-| `BeforeAllCallback` / `AfterAllCallback` | 클래스 단위 | 컨테이너 자원 시작/종료 |
-| `BeforeEachCallback` / `AfterEachCallback` | 메서드 단위 | 상태 초기화/정리 |
-| `ParameterResolver` | 메서드 인자 주입 시 | 테스트 메서드 파라미터 동적 주입 |
-| `TestInstancePostProcessor` | 인스턴스 생성 직후 | 필드 주입, 프록시 설정 |
-| `ExecutionCondition` | 실행 전 | 조건부 스킵(`@EnabledIf` 등) |
+| 확장 API | 언제 무엇을 하는가 |
+|---|---|
+| `BeforeAllCallback` | 클래스 시작 전 공유 자원 열기 |
+| `AfterAllCallback` | 클래스 종료 뒤 자원 닫기 |
+| `BeforeEachCallback` | 개별 테스트 호출 전 상태 준비 |
+| `AfterEachCallback` | 호출 뒤 상태 정리 |
+| `ParameterResolver` | 생성자·메서드 인자의 값 공급 |
+| `TestInstancePostProcessor` | 인스턴스 생성 뒤 필드 주입 등 처리 |
+| `ExecutionCondition` | 테스트·컨테이너 실행 여부 판단 |
+
+아래의 동적 테스트 예제에서는 준비·정리 콜백이 팩토리 호출을 감싼다. 팩토리가 반환한 개별 테스트마다 다시 호출되지는 않는다.
 
 클래스/메서드의 `@ExtendWith` 목록 순서와 상속 규칙에 따라 확장이 등록되며, `@RegisterExtension` 필드로 프로그래밍 방식 등록도 가능하다. Spring의 `SpringExtension`, Testcontainers의 `@Testcontainers` 지원도 이 모델 위에 구현되어 있다.
 
 ### 테스트 생명주기(Lifecycle)
 ```java
-@TestInstance(TestInstance.Lifecycle.PER_METHOD) // 기본값
+@TestInstance(TestInstance.Lifecycle.PER_METHOD)
 class OrderServiceTest {
-    @BeforeEach void setUp() { /* 매 테스트마다 새 인스턴스 */ }
-}
+    int calls;
 
-@TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class SharedOrderServiceTest {
-    @BeforeAll void setUpOnce() { /* static 없이도 1회 실행 가능 */ }
+    @ParameterizedTest
+    @ValueSource(strings = {"A", "B"})
+    void eachRequestStartsFresh(String id) {
+        assertEquals(1, ++calls, id);
+    }
 }
 ```
-`PER_METHOD`(기본값)는 테스트 메서드마다 새 인스턴스를 생성해 인스턴스 필드의 공유를 줄인다. static 필드나 외부 DB 같은 상태까지 격리하는 것은 아니다. `PER_CLASS`는 인스턴스를 공유해 `@BeforeAll`을 non-static으로 쓸 수 있게 하지만, 필드에 상태를 저장하면 테스트 간 오염이 생길 수 있다.
+
+Jupiter 기본 설정에서는 A와 B가 각각 새 테스트 인스턴스를 받는다. 두 호출 모두 자기 필드에서 0을 읽고 이를 1로 늘려 통과한다. 순차 실행에서 애노테이션만 `PER_CLASS`로 바꾸면 같은 인스턴스를 써서 두 번째 호출은 2를 읽고 실패한다. `@BeforeEach`에서 `calls = 0`으로 초기화하면 다시 둘 다 통과한다.
+
+`PER_CLASS`에서는 `@BeforeAll`을 인스턴스 메서드로 선언할 수 있다. `PER_METHOD`로 바꿔도 static 필드나 외부 DB까지 격리되지는 않는다. 테스트 인스턴스를 새로 만들었는데 감사 행이 남는다면, [[Spring 테스트 트랜잭션과 커밋 검증#테스트와 서비스가 공유하는 경계|서비스가 참여한 트랜잭션]]까지 확인한다.
 
 ### 파라미터화·동적 테스트
 ```java
@@ -66,16 +76,28 @@ Stream<DynamicTest> dynamicPricingTests() {
         .map(p -> DynamicTest.dynamicTest("price=" + p, () -> assertTrue(p > 0)));
 }
 ```
-`@ParameterizedTest`도 `@MethodSource`·`@ArgumentsSource` 등으로 런타임에 입력을 생성한다. 차이는 파라미터화 테스트가 같은 테스트 메서드를 인자별로 호출하는 반면 `@TestFactory`는 실행할 테스트 자체를 동적으로 만든다는 점이다. 파라미터화 호출마다 BeforeEach/AfterEach가 적용되지만, 개별 DynamicTest에는 적용되지 않고 factory 메서드를 둘러싸고 한 번 적용된다.
+`@ParameterizedTest`도 `@MethodSource`·`@ArgumentsSource` 등으로 런타임에 입력을 생성한다. 차이는 파라미터화 테스트가 같은 테스트 메서드를 인자별로 호출하는 반면 `@TestFactory`는 실행할 테스트 자체를 동적으로 만든다는 점이다. 위 예제에서 실행이 정상적으로 끝났다면 각 방식의 생명주기 호출 횟수는 다음과 같다.
+
+| 사례 | 테스트 실행 | 준비·정리 호출 |
+|---|---:|---|
+| `sum()`에 CSV 2행 | 2회 | 각 행을 감싸므로 각각 2회 |
+| 팩토리가 동적 테스트 3개 생성 | 3회 | 팩토리 호출을 감싸므로 각각 1회 |
 
 ## 실무 관점
 - `PER_CLASS`는 테스트 인스턴스를 공유하며, `@BeforeEach`의 초기화를 자동으로 1회로 바꾸지는 않는다. 공통 초기화는 `@BeforeAll` 등 실제 자원 생명주기에 맞는 경계로 옮긴다. Testcontainers 2.0.5의 Jupiter 확장은 static `@Container`를 클래스 단위로 공유하고 인스턴스 필드는 테스트 메서드마다 시작·종료하므로, PER_CLASS만 바꿔 기동 횟수가 줄어든다고 가정하지 않는다. 공유된 가변 필드는 테스트 오염을 만들 수 있으므로 자원 공유와 테스트 상태 격리를 구분한다.
 - `@Tag("unit")`, `@Tag("integration")`로 태깅해 Maven Surefire의 `groups` 설정(예: `-Dgroups=unit`)이나 Gradle `useJUnitPlatform { includeTags("unit") }`로 필터링하면, 빠른 단위 테스트와 느린 통합 테스트를 파이프라인 단계별로 분리할 수 있다.
-- 병렬 기능(`junit.jupiter.execution.parallel.enabled=true`)과 `CONCURRENT` 실행 모드를 둘 다 적용한다. 기본 모드는 `same_thread`다. `PER_CLASS`나 `MethodOrderer`를 사용한 클래스의 메서드를 병렬 실행하려면 전역 기본 모드 외에 `@Execution(CONCURRENT)`를 명시한다. static 필드·싱글턴 목(mock)·공유 스키마 같은 상태에는 `@ResourceLock`으로 충돌을 표현한다. 같은 이름의 `READ`는 동시에 실행될 수 있고 `READ_WRITE`는 다른 접근과 겹치지 않는다. 메서드에 선언한 잠금은 `@BeforeEach` 이전부터 `@AfterEach` 이후까지 적용된다.
+- 병렬 기능을 켜고 실행 모드를 `CONCURRENT`로 지정해야 테스트가 동시에 실행될 수 있다. 기본 모드는 `same_thread`다. `PER_CLASS`나 `MethodOrderer`를 쓴 클래스에서 메서드끼리 병렬 실행하려면 `@Execution(CONCURRENT)`를 명시한다. 정적 필드·공유 스키마에 붙인 같은 이름의 `@ResourceLock`은 읽기끼리(`READ`)는 함께 허용하고 쓰기(`READ_WRITE`)와의 중첩은 막는다. 메서드의 잠금은 `@BeforeEach` 이전부터 `@AfterEach` 이후까지 유지한다.
 - 흔한 실수: Vintage 엔진에 의존해 JUnit 4 스타일(`@Before`, `@RunWith(SpringRunner.class)`)과 JUnit 5 스타일을 섞어 쓰다가 확장 동작이 기대와 다르게 나오는 경우. 신규 코드는 Jupiter 확장(`@ExtendWith(SpringExtension.class)` 또는 `@SpringBootTest`)으로 통일한다.
-- 튜닝 포인트: `junit-platform.properties`에 `junit.jupiter.testinstance.lifecycle.default=per_class`처럼 프로젝트 전역 기본값을 지정할 수 있지만, 팀 컨벤션 없이 전역 변경하면 기존 테스트의 격리 가정이 깨질 수 있어 신중해야 한다.
+`junit-platform.properties`에서 아래 두 설정은 독립적이다. 첫 줄은 병렬 실행 기능을 켜고, 둘째 줄은 인스턴스 수명을 클래스 단위로 바꾼다. 둘째 설정을 전역에 적용하기 전에는 기존 테스트가 메서드마다 새 인스턴스를 가정하는지 확인한다.
+
+```properties
+junit.jupiter.execution.parallel.enabled=true
+junit.jupiter.testinstance.lifecycle.default=per_class
+```
 
 ### JDK 27에서 콘솔 실행기 사용
+
+이 노트의 Jupiter 계약은 JUnit 5.13.4 기준이다. JUnit 6.1.3은 실행 JDK 17 이상을 요구하며 Vintage를 폐기 예정으로 표시한다. JUnit 버전을 바꿀 때는 빌드 도구와 Spring Boot BOM이 정하는 버전을 함께 확인한다.
 
 JDK 27에서 `--illegal-final-field-mutation=deny`를 적용한 경우, JUnit 5.13.4에 해당하는 Platform Console Standalone 1.13.4의 `execute`가 명령행 옵션을 읽으면서 `IllegalAccessException`으로 실패할 수 있다. JUnit 6.1.3의 ConsoleLauncher는 이 `final` 필드 변경을 제거했다. 실행기 초기화 단계에서 실패하면 테스트 본문보다 JVM 옵션과 실제 콘솔 실행기 버전을 먼저 확인한다.
 
@@ -104,10 +126,10 @@ A. JUnit 4 `TestRule`은 테스트 실행을 나타내는 Statement를 감싸는
 A. BDD 스타일로 상황(context)별 테스트를 그룹화하는 데는 유용하지만, 중첩이 깊어지면 `@BeforeEach`가 계층마다 누적 실행되어 실제 실행 흐름을 추적하기 어려워지고, 실패 리포트의 계층 구조가 복잡해 CI 로그에서 원인 파악이 느려진다. 2단계 이상 중첩은 지양하고, 공통 설정은 별도 헬퍼 메서드나 확장으로 뽑아내는 편이 낫다.
 
 ## 관련 개념
-- [[Mockito 활용법]]
-- [[MockMvc]]
-- [[단위 테스트와 통합 테스트 경계]]
-- [[TestContainers]]
+- [Mockito 활용법](Mockito%20활용법.md)
+- [MockMvc](../../Spring/테스트%20전략/MockMvc.md)
+- [단위 테스트와 통합 테스트 경계](../../Spring/테스트%20전략/단위%20테스트와%20통합%20테스트%20경계.md)
+- [TestContainers](../../Spring/테스트%20전략/TestContainers.md)
 
 ## 참고 자료
 

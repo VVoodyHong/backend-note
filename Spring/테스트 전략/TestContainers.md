@@ -15,25 +15,40 @@ JUnit 5의 `@Testcontainers` 확장은 컨테이너 시작과 종료를 테스�
 ## 동작 원리 / 구조
 
 ### 기본 흐름
+아래는 JUnit 확장이 클래스의 `static @Container`를 관리하고 Boot의 `@ServiceConnection`이 DB 접속 정보를 공급하는 예다.
+
 ```mermaid
 sequenceDiagram
-    participant J as JUnit 5 확장
-    participant T as Testcontainers
+    accTitle: 클래스 테스트에서 DB 컨테이너를 쓰는 순서
+    accDescr: JUnit 확장이 컨테이너 시작을 요청하고 Docker가 실행 정보를 돌려준다. Boot 테스트 컨텍스트는 ServiceConnection에서 얻은 ConnectionDetails를 JDBC 설정에 쓴다. 클래스 테스트가 끝나면 JUnit 확장이 컨테이너를 정리한다.
+    participant J as JUnit
+    participant T as 컨테이너 도구
     participant D as Docker
-    participant B as Spring Boot 테스트 컨텍스트
-    J->>T: 클래스의 static @Container 시작
-    T->>D: 이미지 확인 및 컨테이너 시작
-    D-->>T: 노출 포트 등 실행 정보
-    B->>T: @ServiceConnection 대상의 접속 정보 조회
-    B->>B: ConnectionDetails 등록 → JDBC 자동 구성에서 사용
-    Note over J,B: 테스트가 DataSource로 컨테이너의 DB에 연결
-    J->>T: 테스트 클래스 완료 후 컨테이너 정지
-    T->>D: 해당 컨테이너 정리
+    participant B as Boot 테스트
+    J->>T: 클래스 컨테이너 시작
+    T->>D: 이미지 확인 · 실행
+    D-->>T: 노출 포트 반환
+    B->>T: 접속 정보 조회
+    B->>B: JDBC 연결 설정
+    Note over B: DataSource가 DB 연결
+    J->>T: 클래스 종료 · 정지 요청
+    T->>D: 컨테이너 정리
 ```
+
+Boot는 `ConnectionDetails`를 등록하고 JDBC 자동 구성에서 사용한다. 테스트 클래스가 끝나면 확장이 컨테이너의 종료를 요청한다.
 
 ### 연결 확인 예시 (Boot 4.1 + Testcontainers 2.x)
 
-Boot의 JDBC 자동 구성, PostgreSQL 드라이버, `spring-boot-testcontainers`, Testcontainers PostgreSQL/JUnit Jupiter 모듈이 필요하다. 아래는 연결 smoke test이며 실제 저장소 검증에는 쿼리·제약·트랜잭션 assertion을 추가한다.
+이 테스트가 보내는 SQL은 한 줄이다.
+
+```sql
+SELECT version();
+```
+
+첫 번째 열의 문자열이 `PostgreSQL`로 시작하면 테스트 JVM의 `JdbcTemplate`이 실제 PostgreSQL 서버에 연결해 쿼리를 실행한 것이다. 스키마 마이그레이션이나 업무 제약까지 확인하려면 그 조건을 사용하는 쿼리가 추가로 필요하다.
+
+아래 연결에는 Boot의 JDBC 자동 구성과 PostgreSQL 드라이버, `spring-boot-testcontainers`, Testcontainers의 PostgreSQL·JUnit Jupiter 모듈이 필요하다.
+
 ```java
 @Testcontainers
 @SpringBootTest
@@ -77,20 +92,24 @@ JUnit 확장의 static @Container는 해당 테스트 클래스의 메서드 사
 ## 실무 관점
 - 언제 쓰는가: DB 방언에 민감한 쿼리(네이티브 쿼리, 특정 함수), 메시지 브로커 연동, 외부 시스템의 실제 프로토콜 동작을 검증해야 할 때. 반대로 순수 도메인 로직 검증에는 오버스펙이다.
 - 트레이드오프: 호환 컨테이너 런타임과 이미지 접근이 필요하다. 로컬 Docker Desktop뿐 아니라 설정한 원격 Docker 환경·Testcontainers Cloud 등도 사용할 수 있다. CI에서 반드시 DinD나 호스트 소켓 마운트만 써야 하는 것은 아니며 팀 런타임·네트워크·권한 정책에 맞춘다.
-- 흔한 실수: 컨테이너를 인스턴스 필드(`static`이 아닌)로 선언해 테스트 메서드마다 매번 새 컨테이너를 기동하는 경우. 테스트 스위트 실행 시간이 선형으로 늘어난다.
-- 흔한 실수: CI에서 이미지 캐시가 없어 매 빌드마다 이미지를 새로 pull하면서 파이프라인이 느려지는 경우. CI 러너에 이미지 레이어 캐시를 구성하거나 사내 레지스트리 미러를 사용해 완화한다.
+- **메서드마다 기동되는 컨테이너** — JUnit 확장에서 인스턴스 필드로 선언한 컨테이너는 테스트 메서드마다 시작한다. 테스트가 늘면 기동 시간도 누적된다.
+- **CI의 이미지 다운로드** — 매 빌드에서 이미지를 다시 받는다면 러너의 이미지 레이어 캐시나 사내 레지스트리 미러를 확인한다.
 - 기동 실패는 pull 인증·네트워크·플랫폼 이미지·로그·CPU/메모리 제한을 먼저 확인한다. 프로세스 실행이나 포트 listen만으로 애플리케이션 준비가 끝났다고 볼 수 없으므로 실제 health check·로그·프로토콜에 맞는 WaitStrategy를 사용한다. 원인 확인 없이 timeout만 늘리지 않는다.
 - 튜닝 포인트: 컨텍스트 캐시보다 컨테이너가 먼저 정지하면 다음 클래스가 종료된 DB 주소를 재사용할 수 있다. 공통 베이스 클래스뿐 아니라 수명 관리 주체까지 통일하고, 테스트별 데이터 정리와 병렬 실행의 격리를 검증한다.
 - **병렬 실행의 지원 범위**: Testcontainers 2.0.5의 JUnit Jupiter 확장은 순차 테스트 실행만 검증하며 병렬 테스트 실행은 지원하지 않는다고 명시한다. `static @Container` 공유와 데이터 정리만으로 확장의 병렬 안전성까지 보장하지 않는다. 해당 확장을 쓰는 테스트는 순차 실행하고, CI 작업을 나눠 병렬화할 때도 각 작업의 컨테이너·DB·포트·외부 리소스를 격리한다.
-- Testcontainers 2.x는 개별 컨테이너 클래스를 모듈별 새 패키지(예: `org.testcontainers.postgresql.PostgreSQLContainer`)로 재정리하면서 기존 `org.testcontainers.containers.*` 클래스들을 deprecated 처리하는 큰 API 변경을 포함한다. 다만 Testcontainers 코어 자체는 여전히 JUnit 4 연동(`@Rule` 기반)을 지원하므로, 1.x에서 업그레이드할 때는 "JUnit 4 제거"가 아니라 패키지/클래스 경로 변경 위주로 마이그레이션 가이드를 확인해야 한다.
+- Testcontainers 2.x에서는 PostgreSQL 같은 개별 컨테이너 클래스가 모듈별 패키지로 옮겨졌다. 기존 `org.testcontainers.containers` 패키지의 해당 클래스들은 폐기 예정이다. 2.x 코어에서도 JUnit 4의 `@Rule` 연동은 사용할 수 있다. PostgreSQL의 새 import는 다음과 같다.
+
+  ```java
+  import org.testcontainers.postgresql.PostgreSQLContainer;
+  ```
 
 ## 심화 Q&A
 
 ### Q. Testcontainers 대신 H2 같은 인메모리 DB를 쓰면 안 되는 이유는 구체적으로 무엇인가?
-A. H2는 PostgreSQL/MySQL 호환 모드를 제공하지만 완벽한 방언 호환은 아니다. 특정 함수(예: `JSONB` 연산, 윈도우 함수 세부 동작, 락 힌트), 제약조건 처리 방식, 트랜잭션 격리 수준의 미묘한 차이 때문에 H2에서는 통과하는 쿼리가 실제 PostgreSQL에서 문법 오류나 다른 결과를 낼 수 있다. Testcontainers는 같은 엔진을 사용해 이런 차이를 줄이지만 버전·확장·설정·네트워크·복제 토폴로지까지 자동으로 운영과 같아지는 것은 아니다. 다만 그만큼 기동 비용이 있으므로 모든 테스트에 적용하기보다 리포지토리/쿼리 검증 계층에 집중하는 것이 합리적이다.
+A. H2의 호환 모드와 실제 엔진은 `JSONB` 연산, 락 힌트, 제약 처리, 격리 수준에서 결과가 다를 수 있다. 리포지토리에서 이 계약을 검증하려면 Testcontainers로 PostgreSQL 등 해당 엔진을 실행한다. 운영 동작을 재현하려면 엔진 버전 외에 확장·설정·네트워크·복제 구성도 맞춰야 한다. 기동 비용을 고려해 실제 엔진이 필요한 테스트에 적용한다.
 
 ### Q. 여러 테스트 클래스가 컨테이너를 공유할 때 테스트 간 데이터 격리는 어떻게 보장하는가?
-A. 컨테이너 공유와 데이터 격리는 별개다. 같은 스레드의 테스트 관리 트랜잭션에 참여한 DB 작업은 롤백할 수 있지만, 실제 HTTP 서버 스레드·비동기 작업·메시지 발행·REQUIRES_NEW 커밋까지 되돌리지는 못한다. 필요하면 테스트별 스키마, 명시적 정리 SQL, 독립 컨테이너를 사용하고 병렬 테스트가 서로의 데이터를 삭제하지 않도록 한다.
+A. 같은 DB에 테스트 A와 B가 각자 준비한 주문이 커밋돼 있다고 하자. A의 정리 SQL이 `DELETE FROM orders`라면 B가 곧 조회할 행까지 지운다. 주문 키를 테스트별로 발급해 해당 키만 삭제하거나, 스키마 또는 컨테이너를 분리해 정리 범위를 나눈다. 실제 HTTP 요청이나 `REQUIRES_NEW`에서 커밋된 행은 테스트가 끝나도 남을 수 있다. [[Spring 테스트 트랜잭션과 커밋 검증]]에서 스레드와 트랜잭션별 결과를 비교한다.
 
 ### Q. CI 환경에서 Docker 소켓 접근이 제한된 경우(예: 보안 정책상 DinD 금지) 대안은 무엇인가?
 A. Testcontainers Cloud 같은 원격 Docker 실행 서비스를 사용하거나, CI 벤더가 제공하는 Docker-enabled 러너를 사용하는 방법이 있다. 근본적으로 Docker 실행 환경이 전혀 불가능하다면 해당 통합 테스트 계층은 별도의 스테이징 환경 검증이나 계약 테스트로 대체하는 절충이 필요하다.
@@ -99,17 +118,32 @@ A. Testcontainers Cloud 같은 원격 Docker 실행 서비스를 사용하거나
 A. 있다. `name`은 커스텀 이미지가 어떤 서비스인지 식별할 힌트이지 팩토리 빈 이름을 직접 지정하는 속성이 아니다. 지원되는 ConnectionDetails로 표준 접속 정보를 제공하고, 지원되지 않는 인증·추가 속성은 DynamicPropertySource나 커스텀 팩토리로 보완한다. 같은 접속 정보를 중복 설정하면 ConnectionDetails 우선순위 때문에 프로퍼티가 기대대로 적용되지 않을 수 있다.
 
 ### Q. 하위 테스트에서 컨테이너 주소가 바뀌었는데 클라이언트가 이전 주소를 쓰는 이유는?
-A. `@DynamicPropertySource`는 `Environment`가 값을 조회할 때 `Supplier`를 호출한다. Framework 7.0.9·7.1.0에서 컨텍스트 캐시에는 등록 메서드 집합이 반영된다. 같은 메서드를 상속한 테스트들이 컨텍스트를 재사용하면 `Environment`는 새 주소를 읽어도 기존 싱글턴 연결 빈은 초기화 때 받은 주소를 유지한다. 주소가 테스트 클래스마다 달라지면 `@DirtiesContext`로 해당 컨텍스트를 새로 만들거나, 컨테이너와 컨텍스트의 수명을 맞춰 캐시를 공유하는 기간 동안 주소를 유지한다.
+A. 예를 들어 첫 테스트의 DB가 49153번, 다음 테스트의 DB가 49154번 포트에서 시작됐다고 하자. Framework 7.0.9·7.1.0은 `@DynamicPropertySource` 등록 메서드 집합을 컨텍스트 캐시 키에 반영한다. 두 테스트가 같은 등록 메서드를 상속해 컨텍스트까지 재사용하면 두 곳의 값이 갈릴 수 있다.
+
+- `Environment`가 속성을 다시 읽을 때는 supplier가 현재 주소인 49154를 반환한다.
+- 첫 번째 컨텍스트를 만들 때 주소를 복사한 싱글턴 클라이언트에는 49153이 남는다.
+
+연결 대상을 교체하려면 `@DirtiesContext`로 컨텍스트를 새로 만들거나, 컨텍스트가 재사용되는 동안 같은 컨테이너를 유지한다.
 
 ### Q. 컨테이너 기동 시간이 테스트 스위트 전체 시간의 병목이 될 때 어떤 순서로 최적화하는가?
 A. 먼저 pull·start·애플리케이션 컨텍스트·테스트 본문 시간을 나눠 측정한다. 같은 클래스 안의 static 공유, 여러 클래스의 컨텍스트/컨테이너 수명 정렬, 이미지 캐시를 적용한다. 실행 간 reuse는 로컬에서 데이터 초기화까지 설계한 후 검토한다. 단순히 베이스 클래스로 옮겼다고 중복 기동이 사라졌다고 가정하지 않는다.
 
 ### Q. Testcontainers가 실행 환경(로컬 Docker Desktop vs CI Docker 데몬)에 따라 다르게 동작할 수 있는 지점은 어디인가?
-A. 대표적으로 포트 바인딩과 호스트 접근 방식이다. Docker Desktop 환경(macOS/Windows)은 컨테이너 네트워킹을 가상화 계층 위에서 처리하므로 `host.docker.internal` 같은 특수 호스트명이 필요할 수 있는 반면, 리눅스 기반 CI 러너는 브리지 네트워크로 직접 접근 가능한 경우가 많다. Testcontainers는 대부분 이 차이를 추상화해주지만, 커스텀 네트워크 설정이나 컨테이너 간 통신(예: 애플리케이션 컨테이너에서 DB 컨테이너 접근)을 직접 구성할 때는 환경별 차이를 염두에 둬야 한다.
+어느 프로세스가 연결을 시작하는지부터 확인한다. PostgreSQL은 컨테이너 안의 5432번에서 대기하고, Docker가 이 포트를 호스트의 49153번에 공개했다고 하자. 49153은 이 실행에서 배정된 예시 값이다.
+
+| 요청을 보내는 쪽 | 목적지 |
+|---|---|
+| 테스트 JVM | Docker 호스트의 49153번 |
+| 같은 Docker 네트워크의 앱 | DB 별칭 `db`의 5432번 |
+| 컨테이너에서 호스트 서비스 호출 | 호스트 별칭의 HTTP 서버 포트 |
+
+첫 번째 주소는 컨테이너가 시작한 뒤 `postgres.getHost()`와 `postgres.getMappedPort(5432)`로 얻는다. 원격 Docker나 CI에서 호스트가 `localhost`와 다를 수 있다.
+
+세 번째 행의 호스트 별칭은 `host.testcontainers.internal`이다. HTTP 서버를 호스트에서 먼저 띄운다. `Testcontainers.exposeHostPorts(port)`에 그 포트를 넘긴 뒤 컨테이너를 시작한다.
 
 ## 관련 개념
-- [[단위 테스트와 통합 테스트 경계]]
-- [[MockMvc]]
+- [단위 테스트와 통합 테스트 경계](단위%20테스트와%20통합%20테스트%20경계.md)
+- [MockMvc](MockMvc.md)
 
 ## 참고 자료
 
@@ -121,6 +155,7 @@ A. 대표적으로 포트 바인딩과 호스트 접근 방식이다. Docker Des
 - [DynamicPropertiesContextCustomizer 7.1.0](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-test/src/main/java/org/springframework/test/context/support/DynamicPropertiesContextCustomizer.java) — 등록 메서드 집합으로 캐시 키의 구성 요소 비교.
 - [Reusable containers](https://java.testcontainers.org/features/reuse/) — 실험적 재사용·사용자 설정 파일·수동 시작.
 - [PostgreSQL module](https://java.testcontainers.org/modules/databases/postgres/) — 2.x PostgreSQL 컨테이너 API.
+- [Testcontainers Networking](https://java.testcontainers.org/features/networking/) — Java 2.x의 매핑 호스트·포트, 공유 네트워크 별칭, 실행 중인 호스트 서비스 접근 순서.
 - [Runtime requirements](https://java.testcontainers.org/supported_docker_environment/) — 호환 런타임과 원격 환경.
 - [Wait strategies](https://java.testcontainers.org/features/startup_and_waits/) — 프로세스 시작과 준비 상태 구분.
 - [JUnit 4 support](https://java.testcontainers.org/test_framework_integration/junit_4/) — 2.x의 JUnit 4 통합.
