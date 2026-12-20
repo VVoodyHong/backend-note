@@ -1,16 +1,18 @@
 ---
 category: "Spring/AOP"
 tags: ["spring", "aop", "proxy", "spring-framework", "di"]
-aliases: ["Spring AOP", "스프링 AOP"]
-updated: 2026-12-01
+aliases: ["Spring AOP", "스프링 AOP", "Aspect-Oriented Programming", "관점 지향 프로그래밍"]
+updated: 2026-12-20
 ---
 
 # 프록시 기반 AOP 동작 원리
 
 ## 핵심 정의
-Spring AOP(Aspect-Oriented Programming)는 로깅·트랜잭션처럼 여러 메서드에 공통으로 필요한 동작을 각 업무 메서드에서 분리한다. 컨테이너는 어드바이스가 적용되는 빈을 프록시(proxy)로 감싼다. 호출자가 받은 프록시가 부가 기능을 실행한 뒤 실제 대상에 위임한다.
+관점 지향 프로그래밍(Aspect-Oriented Programming, AOP)은 로깅·트랜잭션처럼 여러 메서드에 공통으로 필요한 동작을 업무 코드에서 분리한다. Spring AOP에서는 대상 객체 앞에서 호출을 받는 **프록시**(proxy)가 공통 동작을 실행한다.
 
-JDK 동적 프록시와 CGLIB는 이 호출을 받는 프록시 클래스의 바이트코드를 생성할 수 있다. AspectJ는 위빙(weaving)으로 대상 클래스 자체를 변경한다. 두 방식의 차이는 아래 주문 예제처럼 대상 메서드 본문에서 다시 호출할 때 드러난다.
+예를 들어 주문 서비스의 공개 메서드가 얼마나 걸리는지 기록해 보자. **무엇을 할지** 정한 시간 측정 코드가 어드바이스(advice)이고, **어디에 적용할지** 정한 ‘주문 서비스의 공개 메서드’라는 조건이 포인트컷(pointcut)이다. 자동 프록시 생성기는 이 둘을 묶은 어드바이저(advisor)를 보고 프록시를 만들 빈을 고른다.
+
+[[JDK Dynamic Proxy와 CGLIB#핵심 정의|JDK 동적 프록시와 CGLIB]]는 각각 인터페이스를 구현하거나 대상 클래스를 상속해 호출을 받는 프록시 클래스를 만든다. AspectJ는 위빙(weaving)으로 대상 클래스 자체를 변경한다. 두 방식의 차이는 [[#호출을 받는 객체에 따라 달라지는 어드바이스|주문 서비스 안에서 자기 메서드를 다시 호출할 때]] 드러난다.
 
 ## 동작 원리 / 구조
 주문 서비스의 `place()`가 같은 객체의 `reserve()`를 직접 호출한다. 호출자가 주입받은 프록시를 실제로 통과하는 화살표를 따라가 보자.
@@ -36,11 +38,7 @@ sequenceDiagram
     P-->>C: 결과 또는 예외
 ```
 
-핵심 제약은 이 구조에서 자연스럽게 도출된다.
-- **프록시를 거치지 않는 호출은 부가 기능이 적용되지 않는다.** 같은 클래스 내부에서 `this.method()` 형태로 자기 자신의 다른 메서드를 호출하면 프록시를 우회하므로 self-invocation 문제가 발생한다.
-- **프록시 종류와 어드바이스의 정책에 따라 가시성이 다르다.** JDK 프록시는 public 인터페이스 메서드 호출을 가로챈다. CGLIB는 프록시를 통한 public·protected 호출과 접근 가능한 package-private 호출도 가로챌 수 있다. public만 대상으로 삼으려면 포인트컷에 이를 명시한다. `private`·`final` 메서드는 클래스 기반 프록시로 가로챌 수 없으며, `@Transactional` 등 개별 기능의 메타데이터 처리 정책도 별도로 확인한다.
-- **자동 프록시는 컨테이너가 관리하는 대상에 적용된다.** 직접 `new`로 만든 객체에는 자동 적용되지 않는다. 다만 Spring의 `ProxyFactory`로 수동 생성한 객체를 명시적으로 프록시로 감싸는 것은 가능하다.
-- **`this`와 `target` 포인트컷** — `this(타입)`은 호출자가 받은 프록시의 타입을, `target(타입)`은 그 뒤에서 호출되는 대상 객체의 타입을 본다. 예를 들어 `ServiceApi`를 구현한 `ServiceImpl`이 JDK 프록시 뒤에 있으면 `target(ServiceImpl)`은 매칭될 수 있지만 `this(ServiceImpl)`은 매칭되지 않는다. 구현 클래스로 매칭되더라도 실제 호출은 프록시가 노출하는 메서드를 거쳐야 한다.
+그림에서 `place()`와 `reserve()`는 모두 어드바이스 대상이다. `place()`를 한 번 호출하면 두 메서드의 본문은 모두 실행되지만, **프록시가 받는 호출은 한 번**이다. 이처럼 대상이 자신의 메서드를 직접 부르는 것을 자기 호출(self-invocation)이라고 한다.
 
 ### 컨테이너가 프록시를 준비하는 시점
 
@@ -55,52 +53,73 @@ Framework 7.0.9·7.1.0의 단독 애노테이션 설정에서 `@EnableTransactio
 
 ### 호출을 받는 객체에 따라 달라지는 어드바이스
 
-`OrderService.place()`는 주문을 처리하며 본문에서 `this.reserve()`로 재고를 예약한다. 두 public 메서드는 모두 인터페이스에 선언되어 있고 어드바이스 적용 대상이다.
+인터페이스 `OrderService`에는 `place()`와 `reserve()`가 모두 선언돼 있다. `example` 패키지의 구현 클래스 `OrderServiceImpl`을 프록시로 감싸고, Spring Framework 7.1.1에서 외부가 `place()`를 호출할 때 두 포인트컷을 비교했다.
 
-| 호출 경로 | 대상 앞에서 실행되는 어드바이스 |
-|---|---|
-| 외부 → 프록시의 `place()` | `place()`용 |
-| 대상의 `place()` → 자기 `reserve()` | 없음 |
-| 외부 → 프록시의 `reserve()` | `reserve()`용 |
+- `this(example.OrderServiceImpl)`은 호출자가 받은 **프록시**의 타입을 검사한다.
+- `target(example.OrderServiceImpl)`은 프록시가 호출할 **대상**의 타입을 검사한다.
 
-가운데 행에서도 재고 예약 메서드 본문은 실행된다. 수신자가 같은 대상 객체여서 두 번째 프록시 호출이 생기지 않는다.
+| 포인트컷 | JDK | CGLIB |
+|---|---|---|
+| `this` | 불일치 | 일치 |
+| `target` | 일치 | 일치 |
+
+JDK 프록시는 `OrderService` 인터페이스를 구현하고 CGLIB 프록시는 `OrderServiceImpl`을 상속한다. 두 프록시의 실제 대상은 같다.
+
+반면 그림의 `this.reserve()`에서 `this`는 **메서드 본문을 실행하는 대상 객체**다. 어느 프록시에서도 이 내부 호출은 새 체인을 거치지 않았다. 외부에서 주입받은 `OrderService`의 `reserve()`를 직접 부르면 표와 같이 포인트컷을 다시 검사한다.
 
 ## 실무 관점
 - `@Transactional`, `@Async`, `@Cacheable`, `@Retryable`로 선언한 동작이 빠지면 호출부의 참조부터 따라간다. 컨테이너에서 받은 프록시, `new`로 만든 객체, 대상 메서드 안의 `this`는 같은 메서드를 불러도 통과하는 경로가 다르다.
-- **자기 호출에서 빠지는 트랜잭션 경계** — `this`로 내부 메서드를 부르면 `REQUIRES_NEW`가 적용되지 않는다. 외곽 트랜잭션이 열려 있다면 그 안에서 실행된다. 내부 메서드를 다른 빈으로 옮기면 호출이 프록시를 지난다. `AopContext.currentProxy()`를 쓰려면 `exposeProxy=true`와 프록시 호출 문맥이 필요하다.
+- 예를 들어 `place()`에 트랜잭션이 열려 있을 때 `this.reserve()`를 호출하면 `reserve()`에 붙인 `REQUIRES_NEW`가 적용되지 않는다. 재고 예약도 기존 트랜잭션 안에서 실행된다.
 - 호출이 프록시에 도달한 뒤에는 메서드의 가시성과 포인트컷을 본다. 예를 들어 `private` 메서드에 적은 `@Transactional`은 프록시가 그 메서드를 가로채지 못하므로 외부 트랜잭션 경계를 만들지 못한다.
-- Spring Boot에서는 `@EnableAspectJAutoProxy`를 명시하지 않아도 AOP starter 의존성이 있으면 자동 설정된다.
+- Spring Boot의 AOP 자동 구성이 켜져 있고 AspectJ가 클래스 경로에 있으면 `@EnableAspectJAutoProxy`를 따로 붙이지 않아도 된다. 클래스 프록시와 인터페이스 프록시의 가시성 차이는 [[JDK Dynamic Proxy와 CGLIB#동작 원리 / 구조|메서드별 적용 범위]]에서 비교한다.
 
 ## 심화 Q&A
 
-### Q. Spring AOP와 AspectJ의 위빙(weaving) 방식은 근본적으로 어떻게 다른가?
-Spring AOP는 런타임 프록시 기반으로 메서드 실행 조인포인트(join point)를 지원한다. 일반 자동 프록시 대상은 컨테이너가 관리하는 빈이지만, 앞서 설명한 `ProxyFactory`의 수동 프록시도 가능하다. AspectJ는 컴파일 타임/로드 타임 위빙으로 대상 바이트코드를 수정해 필드 접근·생성자·private 메서드와 self-invocation까지 처리할 수 있다. 대신 AJC 컴파일러나 로드타임 위버 등 별도 구성이 필요하다.
+### Q. AspectJ 위빙은 프록시 없이 어떻게 자기 호출에 개입할까?
+AspectJ는 컴파일이나 클래스 로딩 단계에 대상 바이트코드를 바꾼다. 위빙한 메서드는 `this.reserve()`처럼 프록시를 거치지 않은 호출에서도 어드바이스를 실행할 수 있다. 필드 접근, 생성자, `private` 메서드까지 처리할 수 있으며 AJC 컴파일러나 로드타임 위버 등이 필요하다.
 
-### Q. self-invocation 문제를 해결하는 방법들을 비교하면?
-(1) 메서드를 별도 빈/클래스로 분리해 외부에서 호출하도록 구조 변경 — 가장 권장되는 방식, 관심사 분리 관점에서도 자연스럽다. (2) `AopContext.currentProxy()`를 사용해 프록시를 통해 자기 자신을 호출 — `exposeProxy=true` 설정이 필요하고 코드가 AOP 구현에 종속되어 결합도가 높아진다. (3) AspectJ 로드타임 위빙으로 전환 — 근본 해결이지만 설정 복잡도가 크게 증가한다. 실무에서는 보통 (1)을 우선 고려한다.
+Spring AOP에서는 컨테이너가 빈을 자동으로 감싸거나 `ProxyFactory`로 직접 프록시를 만들 수 있다. 두 경우 모두 호출이 프록시에 도달해야 한다.
 
-### Q. 프록시 대상 빈이 필드 주입이 아니라 생성자 주입을 받을 때 프록시 생성 시점이 문제가 될 수 있는가?
-순환 참조가 없는 일반적인 경우 문제 없다. 다만 생성자 주입 + 순환 의존성 조합에서는 스프링이 프록시를 조기 노출(early reference)하는 캐싱 메커니즘을 생성자 주입에는 적용할 수 없어 `BeanCurrentlyInCreationException`이 발생할 수 있다. 이는 AOP 자체 문제라기보다 순환 참조 설계 문제로 접근해야 한다.
+### Q. 재고 예약을 별도 트랜잭션으로 실행하려면 어디서 호출할까?
+주문 서비스에서 주입받은 재고 서비스의 프록시를 통해 `reserve()`를 호출한다. 재고 서비스의 이 메서드에는 `@Transactional(propagation = Propagation.REQUIRES_NEW)`를 선언한다.
 
-### Q. `@Async`와 `@Transactional`을 같은 메서드에 함께 붙이면 실행 순서가 보장되는가?
-두 기능의 실행 순서는 프록시의 중첩과 어드바이저(Advisor)의 순서에 따른다. 작업이 워커 스레드로 넘어가면 호출자의 명령형 트랜잭션은 전파되지 않는다. 워커가 별도 서비스 빈의 프록시를 부르면 새 트랜잭션을 열 수 있다.
+**재고 예약이 끝난 뒤 주문을 롤백하면** 어떤 결과가 남을까? 같은 트랜잭션 매니저를 쓰고 재고 예약은 정상적으로 반환했다고 하자.
 
-실행기가 포화되어 `CallerRunsPolicy`로 호출자 스레드에서 실행되면 다른 결과가 나올 수 있다. 비동기 빈과 트랜잭션 업무 빈을 분리하면 어느 스레드에서 어떤 프록시를 호출하는지 확인하기 쉽다. 실행기 경계는 [[Spring Event와 비동기 처리]]에서 다룬다.
+- `REQUIRES_NEW`라면 재고 예약은 이미 별도로 커밋돼 남는다.
+- 기본값 `REQUIRED`라면 다른 빈을 호출해도 열린 주문 트랜잭션에 참여하므로 재고 예약도 취소된다.
 
-### Q. 프록시 방식이 성능에 미치는 영향을 실측 없이 판단해도 되는가?
-안 된다. 비용은 프록시 종류, 어드바이스 수, 동적 포인트컷, JIT 최적화와 호출 부하에 따라 달라진다. 특정 시간 단위나 호출 횟수를 일반화하지 말고 실제 경로를 프로파일링하거나 적절한 벤치마크로 비교한다.
+[[Transactional 동작 원리#Q. `this.inner()`도 새 트랜잭션을 열까?|호출 경로와 전파 설정을 하나씩 바꾼 예제]]에서 자기 호출까지 비교할 수 있다.
+
+같은 빈에서 `AopContext.currentProxy()`로 호출하려면 `exposeProxy=true`와 현재 프록시 호출 문맥이 필요하다. 이 방식은 업무 코드가 Spring AOP에 의존한다.
+
+### Q. 생성자에서 주입받을 프록시를 아직 만들 수 없다면?
+A와 B가 서로를 생성자 인자로 요구하면 먼저 노출할 인스턴스가 없어 `BeanCurrentlyInCreationException`이 발생할 수 있다.
+
+일반적인 생성자 주입에서는 의존 빈을 준비한 뒤 대상 빈을 생성한다. 한쪽만 생성자 주입을 쓰는 경우에는 어떤 인스턴스가 먼저 생성되는지를 본다. 양쪽을 setter로 주입하면 [[순환 참조 문제#조기 프록시로 호출한 대상의 상태|조기 프록시를 거쳐]] 초기화 중인 대상까지 호출이 닿을 수 있다.
+
+### Q. `@Async`와 `@Transactional`을 함께 쓰면 어느 스레드에서 실행될까?
+비동기 프록시가 별도 워커에 작업을 넘긴 뒤 그곳에서 트랜잭션을 시작하면 메서드 본문과 DB 작업은 워커에서 실행된다. 호출자의 명령형 트랜잭션은 그 스레드로 전파되지 않는다. 워커가 별도 서비스 빈의 프록시를 부르면 새 트랜잭션을 열 수 있다.
+
+같은 메서드에 두 기능을 적용했다면 프록시의 중첩과 어드바이저(Advisor) 순서, 실행기 정책을 확인한다. 실행기가 포화돼 `CallerRunsPolicy`가 호출자 스레드에서 실행한 경우에는 [[Transactional 동작 원리#실행기가 꽉 찰 때만 주문과 영수증이 함께 롤백된다면|호출자와 영수증 저장이 같은 트랜잭션에 참여]]했다. 비동기 빈과 트랜잭션 업무 빈을 분리하면 실행 순서를 추적하기 쉽다. [[Spring Event와 비동기 처리#거부해도 예외가 없으면 어떻게 될까?|호출자 실행과 조용한 폐기의 차이]]도 확인한다.
+
+### Q. 프록시 호출 비용을 어떻게 비교할까?
+같은 대상과 입력으로 직접 호출, 어드바이스가 없는 프록시, 실제 어드바이스를 붙인 프록시를 비교한다. 먼저 세 경우 모두 같은 결과가 나오는지 확인한다. [[JDK Dynamic Proxy와 CGLIB#같은 `final` 메서드가 다른 값을 돌려준다면|호출이 위임되지 않은 경우]]를 섞으면 측정한 작업 자체가 다르다.
+
+호출 부하와 JVM의 예열 조건을 맞춘 뒤 포인트컷 검사, 로그 기록, 트랜잭션 등 어느 단계에서 시간이 늘었는지 프로파일로 확인한다.
 
 ## 관련 개념
 - [JDK Dynamic Proxy와 CGLIB](JDK%20Dynamic%20Proxy와%20CGLIB.md)
 - [Advice 종류와 실행 순서](Advice%20종류와%20실행%20순서.md)
-- [Transactional 동작 원리](../데이터%20접근과%20트랜잭션/Transactional%20동작%20원리.md)
+- [Transactional 동작 원리](../데이터%20접근과%20트랜잭션/Transactional%20동작%20원리.md) — `this.inner()`와 다른 빈의 `inner()`에서 예외 뒤에 남은 행을 비교한다.
 
 ## 참고 자료
 
-적용 범위: Spring Framework 7.0·7.0.9의 프록시 AOP와 7.1.0의 자기 호출. 선언적 기능별 메서드 가시성 정책은 별도.
+Spring Framework 7.0·7.1의 프록시 AOP를 다룬다. 가로챌 수 있는 메서드의 범위는 프록시 종류와 선언적 기능별로 구분한다.
 
 - Proxying Mechanisms [Framework 7.0.9](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.0.9/framework-docs/modules/ROOT/pages/core/aop/proxying.adoc)·[7.1.0](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/framework-docs/modules/ROOT/pages/core/aop/proxying.adoc) — 자기 호출의 수신 객체·프록시 종류·final/private 제약과 수동 ProxyFactory 구성.
+- [Transaction Propagation](https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/tx-propagation.html) — `REQUIRED`의 기존 트랜잭션 참여와 `REQUIRES_NEW`의 독립적인 커밋.
+- [Spring Boot 4.2 AOP](https://docs.spring.io/spring-boot/reference/features/aop.html) — AspectJ 자동 프록시 활성화 조건.
 - [AopConfigUtils 7.1.0 소스](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-aop/src/main/java/org/springframework/aop/config/AopConfigUtils.java) — 같은 인프라 빈에 프록시 생성기 등록 및 우선순위 적용.
-- [Declaring a Pointcut — Framework 7.0.9](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.0.9/framework-docs/modules/ROOT/pages/core/aop/ataspectj/pointcuts.adoc) — 프록시·대상 타입을 검사하는 this·target과 CGLIB 가시성.
+- [Declaring a Pointcut — Framework 7.1.1](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.1/framework-docs/modules/ROOT/pages/core/aop/ataspectj/pointcuts.adoc) — `this`와 `target`이 검사하는 객체, 자기 호출과 CGLIB 가시성.
 - [Declaring Advice — Framework 7.0.9](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.0.9/framework-docs/modules/ROOT/pages/core/aop/ataspectj/advice.adoc) — 정상 반환의 AfterReturning·예외의 AfterThrowing·finally 성격의 After.
 - [Task Execution and Scheduling — Framework 7.0.9](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.0.9/framework-docs/modules/ROOT/pages/integration/scheduling.adoc) — 실행기 위임과 CallerRunsPolicy의 제출 스레드 실행.

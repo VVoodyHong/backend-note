@@ -1,15 +1,15 @@
 ---
 category: "캐시/분산 캐시 이슈"
-tags: ["cache", "consistency", "redis", "cache-aside", "event-driven"]
-updated: 2026-12-01
+tags: ["cache", "consistency", "redis", "cache-aside", "event-driven", "캐시일관성"]
+updated: 2026-12-20
 ---
 
 # 캐시와 DB 정합성
 
 ## 핵심 정의
-상품 가격을 DB에서 100원에서 80원으로 내린 뒤에도 캐시에 100원이 남으면, 같은 상품 조회에 서로 다른 가격이 보인다. 캐시와 DB 정합성(consistency)을 설계할 때는 어느 요청이 이 오래된 값(stale data)을 읽을 수 있는지, 얼마 동안 허용할지, 무엇을 계기로 다시 80원이 되는지 정한다.
+DB에서 상품 7의 가격을 100원에서 80원으로 내렸는데 화면에 여전히 100원이 보인다. 캐시와 DB의 정합성(consistency)을 따질 때는 **누가 옛값(stale data)을 볼 수 있고 언제 새 값을 읽게 되는지** 확인한다.
 
-강한 일관성(strong consistency)이 필요하면 캐시를 포함한 읽기·쓰기 프로토콜 전체를 검증해야 한다. 두 저장소의 쓰기를 원자적으로 묶는 것만으로 모든 읽기 경쟁이 해결되지는 않는다. 권위 있는 DB에서 조건을 검사하거나 버전·lease로 오래된 캐시 채우기를 거부하는 방법도 있다. 일반적인 비동기 무효화 캐시는 일정한 stale window를 허용한다.
+비동기로 캐시를 지우면 DB 커밋 뒤에도 이전 가격이 보이는 시간이 생긴다. 강한 일관성(strong consistency)이 필요하면 쓰기뿐 아니라 [[#대표적인 정합성 붕괴 시나리오 (Cache-Aside)|진행 중인 조회]]까지 살핀다. 구매를 승인할 때 원본 DB에서 조건을 검사하거나, 오래된 조회 결과를 캐시에 넣지 못하도록 버전을 확인할 수 있다.
 
 ## 동작 원리 / 구조
 
@@ -22,52 +22,65 @@ updated: 2026-12-01
 | Write-Behind | 캐시·큐가 승인한 쓰기가 아직 DB에 없을 수 있다. 복구할 기록이 사라지면 그 쓰기는 유실될 수 있다. |
 | Read-Through | 미스 때 캐시 계층이 DB를 조회해 적재한다. 동시 쓰기와의 정합성은 별도 쓰기·무효화 정책에서 결정한다. |
 
-다음은 애플리케이션이 DB 커밋을 확인하고 Redis 키를 지우는 Cache-Aside 쓰기 경로다.
+먼저 조회가 겹치지 않는 Cache-Aside 쓰기 경로를 보자. 앱은 DB 커밋을 확인한 뒤 Redis 키를 지운다.
 
 ```mermaid
 sequenceDiagram
     accTitle: 상품 변경 커밋 뒤 캐시 항목을 지우는 쓰기 경로
-    accDescr: 애플리케이션이 DB를 갱신하고 커밋 성공을 확인한 다음 Redis의 캐시 키를 삭제한다. 새 값은 다음 읽기에서 채워진다.
+    accDescr: 애플리케이션이 DB를 갱신하고 커밋 성공을 확인한 다음 Redis의 캐시 키를 삭제한다. 이때 진행 중인 조회가 없으면 다음 읽기에서 새 값을 채운다.
     participant App
     participant Cache as Redis
     participant DB
 
-    App->>DB: UPDATE 실행
+    App->>DB: 상품 7을 80원으로 변경·커밋
     DB-->>App: 커밋 완료
-    App->>Cache: DEL key (무효화)
-    Note over App,Cache: 갱신이 아니라 삭제 후<br/>다음 조회 시 재적재
+    App->>Cache: DEL price:7
+    Note over App,Cache: 다음 조회에서 80원 적재
 ```
 
-### 왜 "갱신"이 아니라 "삭제"인가
-DB에는 A의 가격 80, B의 가격 60이 차례로 커밋됐다고 하자. B가 먼저 캐시에 60을 쓴 뒤 A의 지연된 쓰기가 도착하면 캐시는 80으로 되돌아간다. 두 쓰기가 각각 키를 지우면 어느 쪽이 늦어도 80을 직접 덮어쓰지 않는다. 다만 이전 가격을 이미 읽어 둔 요청은 키를 다시 채울 수 있다.
+### 두 요청이 바꾼 가격이 캐시에 역순으로 도착하면
+DB에 A의 80원, B의 60원이 차례로 커밋됐다. 캐시에서는 B가 먼저 60원을 쓰고 늦게 도착한 A가 80원으로 덮어쓸 수 있다. 두 요청이 가격을 직접 쓰지 않고 키를 지우면 이 경로로 80원이 남는 일은 막는다. 진행 중인 조회도 살펴보자.
 
 ### 대표적인 정합성 붕괴 시나리오 (Cache-Aside)
-독자가 100을 읽고 아직 캐시에 채우기 전에 작성자가 80을 커밋한다. 작성자가 키를 두 번 지우더라도, 독자의 재적재가 마지막 삭제보다 늦으면 100이 살아난다.
+`price:7`이 비어 있어 조회자가 DB에서 100원을 읽었다. 그사이 갱신자가 80원을 커밋한 뒤 `DEL price:7`을 보냈다. 늦은 조회자가 옛값을 다시 넣을까 봐 일정 시간 뒤에 한 번 더 지우는 방식을 지연 이중 삭제(delayed double delete)라고 한다.
 
 ```mermaid
+---
+config:
+  sequence:
+    mirrorActors: false
+    messageMargin: 24
+    boxMargin: 5
+    noteMargin: 7
+---
 sequenceDiagram
-    accTitle: 과거 가격 100이 변경 후 캐시에 되살아나는 순서
-    accDescr: 읽는 쪽은 미스 뒤 가격 100을 가져온다. 쓰는 쪽이 80을 커밋하고 캐시를 지운 뒤 이전 읽기가 100을 저장한다. 두 번째 삭제가 더 늦으면 100을 지우지만 저장이 그 뒤면 구값이 남는다.
-    participant R as Reader
-    participant W as Writer
-    participant DB
-    participant C as Cache
-    R->>C: GET 상품 (miss)
-    R->>DB: 이전 가격 100 읽음
-    W->>DB: 가격 80으로 UPDATE 후 COMMIT
-    W->>C: 1차 DEL
-    R->>C: 앞서 읽은 100을 늦게 SET
-    Note over C: DB는 80, 캐시는 100
-    W->>C: 지연 뒤 2차 DEL
-    Note over R,C: 이 예에서는 100이 제거된다. Reader의 SET이 2차 DEL 뒤로 밀리면 다시 남는다.
+    accTitle: 이전 가격을 다시 저장하는 시점에 따른 이중 삭제의 결과
+    accDescr: 조회자는 price:7이 비어 있어 DB에서 상품 7의 가격 100원을 읽는다. 갱신자가 DB에 80원을 커밋하고 price:7 삭제를 요청해도 아직 키가 없다. 조회자가 100원을 먼저 적재하면 두 번째 삭제 뒤 키가 비고, 두 번째 삭제가 먼저 적용되면 늦게 적재한 100원이 키에 남는다. 두 경우 모두 DB는 80원이다.
+    participant R as 조회자
+    participant W as 갱신자
+    participant DB as DB
+    participant C as 캐시
+    R->>DB: 미스 뒤 상품 7 조회
+    DB-->>R: 100원
+    W->>DB: 80원 커밋
+    W->>C: 1차 삭제 · 0건
+    alt 적재 먼저
+        R->>C: 100원 적재
+        W->>C: 2차 삭제 · 1건
+        Note over C: 키 없음
+    else 2차 삭제 먼저
+        W->>C: 2차 삭제 · 0건
+        R->>C: 100원 적재
+        Note over C: 100원 남음
+    end
 ```
 
 ### 트랜잭션 커밋 이전 무효화 문제
-DB가 커밋되기 전에 캐시를 지우면 다른 읽기가 구값을 다시 채울 수 있다. DB가 롤백돼도 이미 지운 캐시는 돌아오지 않는다.
+다른 요청이 빈 캐시를 보고 DB에서 아직 100원을 읽을 때가 문제다. 그 요청이 100원을 다시 채우고 갱신자가 80원을 커밋하면 캐시와 DB가 달라진다. 갱신을 롤백한다면 다시 넣은 100원은 DB와 일치하지만, 이미 실행한 키 삭제 자체가 롤백되는 것은 아니다.
 
-Spring에서는 `TransactionSynchronizationManager`의 `registerSynchronization`으로 커밋 뒤 삭제할 콜백을 등록할 수 있다. 이벤트로 분리하면 `@TransactionalEventListener`의 `phase`를 `AFTER_COMMIT`으로 정한다. 커밋 직후 프로세스가 종료되면 내부 콜백은 유실될 수 있으므로, 꼭 전달할 무효화 이벤트는 outbox/CDC와 재시도로 복구한다.
+Spring에서는 [[Cache-Aside와 Write-Through-Behind#커밋 뒤에 캐시를 지우는 콜백|커밋 뒤 삭제할 콜백]]을 등록하거나 `@TransactionalEventListener`의 `phase`를 `AFTER_COMMIT`으로 정한다. 커밋 직후 프로세스가 종료돼도 무효화를 이어가려면 [[트랜잭셔널 아웃박스#주문과 함께 커밋할 아웃박스 행|발행할 기록을 DB 변경과 함께 커밋]]한다.
 
-**트랜잭션 연동 캐시도 메서드에 따라 반영 시점이 다르다.** Spring Framework 7.1.0에서 `ConcurrentMapCache`를 `TransactionAwareCacheDecorator`로 감쌌다. H2 2.4의 JDBC 트랜잭션 안에서 상품 7의 가격을 100에서 80으로 바꾸고 아래 연산을 각각 실행한 뒤 롤백했다. DB의 최종 가격은 모두 100이다.
+**트랜잭션 연동 캐시도 메서드에 따라 반영 시점이 다르다.** Spring Framework 7.1.1에서 `ConcurrentMapCache`를 `TransactionAwareCacheDecorator`로 감쌌다. H2 2.5.252의 JDBC 트랜잭션 안에서 상품 7의 가격을 100에서 80으로 바꾸고 아래 연산을 각각 실행한 뒤 **트랜잭션 전체를 롤백**했다. DB의 최종 가격은 모두 100이다.
 
 | 캐시 연산 | 호출 직후 | DB 롤백 후 |
 |---|---|---|
@@ -78,63 +91,120 @@ Spring에서는 `TransactionSynchronizationManager`의 `registerSynchronization`
 
 로더는 **같은 트랜잭션**에서 DB 가격을 읽어 즉시 적재했다. 그래서 롤백된 가격 80이 캐시에 남았다. `put`·`evict`·`clear`는 커밋 성공 뒤 실행하지만 `get(key, loader)`와 `putIfAbsent`는 대상 캐시에 즉시 위임한다.
 
-`@CacheEvict(beforeInvocation = true)`는 이 데코레이터를 사용해도 `evictIfPresent`로 즉시 삭제한다. `allEntries = true`인 경우에도 즉시 연산인 `invalidate`를 호출한다. 선언적 캐시에서 메서드 호출 전후와 DB 커밋 전후는 각각 다른 경계다. 기본 `beforeInvocation = false`의 무효화를 커밋 뒤로 미루려면 호출 시점에 트랜잭션 연동 캐시가 활성 트랜잭션에 참여하고 있는지 확인한다.
+`@CacheEvict(beforeInvocation = true)`는 이 데코레이터에서도 `evictIfPresent`로 즉시 삭제한다. `allEntries = true`까지 지정하면 `invalidate`를 호출한다.
+
+`beforeInvocation`을 기본값으로 두면 메서드가 정상 반환할 때 무효화를 요청한다. [[Spring Cache 추상화#DB 롤백 뒤 캐시에는 어떤 가격이 남는가?|외부 트랜잭션의 커밋까지 제거를 미루는지]] 확인한다. 삭제를 호출해도 값이 그대로라면 [[Spring Cache 추상화#책 7번을 지웠는데 이전 값이 다시 보인다면|조회와 삭제의 키 타입]]도 대조한다.
+
+#### 저장점까지만 롤백하면 캐시에는 얼마가 남을까?
+
+표의 첫 행처럼 DB와 캐시 모두 100원으로 시작했다. `DataSourceTransactionManager`로 바깥 트랜잭션을 열었다. 안쪽 `NESTED`에서 가격을 80원으로 바꾸고 `put(7, 80)`을 호출했다. 안쪽만 롤백하자 DB와 캐시는 모두 100원이었다. **바깥이 커밋하자 캐시만 80원이 됐다.**
+
+[[트랜잭션 전파와 격리#전파 옵션|JDBC 저장점]]으로 돌아가면 DB 변경은 취소되지만 데코레이터가 바깥에 등록한 `afterCommit()`은 남는다. 바깥까지 롤백하거나 안쪽을 독립된 `REQUIRES_NEW`로 바꿔 롤백하면 캐시도 100원으로 남았다.
 
 ## 실무 관점
-- **TTL의 기준 시점**. TTL은 캐시에 적재한 사본의 수명을 제한한다. 만료 뒤 지연 복제본에서 구값을 다시 읽거나 기존 TTL을 반복 연장하면, DB 커밋부터 잰 구값 노출 시간은 TTL을 넘을 수 있다.
-- **Cache-Aside + 커밋 후 삭제**는 DB를 원본으로 삼는 경로에서 검토할 수 있다. Write-Through/Write-Behind는 업무 원장의 내구성·허용 지연·캐시 장애·쓰기 실패 후 복구 요구에 따라 선택한다. 비동기 반영을 쓰면 승인된 쓰기의 내구성 있는 보관과 재시도·중복 처리를 설계한다.
-- **두 번째 삭제 시점**. 너무 일찍 지우면 늦은 읽기가 뒤늦게 구값을 넣는다. 너무 늦게 지우면 이미 채운 최신값까지 비워 다음 읽기가 다시 DB로 간다.
-- **흔한 실수**: 캐시 삭제 실패(네트워크 타임아웃 등)를 무시하고 넘어가는 코드. DB는 커밋됐는데 캐시 삭제가 실패하면 캐시에는 TTL·후속 무효화가 없으면 구값이 계속 남는다. 재시도 큐(retry queue)나 메시지 브로커(Kafka 등)를 통한 비동기 무효화 이벤트 발행으로 보완해야 한다.
-- **캐시 스탬피드(cache stampede)와의 혼동 주의**: 정합성 문제(잘못된 값)와 스탬피드(대량 미스로 인한 부하 폭증)는 다른 문제다. 뮤텍스나 분산 락으로 스탬피드를 막더라도 정합성 문제는 별도로 설계해야 한다.
-- **모니터링 포인트**: 캐시 히트율(hit ratio)뿐 아니라 "무효화 실패율", "무효화 후 재적재까지의 지연"을 별도로 관측해야 정합성 붕괴를 조기에 감지할 수 있다.
+- TTL은 캐시에 적재한 **사본의 수명**을 제한한다. 만료 뒤 지연 복제본에서 다시 읽어 채우거나 기존 TTL을 반복 연장하면, DB 커밋부터 잰 구값 노출 시간이 TTL을 넘을 수 있다.
+- [[Cache-Aside와 Write-Through-Behind#쓰기 실패를 복구할 주체|쓰기 실패를 복구할 주체]]를 정한다. 비동기 반영이라면 승인한 쓰기를 복구할 기록도 남긴다.
+- PostgreSQL 19와 Redis 8.12.2에서 위 이중 삭제의 첫 `DEL`은 두 경우 모두 0건이었다. 비어 있던 키를 삭제해도 **진행 중인 적재는 취소되지 않는다**. 두 번째 `DEL`이 너무 늦으면 이미 채운 새 가격까지 지울 수 있다.
+- **DB 커밋 뒤 캐시 삭제 결과만 불확실하다면** [[멱등성과 메시지 순서 보장#결제 합계는 커밋했지만 캐시를 지우기 전에 멈추면|결제를 다시 더하지 않고 삭제만 재시도]]할 수 있게 이벤트를 남긴다. 무효화나 만료 전까지는 옛값이 보일 수 있다.
+- **적재 횟수와 적재한 값은 따로 본다.** [[캐시 스탬피드#동작 원리 / 구조|동시 미스 100건]]을 한 번의 조회로 합쳐도 그 조회가 100원을 읽었다면 100원이 퍼진다.
+- DB 커밋부터 계층별 삭제까지의 지연과 삭제 실패율을 잰다. 재적재는 삭제 후 첫 조회가 오기까지 기다린 시간과 실제 원본 조회·적재 시간을 나눠 본다. [[#Q. 공유 캐시를 지워도 한 앱만 옛값을 반환한다면?|주문 42의 공유 캐시 미스와 로컬 적중]]
 
 ## 심화 Q&A
 
-### Q. Cache-Aside 패턴에서 캐시를 삭제하지 않고 갱신(update)하는 방식을 쓰면 안 되는 이유는?
-각 쓰기가 DB 커밋 순서를 나타내는 버전을 가지고, 캐시가 오래된 버전을 원자적으로 거부한다면 갱신도 가능하다. 단순 `SET`은 마지막에 도착한 값을 보존한다. 캐시에 도착한 순서가 DB 커밋 순서와 다르면 최종 가격도 달라진다. 단순 삭제는 쓰는 쪽에서 이전 값을 넣지 않지만, 읽는 쪽의 지연된 재적재는 따로 막아야 한다.
+### Q. 캐시에 가격을 직접 갱신하려면 어떤 순서를 비교할까?
+DB 커밋 순서가 A → B일 때 캐시에 먼저 도착한 B의 60원을 지키려면 A의 80원이 더 오래된 값임을 알아야 한다. DB 커밋 순서를 나타내는 버전을 두고 캐시가 비교와 저장을 한 번에 수행하도록 한다. 키를 지울 수 있다면 [[#Q. 캐시 값에 버전만 붙이면 오래된 재적재를 모두 막을 수 있는가?|비교할 버전이 사라진 경우]]도 점검한다.
 
-### Q. 지연 이중 삭제(delayed double delete)로도 완벽히 막지 못하는 경우는?
-1차 삭제와 재적재 사이에 지연 시간보다 더 긴 지연을 가진 리더(reader)가 존재하거나, DB 자체가 읽기 전용 복제본(read replica)에서 읽고 있어 복제 지연(replication lag)이 지연 삭제 시간보다 길 경우다. 고정 지연은 이러한 경쟁의 확률을 줄일 뿐 상한 없는 지연을 해결하지 못한다. 더 강한 보장이 필요하면 버전·lease 기반 stale set 방지나 권위 있는 DB 읽기를 설계한다.
+### Q. 쓰기 요청이 실패해도 DB에는 남을 수 있을까?
+Write-Through에서 DB를 커밋하고 캐시 갱신에 실패하면 호출자가 오류를 받아도 DB에는 변경이 남는다. 응답이 끊겼을 때도 재시도 전에 원본 결과를 확인하거나 같은 요청을 다시 받아도 안전하도록 설계한다. [[Cache-Aside와 Write-Through-Behind#쓰기 실패를 복구할 주체|캐시 계층과 앱 중 누가 복구할지]] 정한다.
 
-### Q. DB와 캐시에 모두 쓰는 경로에서는 어느 쪽의 실패가 호출자에게 보이는가?
-Write-Through의 정상 응답은 캐시 계층이 DB 쓰기를 완료한 뒤에 온다. DB가 먼저 성공하고 캐시 갱신이 실패한 경우에는 요청 실패나 타임아웃만 보고 DB까지 롤백됐다고 판단하면 안 된다. 재시도 전 원본 결과를 확인하거나 같은 요청을 다시 받아도 안전한 쓰기로 설계한다. 반대로 Cache-Aside의 조회는 DB 폴백을 둘 수 있지만, 그 동작과 처리량은 애플리케이션이 명시해야 한다.
+### Q. 재고를 캐시하면 마지막 한 개는 어디서 차감할까?
+재고의 원본이 DB라면 캐시는 화면 표시에 쓰고, 구매 시에는 [[Cache-Aside와 Write-Through-Behind#Q. 화면에 재고가 1개라면 두 명 모두 살 수 있을까?|DB에서 수량 검사와 차감을 한 번에]] 처리한다.
 
-### Q. 트랜잭션 커밋 전에 캐시를 삭제하면 어떤 문제가 생기는가?
-롤백이 발생하면 DB는 변경되지 않았는데 캐시만 지워진 상태가 되어, 이후 조회가 DB의 원래(정상) 값을 재적재하므로 결과적으로는 큰 문제가 안 될 수도 있다. 하지만 더 위험한 경우는 커밋 전 삭제 직후 다른 트랜잭션이 구값을 재조회해 캐시에 채우는 레이스로, 이후 원래 트랜잭션이 커밋되어도 캐시에는 구값이 TTL·후속 무효화까지 남는다. 그래서 반드시 커밋 이후 삭제(after commit)를 기본 원칙으로 삼는다.
+Redis에서 먼저 차감하고 DB에 나중에 반영한다면 `DECR` 한 건의 원자성은 Redis 안에서만 성립한다. 장애 전환 때 사라진 차감, 중복 이벤트의 재처리, 두 저장소의 수량 대사까지 고려해야 한다.
 
-### Q. 강한 일관성이 꼭 필요한 데이터(잔액, 재고 등)는 캐시를 아예 쓰면 안 되는가?
-표시용 캐시는 사용할 수 있지만 잔액·재고의 최종 판단은 권위 있는 저장소에서 조건부 UPDATE·제약·적절한 격리로 수행하는 것이 한 방법이다. Redis 선차감 후 DB 비동기 반영은 별도의 쓰기 원장 설계이며, Redis failover 유실·중복 이벤트·재처리·대사까지 해결해야 한다. DECR의 단일 명령 원자성과 주기적 대사만으로 DB와의 강한 일관성이 생기지 않는다.
+### Q. 공유 캐시를 지워도 한 앱만 옛값을 반환한다면?
+그 앱이 무효화 알림을 놓쳐 로컬 캐시에서 옛값을 반환할 수 있다. 아웃박스나 변경 데이터 캡처(Change Data Capture, CDC)를 쓰면 보존된 변경 기록에서 무효화를 재개할 수 있지만 각 앱의 사본이 언제 사라지는지는 별도로 확인한다.
 
-### Q. 메시지 브로커(Kafka 등)를 이용한 이벤트 기반 무효화가 폴링/직접 삭제 방식보다 나은 점은?
-DB 변경 이벤트(CDC, Change Data Capture)를 기반으로 캐시 무효화를 트리거하면 애플리케이션 코드에서 무효화 로직을 누락할 위험이 줄고, 여러 서비스/인스턴스가 동일한 이벤트를 구독해 각자 캐시를 정리할 수 있어 멀티 캐시 계층 환경에서 일관성 전파가 쉬워진다. 다만 이벤트 발행 지연만큼 stale window가 늘어나는 트레이드오프가 있다.
+[[트랜잭셔널 아웃박스#Q. 아웃박스 패턴은 정확히 한 번(exactly-once) 전달을 보장하는가?|주문 42의 결제 이벤트 e42]]로 별도의 무효화 실험을 했다. PostgreSQL 19.0에서 주문을 갱신하고 Redis 8.12.2의 Streams로 변경을 전달했다. 두 앱의 로컬 캐시에는 `PENDING`이 있었고 앱 A만 무효화 채널에 연결돼 있었다.
+
+| 관측한 단계 | 그 직후 확인한 상태 |
+|---|---|
+| DB 커밋 | 주문은 `PAID`, 아웃박스에는 `e42`가 있다. |
+| Streams 기록 | `e42`는 `1-0`으로 기록됐다. 공유 캐시는 아직 `PENDING`이다. |
+| 소비자가 공유 키를 삭제하고 알림 발행 후 `XACK` | 공유 캐시의 `order:42`는 미스다. 알림을 받은 앱 A도 로컬 사본을 지웠다. |
+| 앱 B가 화면 요청 처리 | B의 로컬 캐시에서 `PENDING`을 반환한다. |
+
+`XACK`은 이 그룹의 미확인 목록에서 `1-0`을 지웠다. [[로컬 캐시와 멀티레벨 캐시#정합성 문제: 다중 인스턴스 환경에서의 로컬 캐시 무효화|연결이 끊긴 앱의 사본]]까지 지워졌는지는 앱별로 확인한다.
+
+**공유 키를 지우고 알림을 보내기 전에 멈추면?** `1-0`을 [[Redis Pub-Sub와 Streams#Streams|넘겨받은 소비자]]가 `DEL order:42`를 다시 실행하니 이미 지워져 `0`이었다. 이 경우에도 남은 알림을 발행한 뒤 `XACK`한다. 소비자가 [[멱등성과 메시지 순서 보장#결제 합계는 커밋했지만 캐시를 지우기 전에 멈추면|DB 갱신까지 맡은 경우]]에는 키 삭제 자체가 남아 있을 수 있다.
 
 ### Q. 캐시 값에 버전만 붙이면 오래된 재적재를 모두 막을 수 있는가?
-A. 아니다. 현재 캐시 버전과 비교해 더 큰 버전만 쓰는 방식도 키가 삭제·축출된 뒤에는 비교 기준이 사라진다. 예를 들어 DB 버전 12의 무효화로 키가 지워진 뒤 지연된 버전 11 조회가 빈 키를 채우면 다시 구값이다. 무효화 세대(generation)나 최소 허용 버전을 별도로 유지하고, 읽기 시작 시 받은 세대와 적재 직전 세대가 같은지 원자적으로 검사하는 설계가 가능하다. 세대 정보의 만료·축출·failover 유실도 다뤄야 한다.
+현재 캐시 버전과 비교하는 방식은 키가 삭제·축출되면 비교할 값이 사라진다. DB 버전 12의 무효화로 키가 지워진 뒤 늦게 도착한 버전 11이 빈 키를 다시 채울 수 있다. 이를 막는 방법 하나가 무효화할 때마다 증가하는 번호인 세대(generation)를 별도 키에 두는 것이다.
 
-상품 가격 예제를 SQLite와 Redis 8.12.0으로 비교했다. 두 경우 모두 독자 A가 DB에서 100을 읽은 뒤 작성자 B가 80을 커밋했다. B는 Redis의 한 트랜잭션에서 `generation:7`을 증가시키고 `price:7`을 삭제했다.
+SQLite와 단일 Redis 8.12.2에서 상품 7의 가격으로 비교했다. 처음에 `generation:7`은 0이고 `price:7`은 비어 있다.
 
-| 뒤늦은 A의 적재 방식 | A의 적재 직후 상태 |
-|---|---|
-| `SET price:7 100` | `OK` → DB 80, 캐시 100 |
-| DB를 읽기 **전** 같은 연결에서 `WATCH generation:7`, 읽은 뒤 `MULTI`·`SET`·`EXEC` | `EXEC`가 null → DB 80, 캐시 미스 |
+1. A가 DB에서 100원을 읽고 멈춘다.
+2. B가 DB에 80원을 커밋한다. 이어 Redis 트랜잭션 하나에서 `INCR generation:7`과 `DEL price:7`을 실행한다. 지울 키가 없어도 세대는 1이 된다.
+3. A가 재개해 `SET price:7 100`을 시도한다. `WATCH`는 감시를 시작한 뒤 키가 바뀌면 트랜잭션 실행을 취소한다. 감시를 쓴 경우에는 `WATCH`를 보낸 연결로 `MULTI` → `SET` → `EXEC`를 보낸다.
 
-두 번째 경로가 막은 것은 **다음 요청을 위한 구값 적재**다. 이미 100을 읽은 A의 응답까지 80으로 바뀌지는 않는다. 이 실험은 DB 커밋 이후 Redis 무효화가 전달된 경우이며, 전달 실패·세대 키 유실은 별도 복구 경로가 필요하다.
+| A가 보낸 `WATCH` | 적재 응답 | 캐시 가격 |
+|---|---|---|
+| 감시하지 않음 | `SET` 성공 | 100원 |
+| 조회 전에 `price:7` 감시 | `EXEC` 성공 | 100원 |
+| 2단계 뒤에 `generation:7` 감시 | `EXEC` 성공 | 100원 |
+| 조회 전에 `generation:7` 감시 | `EXEC`가 null | 미스 |
 
-Redis의 client-side caching 문서는 조회 중임을 나타내는 표시를 먼저 두고 무효화가 그 표시를 지우면 뒤늦은 응답을 적재하지 않는 방법을 설명한다. 이를 DB 캐시에 적용하려면 DB 변경과 무효화 전달 경계까지 추가로 검증해야 하며, 이 표시만으로 강한 일관성이 완성되지는 않는다.
+**무엇을 언제부터 감시했는가?** 가격 키는 처음부터 없어서 B가 `DEL`을 실행해도 삭제 건수는 0이다. 세대 키는 바뀌었지만 2단계 뒤에 감시를 시작하면 이미 1이다. 마지막 경우에만 A가 감시하는 동안 세대가 0에서 1로 바뀌어 오래된 적재를 막았다.
+
+이 예제를 [[Redis Cluster#같은 노드와 같은 슬롯의 차이|Redis Cluster]]에서 사용하려면 `INCR`과 `DEL`을 한 트랜잭션에 넣을 수 있도록 키도 맞춘다. `price:7`과 `generation:7`은 각각 9570번과 1776번 슬롯이다. `price:{7}`과 `generation:{7}`로 바꾸면 둘 다 1716번 슬롯에 들어간다.
+
+이렇게 해도 A가 이미 읽은 가격은 네 경우 모두 100원이다. 다음 요청에 남을 값을 보호하는 방법이며 무효화 전달 실패나 세대 키의 만료·축출·장애 전환 중 유실에는 별도 대책이 필요하다. [[싱글 스레드 모델과 이벤트 루프#Q. MULTI/EXEC와 Lua에서 실행 중 오류가 나면?|삭제만 성공하고 세대가 안 바뀐 경우]]도 확인한다.
+
+Redis의 클라이언트 캐시도 읽기를 시작할 때 표시를 남기고 무효화가 그 표시를 지웠다면 뒤늦게 도착한 값을 버릴 수 있다. DB를 함께 쓴다면 원본이 언제의 값을 돌려줬는지도 살핀다.
+
+#### 상품을 읽기 전에 감시했는데도 옛값이 들어간 경우
+
+PostgreSQL 19와 Redis 8.12.2에서 A의 DB 격리 수준만 바꿨다. 이번에는 **A가 같은 트랜잭션에서 다른 상품을 먼저 조회**했다.
+
+1. 상품 7이 100원일 때 A가 트랜잭션을 열고 상품 1을 조회했다.
+2. B가 상품 7을 80원으로 커밋하고 Redis에서 세대를 1로 올리며 가격 키를 지웠다.
+3. A가 `WATCH generation:7`을 보낸 뒤 처음으로 상품 7을 조회했다. 이어 DB 트랜잭션을 끝내고 읽은 가격을 앞의 `MULTI` → `SET` → `EXEC`로 저장했다.
+
+| A의 격리 수준 | 7번 조회 | 캐시에 남은 값 |
+|---|---:|---:|
+| `READ COMMITTED` | 80원 | 80원 |
+| `REPEATABLE READ` | 100원 | 100원 |
+
+두 경우 모두 감시가 시작된 뒤에는 세대가 바뀌지 않아 `EXEC`가 성공했다. 첫째는 상품 7을 읽을 때 새 스냅샷을 얻었고, 둘째는 **상품 1을 읽을 때의 스냅샷**을 계속 썼다.
+
+**새 조회라도 복제본이 변경을 적용하기 전**이면 옛값을 읽는다. PostgreSQL 19에서 원본이 80원을 커밋한 뒤 [[읽기와 쓰기 분리#PostgreSQL의 WAL 수신과 재생을 기다린 결과|로그만 받고 재생을 멈춘 복제본]]에서 100원을 읽어 Redis에 채웠다. 이때도 `EXEC`는 성공했다. 이후 복제본이 80원을 보여 줘도 캐시에는 여전히 100원이 남았다.
 
 ## 관련 개념
 - [분산 락](분산%20락.md)
 - [캐시 스탬피드](../캐시%20전략/캐시%20스탬피드.md)
-- [CQRS 패턴](../../시스템%20설계/아키텍처%20패턴/CQRS%20패턴.md) / [이벤트 소싱](../../메시지%20큐/이벤트%20기반%20아키텍처/이벤트%20소싱.md)
+- [로컬 캐시와 멀티레벨 캐시](../캐시%20전략/로컬%20캐시와%20멀티레벨%20캐시.md) — 한 앱만 옛값을 반환할 때 알림 누락과 늦은 재적재를 구별한다.
+- [멱등성과 메시지 순서 보장](../../메시지%20큐/메시징%20기본%20개념/멱등성과%20메시지%20순서%20보장.md) — 결제 합계를 갱신하고 캐시 삭제 직전에 멈췄다면 재전달 때 무엇을 다시 실행할까?
 
 ## 참고 자료
 
+### 캐시 갱신과 충돌
+
 - [Cache-Aside Pattern](https://learn.microsoft.com/en-us/azure/architecture/patterns/cache-aside) — 패턴 정의·정합성 비보장·DB 갱신 후 무효화.
 - [Scaling Memcache at Facebook](https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf) — NSDI 원 논문, stale set 경쟁과 lease.
+- [Redis Cluster Hash Tags](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/#hash-tags) — 다중 키 명령과 트랜잭션에 쓸 공통 슬롯.
+- [Redis WATCH](https://redis.io/docs/latest/commands/watch/) · [DEL](https://redis.io/docs/latest/commands/del/) — 한 연결에서 감시하는 키의 변경과 존재하지 않는 키 삭제 시 동작.
+- [PostgreSQL 19 Transaction Isolation](https://www.postgresql.org/docs/19/transaction-iso.html) — `READ COMMITTED`와 `REPEATABLE READ`에서 같은 거래의 후속 조회가 사용하는 스냅샷.
+
+### 트랜잭션과 캐시 연산
+
 - [Transaction-bound Events](https://docs.spring.io/spring-framework/reference/data-access/transaction/event.html) — Spring Framework: AFTER_COMMIT와 트랜잭션 이벤트.
-- [TransactionAwareCacheDecorator 구현](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-context-support/src/main/java/org/springframework/cache/transaction/TransactionAwareCacheDecorator.java) — Spring Framework 7.1.0의 커밋 후 지연 연산과 `get(key, loader)` 즉시 위임 경로.
-- [CacheAspectSupport](https://github.com/spring-projects/spring-framework/blob/v7.1.0/spring-context/src/main/java/org/springframework/cache/interceptor/CacheAspectSupport.java#L673-L691) · [AbstractCacheInvoker](https://github.com/spring-projects/spring-framework/blob/v7.1.0/spring-context/src/main/java/org/springframework/cache/interceptor/AbstractCacheInvoker.java#L163-L196) — Spring Framework 7.1.0의 호출 전 무효화와 즉시 연산 선택.
+- [Spring Framework 7.1.1의 TransactionAwareCacheDecorator](https://github.com/spring-projects/spring-framework/blob/v7.1.1/spring-context-support/src/main/java/org/springframework/cache/transaction/TransactionAwareCacheDecorator.java#L79-L152) — `get(key, loader)`의 즉시 적재와 커밋까지 미루는 연산.
+- Spring Framework 7.1.1 [중첩 트랜잭션의 저장점](https://github.com/spring-projects/spring-framework/blob/v7.1.1/spring-tx/src/main/java/org/springframework/transaction/support/AbstractPlatformTransactionManager.java#L449-L474) · [저장점 롤백 통지](https://github.com/spring-projects/spring-framework/blob/v7.1.1/spring-tx/src/main/java/org/springframework/transaction/support/AbstractTransactionStatus.java#L143-L153) · [기본 콜백](https://github.com/spring-projects/spring-framework/blob/v7.1.1/spring-tx/src/main/java/org/springframework/transaction/support/TransactionSynchronization.java#L95-L106) — 안쪽 변경을 되돌릴 때 호출되는 동기화 메서드.
+- [CacheAspectSupport](https://github.com/spring-projects/spring-framework/blob/v7.1.1/spring-context/src/main/java/org/springframework/cache/interceptor/CacheAspectSupport.java#L661-L680) · [AbstractCacheInvoker](https://github.com/spring-projects/spring-framework/blob/v7.1.1/spring-context/src/main/java/org/springframework/cache/interceptor/AbstractCacheInvoker.java#L155-L183) — Spring Framework 7.1.1에서 호출 전 무효화와 즉시 연산을 선택하는 기준.
+
+### 무효화 전달과 재처리
+
 - [Transactional Outbox Pattern](https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/transactional-outbox.html) — DB·이벤트 이중 쓰기, 재시도와 멱등 소비.
 - [Redis Replication](https://redis.io/docs/latest/operate/oss_and_stack/management/replication/) — 비동기 복제와 failover 유실.
-- [Redis WATCH](https://redis.io/docs/latest/commands/watch/) — 한 연결에서 감시하는 키가 바뀌면 이후 EXEC가 중단되는 조건.
+- [Redis Pub/Sub](https://redis.io/docs/latest/develop/pubsub/) · [XADD](https://redis.io/docs/latest/commands/xadd/) · [XACK](https://redis.io/docs/latest/commands/xack/) · [XAUTOCLAIM](https://redis.io/docs/latest/commands/xautoclaim/) — Redis 8.12.2의 알림 유실, 스트림 기록·인계와 소비 확인의 범위.
 - [Redis Client-side Caching: Avoiding Race Conditions](https://redis.io/docs/latest/develop/reference/client-side-caching/#avoiding-race-conditions) — 무효화보다 늦은 GET 응답과 적재 중 표시의 제거.

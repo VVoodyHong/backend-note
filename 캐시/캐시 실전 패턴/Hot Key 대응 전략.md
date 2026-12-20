@@ -2,7 +2,7 @@
 category: "캐시/캐시 실전 패턴"
 tags: ["cache", "hot-key", "redis", "redis-cluster", "load-balancing"]
 aliases: ["핫키"]
-updated: 2026-12-01
+updated: 2026-12-20
 ---
 
 # Hot Key 대응 전략
@@ -10,11 +10,13 @@ updated: 2026-12-01
 ## 핵심 정의
 핫키(hot key)는 요청이 집중되는 캐시 키다. 실시간 랭킹 하나를 모두가 조회하면 Redis Cluster 전체의 평균 CPU에는 여유가 있어도 랭킹 키를 읽는 노드의 CPU나 네트워크가 먼저 포화될 수 있다.
 
-클러스터는 키를 해시 슬롯(hash slot)에 분배한다. 한 키의 쓰기는 해당 슬롯의 프라이머리에 모인다. 읽기는 요청을 받는 노드와 복제본 사용 정책에 달려 있으므로, 병목을 찾을 때는 키별 접근 빈도와 노드별 부하를 함께 본다.
+[[#조회 횟수와 전송량이 가리키는 키|키별 접근 빈도]]와 노드별 부하를 함께 본다. 쓰기는 해당 키를 맡은 주 서버(프라이머리)에 모이고 읽기는 클라이언트가 복제본도 사용하는지에 따라 달라진다.
 
 ## 동작 원리 / 구조
 
 ### 왜 샤딩(sharding)만으로는 해결되지 않는가
+
+[[Redis Cluster#키가 슬롯과 노드로 가는 경로|Redis Cluster]]는 각 키에 해시 슬롯(hash slot) 번호를 매긴다. 여기서는 프라이머리 A·B·C가 각각 슬롯 `0–5460`, `5461–10922`, `10923–16383`을 맡고 읽기도 프라이머리로 보낸다.
 
 ```mermaid
 flowchart TD
@@ -24,19 +26,30 @@ flowchart TD
     K --> C["슬롯을 담당하는 C에<br/>이 키의 GET 300회/초"]
 ```
 
-그림은 3개 프라이머리 중 C가 슬롯 12046을 담당하고, 읽기도 프라이머리로 보내는 예다. 나머지 두 노드에 용량이 남아도 이 300회가 세 곳에 100회씩 분배되지는 않는다. 슬롯을 옮기면 300회가 새 소유 노드로 이동한다. L1에서 조회를 끝내거나 해당 샤드의 복제본에 읽기를 보내면 프라이머리의 요청 수를 줄일 수 있다.
+노드를 늘려도 `hot:ranking`의 슬롯은 12046이다. 담당 노드를 C에서 A로 바꾸면 300회가 모두 A로 옮겨 간다. 요청을 나누려면 앱의 로컬 캐시(L1)에서 조회를 끝내거나 다른 사본에서도 읽을 수 있어야 한다.
 
 ### 조회 횟수와 전송량이 가리키는 키
 
-Redis 8.6 이상에서 포화된 노드에 연결해 아래 순서로 조사할 수 있다. 첫 명령의 `METRICS 2`는 CPU와 네트워크 두 지표를, `COUNT 3`은 각 지표의 상위 키 세 개를 뜻한다.
+`redis-cli`로 측정할 Redis 8.6 이상 노드에 접속한다. 연습용 노드에서는 `rank:small`에 1바이트, `rank:big`에 8 KiB 값을 미리 넣어 둔다. `METRICS 2`는 CPU와 네트워크 두 지표를, `COUNT 3`은 각 지표의 상위 키 세 개를 뜻한다.
 
 ```redis
 HOTKEYS START METRICS 2 CPU NET COUNT 3 DURATION 60
 ```
 
-추적하는 동안 한 바이트 값 `rank:small`을 15번, 8 KiB 값 `rank:big`을 6번 읽었다. 같은 Redis 8.12.0 노드에서 `HOTKEYS STOP` 후 `HOTKEYS GET`을 실행하자 **`by-net-bytes` 1위는 덜 자주 읽은 `rank:big`**이었다. 이 지표는 키별 전송 바이트를 합산한다. CPU 병목은 같은 결과의 `by-cpu-time-us`에서 따로 확인한다.
+Redis 8.12.2의 단일 노드에서 두 키에만 `GET`을 보냈다. 60초가 지나기 전에 `HOTKEYS STOP`으로 추적을 멈추고 `HOTKEYS GET`의 `by-net-bytes`를 읽었다.
 
-추적은 지정한 60초 뒤 자동 종료하며, 클러스터에서는 노드별로 세션을 연다. `SAMPLE`은 추적 비율을, `SLOTS`는 추적할 슬롯을 제한한다. LFU 정책(`allkeys-lfu` 또는 `volatile-lfu`)을 쓰는 노드에서는 `redis-cli --hotkeys`로 접근 빈도 추정치를 볼 수도 있다. 애플리케이션에서 빈도를 측정할 때는 모든 키를 지표 레이블에 넣기 전에 샘플링이나 상위 키 집계를 검토한다.
+| 키 | `GET` 횟수 | 누적 바이트 |
+|---|---:|---:|
+| `rank:small` | 15 | 555 |
+| `rank:big` | 6 | 49,368 |
+
+**덜 자주 읽은 키가 전송량 1위**다. Redis 통신 규약 RESP2로 `rank:big`을 한 번 읽을 때 요청 27바이트, 응답 8,201바이트가 오갔다. 6번이면 `(27 + 8,201) × 6 = 49,368`바이트다. CPU 시간은 `by-cpu-time-us`에서 따로 본다.
+
+**두 키를 한 번에 읽으면?** 같은 값으로 새 추적을 시작해 `MGET rank:small rank:big`만 한 번 보냈다. 요청 45바이트와 응답 8,212바이트를 합치면 8,257바이트다. Redis는 합계를 키 수로 나눈 몫을 키마다 기록한다. 그래서 **두 키 모두 4,128바이트**로 나왔다. 여러 키를 함께 읽는다면 이 순위만으로 어느 값이 큰지 알기 어렵다.
+
+- **추적 세션**은 노드마다 연다. 추적 중 `HOTKEYS START`를 다시 보내면 오류가 난다. 60초 뒤 자동 종료되면 `HOTKEYS STOP`은 `nil`을 반환한다. 결과는 `HOTKEYS GET`으로 읽을 수 있다.
+- **측정 범위**는 `SAMPLE`로 추적 비율을, `SLOTS`로 대상 슬롯을 제한한다. 앱 지표에는 모든 키를 레이블로 붙이기보다 샘플링이나 상위 키 집계를 검토한다.
+- **접근 빈도**는 `redis-cli --hotkeys`로 추정할 수 있다. 노드가 [[Redis 메모리와 축출 정책#정책의 대상과 실패 방식|사용 빈도에 따라 키를 내보내는 LFU 정책]]인 `allkeys-lfu` 또는 `volatile-lfu`를 쓰는지 먼저 확인한다.
 
 ### 대응 기법
 
@@ -48,36 +61,51 @@ HOTKEYS START METRICS 2 CPU NET COUNT 3 DURATION 60
 
 #### 앱 인스턴스의 로컬 캐시
 
-앱 인스턴스 4개가 각각 같은 랭킹을 초당 수천 번 조회하고, L1 TTL은 2초라고 하자. 인스턴스마다 동시 미스를 하나로 병합하고 값 변경이나 조기 축출이 없으면, TTL이 지날 때마다 Redis에서 인스턴스당 한 번씩 읽는다. 트래픽이 계속 들어올 때 평균은 약 `4 ÷ 2 = 2회/초`다. 네 인스턴스의 만료 시각이 같으면 한순간에 4회가 몰릴 수 있다. [[로컬 캐시와 멀티레벨 캐시]]
+앱 인스턴스 4개가 각각 같은 랭킹을 초당 수천 번 조회한다. 각 로컬 캐시(L1)에서 적재한 뒤 2초가 지나면 만료되고, 조회해도 수명(TTL)은 늘지 않는다. 인스턴스마다 [[로컬 캐시와 멀티레벨 캐시#Caffeine 기반 L1 구성|동시 미스를 한 번의 적재로 병합]]한다. 값 변경이나 조기 축출이 없으면 Redis에서 인스턴스당 약 2초에 한 번 읽는다. 평균은 `4 ÷ 2 = 2회/초`지만, 만료 시각이 같으면 한순간에 4회가 몰릴 수 있다.
 
 #### 여러 슬롯에 사본 키 쓰기
 
-하나의 논리적 키를 `hot:ranking:0` ~ `hot:ranking:9`처럼 물리적으로 N개의 키로 복제해 슬롯에 분산 저장하고(서로 다른 슬롯도 같은 노드에 배치될 수 있어 토폴로지 확인 필요), 클라이언트가 요청마다 무작위 또는 라운드로빈으로 하나를 골라 조회한다. 쓰기 시에는 N개 사본을 갱신해야 한다. 아래 코드는 순차 갱신 개념 예시이며 전체 원자성·실패 복구·동시 갱신 순서를 보장하지 않는다. `RedisTemplate<String, Ranking>`과 직렬화 설정이 필요하다.
+랭킹을 세 키 `hot:ranking:0`·`hot:ranking:1`·`hot:ranking:2`에 복사한다. 클라이언트는 읽을 때 무작위로 한 키를 고르고, 쓸 때는 세 키를 모두 갱신한다.
+
+Java 서비스의 `RedisTemplate<String, Ranking>`에 `Ranking`용 값 직렬화기를 설정한다. 키에는 `setKeySerializer(StringRedisSerializer.UTF_8)`을 적용해 `redis-cli`에 입력한 키와 바이트를 맞춘다. 세 사본은 차례로 갱신한다.
 
 ```java
-private static final int SHARD_COUNT = 10;
+private static final int COPY_COUNT = 3;
 
 public Ranking getRanking() {
-    int shard = ThreadLocalRandom.current().nextInt(SHARD_COUNT);
-    return redisTemplate.opsForValue().get("hot:ranking:" + shard);
+    int copyIndex = ThreadLocalRandom.current().nextInt(COPY_COUNT);
+    return redisTemplate.opsForValue().get("hot:ranking:" + copyIndex);
 }
 
 public void updateRanking(Ranking ranking) {
-    for (int i = 0; i < SHARD_COUNT; i++) {
-        redisTemplate.opsForValue().set("hot:ranking:" + i, ranking, Duration.ofMinutes(1));
+    for (int i = 0; i < COPY_COUNT; i++) {
+        redisTemplate.opsForValue().set(
+            "hot:ranking:" + i, ranking, Duration.ofMinutes(1)
+        );
     }
 }
 ```
 
-`CLUSTER KEYSLOT`으로 확인하면 `hot:ranking:0`은 슬롯 15695, `hot:ranking:1`은 11630, `hot:ranking:2`는 7437에 속한다. 앞의 두 슬롯을 C가, 7437을 B가 담당하는 배치라면 세 사본의 읽기를 나눠 받는 노드는 두 대다. 사본 수, 슬롯 수, 실제 부하를 나눠 받는 노드 수를 따로 확인한다. 쓰는 쪽은 사본 10개를 갱신하며 도중에 실패하면 일부 키만 새 랭킹을 담을 수 있다. 고른 사본이 아직 없거나 만료되면 `getRanking()`은 `null`을 반환한다. 다른 사본이나 원본에서 다시 읽는 동작은 이 예제에서 생략했다.
+Redis 8.12.2에서 `CLUSTER KEYSLOT`으로 확인한 사본 0·1·2의 슬롯은 각각 15695, 11630, 7437이다. 앞의 두 슬롯을 C가 맡고 마지막 슬롯을 B가 맡는다. 랭킹 조회 300회/초를 세 키에 똑같은 확률로 보내면 사본당 평균 100회/초다.
+
+| 읽을 키 | C의 GET/초 | B의 GET/초 |
+|---|---:|---:|
+| 원래 `hot:ranking` | 300 | 0 |
+| 사본 0·1·2 | 200 | 100 |
+
+**자바 코드와 CLI에서 담당 노드가 다르면?** Spring Data Redis 4.2.1에서 `hot:ranking:0`을 UTF-8로 직렬화한 13바이트는 슬롯 15695(C)에 배정됐다. 키 직렬화 설정을 빼면 JDK 직렬화로 만든 20바이트가 슬롯 2175(A)에 배정됐다. 자바의 `String` 타입은 같아도 Redis가 받은 키가 다르다.
+
+**일부 사본만 갱신되면?** 0·1번에 이전 랭킹이 있고 2번은 만료됐다. `updateRanking()`이 0번을 갱신한 직후 예외로 중단되면 `getRanking()`이 고른 키에 따라 새 값, 옛값, `null` 중 하나가 나온다. 이 코드는 다른 사본이나 원본으로 재시도하지 않는다.
 
 #### 해당 샤드의 복제본에서 읽기
 
-Redis 복제본(replica)에 읽기 트래픽을 분산해 프라이머리(primary)의 부담을 던다. 다만 복제 지연(replication lag)만큼 최신성이 떨어질 수 있고, 애초에 클러스터 모드에서 특정 슬롯이 핫키면 그 슬롯을 담당하는 프라이머리-복제본 세트 자체가 몰릴 수 있어 근본 해법이 아니라 보조 수단에 가깝다.
+복제 지연(replication lag)을 허용할 수 있다면 원래 키를 같은 샤드의 복제본(replica)에서 읽어 프라이머리의 부하를 줄인다. 이 샤드 전체가 포화되면 다른 샤드에 여유가 있어도 활용할 수 없다.
 
 #### 클라이언트 사이드 캐싱과 무효화 알림
 
-Redis 6.0+에서는 클라이언트가 `CLIENT TRACKING`을 활성화해 읽은 키의 무효화 알림을 받을 수 있다. RESP3는 같은 연결에서 push 메시지를 받을 수 있다. RESP2는 별도 연결로 알림을 보내도록 `REDIRECT`를 구성한다. 히트는 로컬에서 끝나지만 추적 연결이 끊겼을 때 보관한 값을 폐기하거나 재동기화할 책임은 클라이언트에 있다.
+Redis 6.0+에서는 클라이언트가 `CLIENT TRACKING`을 활성화해 읽은 키의 무효화 알림을 받을 수 있다. RESP3는 같은 연결에서 push 메시지를 받을 수 있다. RESP2는 별도 연결로 알림을 보내도록 `REDIRECT`를 구성한다. 클라이언트가 로컬 캐시에서 값을 찾으면 Redis에 요청하지 않는다.
+
+추적 연결이 끊기면 클라이언트는 보관한 값을 버리거나 다시 동기화한다. 선택한 핫키만 캐시한다면 [[로컬 캐시와 멀티레벨 캐시#OPTIN에서 추적할 읽기를 지정한다|조회와 무효화 추적이 함께 등록되는 조건]]을 확인한다.
 
 ### GEO 인덱스와 검색 결과 캐시
 
@@ -91,39 +119,61 @@ Redis 6.0+에서는 클라이언트가 `CLIENT TRACKING`을 활성화해 읽은 
 
 읽기 복제본은 연결에 `READONLY`를 설정해 조회하며, 최근의 위치 변경이 아직 도착하지 않았을 수 있다. 앱이 `chargers:fra:0`·`chargers:fra:1`로 복제할 때는 두 키가 실제로 다른 노드에 배치됐는지 확인한다. 지역별 분할이라면 경계 너머의 충전기도 포함하도록 여러 키에서 얻은 결과를 합쳐 거리순으로 정렬한다.
 
-**검색 결과**를 캐싱할 때는 기준이 달라진다. [[Redis 자료구조#GEO 반경 검색에서 후보와 거리 판정|충전기 세 곳 예제]]의 같은 중심에서 반경 1 km 결과는 `[A, B]`, 0.5 km 결과는 `[A]`다. 최종 목록을 그대로 재사용할 키에는 인덱스·중심 좌표·반경과 결과를 바꾸는 필터·정렬·개수 제한을 반영한다. 위치 갱신의 허용 지연에 맞춰 결과를 만료하거나 무효화한다. 주변 사용자를 한 격자로 묶어 재사용하려면 검색 원을 모두 덮는 후보 목록을 캐싱하고, 응답 시 실제 중심과 반경으로 다시 걸러낸다.
+**검색 결과**를 캐싱할 때는 기준이 달라진다. [[Redis 자료구조#GEO 반경 검색에서 후보와 거리 판정|충전기 세 곳 예제]]의 같은 중심에서 반경 1 km 결과는 `[A, B]`, 0.5 km 결과는 `[A]`다. 위치 변경을 얼마나 늦게 반영해도 되는지에 따라 결과를 만료하거나 무효화한다.
+
+- **최종 목록을 재사용**할 때는 인덱스·중심 좌표·반경과 결과를 바꾸는 필터·정렬·개수 제한을 캐시 키에 반영한다.
+- **같은 격자의 사용자들이 후보를 공유**한다면 각 사용자의 검색 원을 모두 덮는 후보 목록을 캐싱한다. 응답할 때는 실제 중심과 반경으로 다시 거른다.
 
 ## 실무 관점
-- 이벤트 시작 전에 노드별 CPU와 네트워크 처리량을 측정한다. 예상되는 인기 키는 [[캐시 워밍 전략]]으로 준비하고, 적중 요청도 노드 용량을 넘는다면 L1이나 읽기 분산을 준비한다.
-- **캐시가 적중해도 노드가 포화되는가?** [[캐시 스탬피드]]라면 만료 후 같은 값을 재적재하는 요청을 합칠 수 있다. 적중 중인 핫키라면 재적재가 없어도 읽기가 몰린다. 로컬 캐시나 복제 키로 읽기를 분산한다.
-- **키 복제 방식의 함정**: 복제된 키 중 일부만 갱신에 실패하면 클라이언트가 조회하는 샤드에 따라 다른 값을 보게 되는 불일치가 생긴다. 갱신은 반드시 전체 샤드에 대해 성공/실패를 확인하고, 실패한 샤드는 재시도 또는 최소한 로그로 남겨 추적해야 한다.
-- **클러스터 리샤딩으로는 해결 안 됨**: Redis Cluster의 슬롯 재분배(resharding)는 서로 다른 키들의 분포를 조정할 뿐, 이미 핫키인 특정 키 하나의 트래픽 집중 자체를 줄여주지 않는다. 오히려 리샤딩 도중 해당 슬롯이 마이그레이션 상태(`MIGRATING`/`IMPORTING`)에 들어가면 그 핫키에 대한 모든 요청이 일시적으로 더 느려질 수 있다.
-- **모니터링 포인트**: 노드별 CPU 사용률 편차, 노드별 네트워크 인바운드/아웃바운드 바이트, 슬롯별 명령 처리량을 함께 봐야 "클러스터 평균은 정상인데 특정 노드만 과부하"인 핫키 패턴을 놓치지 않는다.
+- 이벤트 전에 노드별 CPU와 네트워크 처리량을 측정한다. 인기 키는 [[캐시 워밍 전략#배치 사전 적재 예시|트래픽이 오기 전에 채운다]].
+- **캐시가 적중해도 노드가 포화되는가?** 그렇다면 로컬 캐시나 복제 키로 읽기를 분산한다. 만료 후 원본 조회가 몰리는 스탬피드라면 [[캐시 스탬피드#같은 키의 적재 요청 병합(singleflight)|같은 값의 재적재 요청을 합친다]].
+- **일부 사본만 갱신됐다면** 사본별 버전과 실패 기록을 확인한다. 실패한 쓰기를 다시 보낼 때 더 최신 랭킹을 덮지 않도록 버전을 비교한다.
+- **슬롯을 옮긴 뒤에도** 노드별 CPU, 송수신 바이트, 슬롯별 처리량을 비교한다. 랭킹 키 하나의 슬롯만 옮기면 초당 300회가 모두 새 노드로 간다. [[#여러 슬롯에 사본 키 쓰기|세 사본을 두 노드에 나눈 예]]에서는 평균 200회와 100회로 갈렸다.
 
 ## 심화 Q&A
 
 ### Q. 복제 키에 같은 hash tag를 붙여 한 번에 갱신하면 읽기 부하도 분산되는가?
-`hot:{ranking}:0`, `hot:{ranking}:1`처럼 같은 해시 태그(hash tag)를 쓰면 중괄호 안의 `ranking`만 해싱하므로 모든 사본이 같은 슬롯에 놓인다. Redis 8.10.2에서도 이 규칙은 동일하다. 하나의 MSET 등으로 원자적 갱신을 할 수 있는 배치가 되지만, 같은 슬롯의 프라이머리 하나에 요청이 모여 여러 노드로 읽기를 나누려는 목적은 달성하지 못한다.
+같은 해시 태그를 쓰면 사본을 늘려도 한 프라이머리가 모든 키를 맡는다. Redis Cluster 8.12.2에서 `hot:{ranking}:0`부터 `hot:{ranking}:2`까지는 중괄호 안의 `ranking`만으로 슬롯 7709가 정해져 프라이머리 B가 읽기를 모두 처리했다.
 
-여러 노드로 분산할 사본은 서로 다른 슬롯과 실제 소유 노드에 배치되는지 확인해야 한다. 이 경우 사본 전체에 걸친 하나의 원자적 다중 키 연산은 사용할 수 없으며 pipeline으로 묶어도 원자성이 생기지 않는다. 사본별 갱신 상태·버전·실패 복구와 허용할 최신성 차이를 설계한다. 단일 원본 값의 엄격한 최신성이 필요해 이러한 비용을 감당할 수 없다면, 키 사본 수를 늘리기보다 허용 범위 내 L1 캐시·요청 병합이나 데이터 모델 변경을 검토한다([[Redis Cluster]]).
+대신 같은 슬롯에 있어 한 명령으로 세 키를 바꿀 수 있다. 앞의 Java 예제처럼 TTL을 1분씩 둔 뒤 `MSET`으로 덮어쓰니 세 키의 `TTL`이 모두 `-1`로 바뀌었다. 새 값에도 1분을 지정하려면 Redis 8.4부터 지원하는 `MSETEX`를 쓸 수 있다.
 
-### Q. 로컬 캐시(L1)로 핫키를 흡수하는 방식과 키 복제 방식 중 어떤 상황에서 무엇을 선택하는가?
-읽기 전용이거나 최신성 요구가 느슨한 데이터(랭킹, 인기 게시물)는 로컬 캐시가 구현이 단순하고 Redis 부하를 가장 크게 줄이므로 우선 검토 대상이다. 반면 각 인스턴스의 로컬 메모리·CPU 제약이 크거나, 여러 서비스/언어가 같은 Redis를 공유해 로컬 캐시를 일관되게 두기 어려운 환경이라면 Redis 레벨에서 해결하는 키 복제가 더 적합하다. 두 방식은 배타적이지 않고, 로컬 캐시를 1차 방어선으로 두고 로컬 캐시 미스분에 대해서만 키 복제된 Redis를 조회하는 조합도 가능하다.
+```redis
+MSETEX 3 hot:{ranking}:0 v3 hot:{ranking}:1 v3 hot:{ranking}:2 v3 EX 60
+```
 
-### Q. 키 복제 방식에서 샤드 개수(N)를 늘리면 늘릴수록 항상 좋은가?
-아니다. 샤드 수를 늘리면 읽기 분산 효과는 커지지만, 쓰기 시 갱신해야 할 키 수도 그만큼 늘어나 쓰기 지연시간과 실패 가능성이 커진다. 또한 각 샤드가 서로 다른 순간에 갱신되면(원자적으로 전체를 갱신하지 못하면) 조회 시점에 따라 다른 클라이언트가 서로 다른 버전의 값을 보는 창(window)이 넓어진다. 쓰기 빈도가 낮고 읽기 트래픽이 매우 높은 데이터일수록 샤드 수를 늘리는 이득이 크고, 쓰기가 잦은 데이터는 샤드 수를 늘리는 것 자체가 부담이 된다.
+이 명령 직후 세 키 모두 TTL이 60초였다. 여러 노드로 나눈 사본에는 이 조합을 쓸 수 없다. 파이프라인으로 보내더라도 사본별 갱신 결과와 실패 복구를 따로 관리한다.
 
-### Q. Redis Cluster 환경에서 왜 특정 노드만 부하가 몰리는 현상이 슬롯 분포가 균등해도 발생하는가?
-슬롯 분포의 균등성은 노드별 슬롯 수가 비슷하다는 뜻이며 키 개수·값 크기·요청 빈도까지 균등하다는 뜻은 아니다. 16384개 슬롯에 키가 고르게 분산되어 있어도, 그중 단 하나의 키가 전체 트래픽의 상당 부분을 차지하면 그 키가 속한 슬롯을 담당하는 노드만 부하가 집중된다. 슬롯/키 개수 기준의 균형과 트래픽 기준의 균형은 별개의 문제이므로, 클러스터 설계 시 키 개수뿐 아니라 예상 접근 빈도까지 고려해야 한다.
+### Q. 랭킹 사본은 앱과 Redis 중 어디에 두는가?
+각 앱에 메모리 여유가 있고 랭킹 변경이 늦게 보여도 된다면 L1에 둔다. 앱마다 캐시를 유지하기 어렵거나 여러 서비스가 같은 Redis를 쓴다면 Redis에 사본 키를 두는 방법을 검토한다. 두 방식을 조합하면 L1 미스 때만 Redis의 사본 키를 읽는다.
 
-### Q. 클라이언트 사이드 캐싱과 애플리케이션이 직접 두는 로컬 캐시(L1)의 차이는 무엇인가?
-애플리케이션이 직접 두는 로컬 캐시는 무효화 로직(TTL, Pub-Sub 전파 등)을 애플리케이션이 책임지고 관리해야 하는 반면, 클라이언트 사이드 캐싱은 Redis 서버가 클라이언트에게 "이 키가 변경되었다"는 무효화 신호를 프로토콜 차원에서 push해주므로 서버 변경 추적을 활용한다는 차이가 있다. 연결 단절 시 캐시 폐기·재동기화, 늦게 도착한 응답의 재적재 경쟁, 로컬 용량 관리까지 지원하는 클라이언트가 필요하다. 다만 이 기능은 클라이언트 라이브러리와 Redis 버전의 지원 여부에 의존하므로, 도입 전 사용 중인 클라이언트(Lettuce, Jedis 등)와 Redis 버전의 실제 지원 범위를 확인해야 한다.
+### Q. 사본 키를 늘리면 읽기 부하가 항상 더 잘 분산되는가?
+사본을 더 만들어도 가장 바쁜 노드의 부하가 늘 수 있다. [[#여러 슬롯에 사본 키 쓰기|초당 300회 조회하는 랭킹]]에 `hot:ranking:3`과 `hot:ranking:4`를 차례로 추가했다. 3번은 A의 슬롯 3372, 4번은 C의 슬롯 15819였다. 아래는 사본을 같은 확률로 선택할 때의 기댓값이다.
 
-### Q. 핫키 탐지를 실시간으로 하지 않고 사후에 로그 분석으로만 하면 어떤 위험이 있는가?
-핫키로 인한 노드 과부하는 초 단위로 빠르게 전체 응답 지연시간에 영향을 주는 반면, 로그 배치 분석은 보통 수 분~수십 분의 지연을 갖는다. 그 사이 특정 노드가 포화되어 타임아웃이 연쇄적으로 발생하면 이미 장애가 사용자에게 노출된 이후에야 원인 키를 특정하게 된다. 실시간에 가까운 탐지(`HOTKEYS` 추적, 노드별 리소스 알람)를 갖추지 않으면 핫키 대응이 항상 사후 대응(reactive)에 머물게 된다.
+| 사본 수 | C가 맡는 번호 | C의 GET/초 |
+|---|---|---:|
+| 3개 | 0·1 | 200 |
+| 4개 | 0·1 | 150 |
+| 5개 | 0·1·4 | 180 |
 
-### Q. 이벤트성 트래픽 폭증이 예상되는 핫키에 대해, 어느 정도 여유를 두고 사전 대응을 해야 하는가?
-정답은 없지만 실무적으로는 예상 피크 트래픽을 기준으로 "로컬 캐시가 흡수하는 비율"과 "그래도 Redis로 새는 트래픽"을 역산해, 새는 트래픽만으로도 단일 노드가 감당 가능한지 부하 테스트로 검증하는 절차가 일반적이다. 로컬 캐시 TTL을 얼마나 짧게(또는 길게) 둘지도 이 역산 결과에 따라 결정하며, 여유가 부족하다고 판단되면 이벤트 시작 전에 키 복제 샤드 수를 늘리거나 별도의 전용 캐시 노드를 임시로 증설하는 방식으로 보강한다.
+다섯 번째 사본이 C에 들어가면서 C의 몫이 절반에서 5분의 3으로 늘었다. 쓰기도 랭킹 한 번에 다섯 건으로 늘어난다. `COPY_COUNT`를 늘리기 전 실제 슬롯 배치와 사본별 갱신 비용을 확인한다.
+
+### Q. L1에서 어떤 키를 지울지 누가 알려 줄까?
+앱이 직접 관리하면 TTL이나 Pub-Sub 알림을 기준으로 버릴 키를 정한다. Redis의 [[#클라이언트 사이드 캐싱과 무효화 알림|클라이언트 사이드 캐싱]]에서는 서버가 추적 중인 키의 변경을 통지한다. 라이브러리의 지원 버전과 연결 단절 시 캐시 폐기·재동기화, 늦은 응답의 재적재 방지, 로컬 용량 관리를 확인한다.
+
+### Q. 나중에 로그만 보고 핫키를 찾으면 늦을까?
+집계가 끝나기 전에 한 노드에서 타임아웃이 시작될 수 있다. 전체 평균에 가려지지 않도록 노드별 CPU·네트워크를 감시한다. `HOTKEYS`는 추적을 켠 구간의 키만 보여 주므로 과거 요청을 특정하려면 그때 남긴 로그나 지표도 필요하다.
+
+### Q. 배포 직후에도 Redis 한도를 지키려면 L1 적중률이 얼마여야 하는가?
+예상 피크가 초당 20,000회이고 Redis 프라이머리 한 대가 목표 지연을 지키며 초당 4,000회 처리한다면 L1 적중률은 최소 80%여야 한다. 응답 크기는 같고 다른 키의 부하와 요청 병합은 없다고 가정한다.
+
+```text
+평상시 적중 90% · 미스 10%
+  20,000 × 0.1 = 2,000회/초
+재배포 적중 70% · 미스 30%
+  20,000 × 0.3 = 6,000회/초
+```
+
+미스 비율이 `4,000 ÷ 20,000 = 20%` 이하여야 한도를 지킨다. 재배포 때는 초당 2,000회가 초과된다. 실제 한도에서 다른 키가 쓸 처리량을 빼고, 배포나 동시 만료 직후의 낮은 적중률로 부하를 검증한다.
 
 ## 관련 개념
 - [캐시 스탬피드](../캐시%20전략/캐시%20스탬피드.md)
@@ -133,10 +183,13 @@ Redis 6.0+에서는 클라이언트가 `CLIENT TRACKING`을 활성화해 읽은 
 
 ## 참고 자료
 
-- [HOTKEYS START](https://redis.io/docs/latest/commands/hotkeys-start/) · [HOTKEYS GET](https://redis.io/docs/latest/commands/hotkeys-get/) — Redis 8.6+: METRICS·COUNT·SAMPLE 확률·SLOTS 구문.
-- [HOTKEYS STOP](https://redis.io/docs/latest/commands/hotkeys-stop/) · [Redis 8.10.2 hotkeys.c](https://github.com/redis/redis/blob/8.10.2/src/hotkeys.c#L466-L507) — 종료 후 결과 보존, 인스턴스별 세션의 조회.
-- [Client-side Caching Reference](https://redis.io/docs/latest/develop/reference/client-side-caching/) — Redis 6.0+ tracking, RESP3 push와 RESP2 redirect, 연결 단절 후 캐시 처리.
 - [Redis Cluster Specification](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/) — 슬롯과 노드 분배, 단일 키의 확장 제약, Hash tags 절의 같은 슬롯 배치와 다중 키 제약.
-- [READONLY](https://redis.io/docs/latest/commands/readonly/) · [GEOSEARCH](https://redis.io/docs/latest/commands/geosearch/) — Redis Cluster 3.0+ 복제본 연결의 읽기·지연 허용 범위, Redis 6.2+ 단일 GEO 키의 검색 조건.
+- [Redis 8.12.2 cluster.h](https://github.com/redis/redis/blob/8.12.2/src/cluster.h#L60-L78) — `keyHashSlot`이 중괄호로 묶인 부분만 해싱하는 조건.
+- [RedisTemplate 4.2.1](https://github.com/spring-projects/spring-data-redis/blob/4.2.1/src/main/java/org/springframework/data/redis/core/RedisTemplate.java#L144-L157) · [StringRedisSerializer](https://github.com/spring-projects/spring-data-redis/blob/4.2.1/src/main/java/org/springframework/data/redis/serializer/StringRedisSerializer.java) · [CLUSTER KEYSLOT](https://redis.io/docs/latest/commands/cluster-keyslot/) — 기본 JDK 직렬화와 UTF-8 문자열 키의 슬롯 비교.
+- [HOTKEYS START](https://redis.io/docs/latest/commands/hotkeys-start/) · [HOTKEYS GET](https://redis.io/docs/latest/commands/hotkeys-get/) — Redis 8.6+: METRICS·COUNT·SAMPLE 확률·SLOTS 구문.
+- Redis 8.12.2의 [명령별 송수신 바이트](https://github.com/redis/redis/blob/8.12.2/src/server.c#L4514-L4522) · [키 수로 나누는 계산](https://github.com/redis/redis/blob/8.12.2/src/hotkeys.c#L117-L124) · [키별 집계](https://github.com/redis/redis/blob/8.12.2/src/hotkeys.c#L149-L162) — 한 명령에 키가 여러 개일 때의 처리.
+- [HOTKEYS STOP](https://redis.io/docs/latest/commands/hotkeys-stop/) · [Redis 8.12.2 hotkeys.c](https://github.com/redis/redis/blob/8.12.2/src/hotkeys.c#L471-L500) — 추적 중지 후 남은 결과와 세션이 없는 경우의 `GET` 응답.
 - [Scaling Memcache at Facebook](https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf) — NSDI 원 논문, hot key·클라이언트 부하 및 복제 설계.
-- [Redis 8.10.2 cluster.h](https://github.com/redis/redis/blob/8.10.2/src/cluster.h) — keyHashSlot의 중괄호 내부 해싱 규칙.
+- [READONLY](https://redis.io/docs/latest/commands/readonly/) · [GEOSEARCH](https://redis.io/docs/latest/commands/geosearch/) — Redis Cluster 3.0+ 복제본 연결의 읽기·지연 허용 범위, Redis 6.2+ 단일 GEO 키의 검색 조건.
+- [MSET](https://redis.io/docs/latest/commands/mset/) · [MSETEX](https://redis.io/docs/latest/commands/msetex/) — 같은 슬롯 사본의 일괄 변경과 Redis 8.4부터 가능한 일괄 TTL 지정.
+- [Client-side Caching Reference](https://redis.io/docs/latest/develop/reference/client-side-caching/) — Redis 6.0+ tracking, RESP3 push와 RESP2 redirect, 연결 단절 후 캐시 처리.

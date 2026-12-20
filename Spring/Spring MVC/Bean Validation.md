@@ -1,16 +1,16 @@
 ---
 category: "Spring/Spring MVC"
 tags: ["spring", "spring-mvc", "bean-validation", "jakarta-validation", "hibernate-validator"]
-aliases: ["Jakarta Validation"]
-updated: 2026-12-01
+aliases: ["Jakarta Validation", "빈 검증"]
+updated: 2026-12-20
 ---
 
 # Bean Validation
 
 ## 핵심 정의
-빈 검증(Bean Validation, Jakarta Validation)은 객체의 필드, 메서드 인자, 반환값에 선언한 제약을 검사하는 명세다. Spring MVC에서 요청 본문 DTO의 필드를 검증하는 경로와 메서드 인자나 반환값에 직접 붙인 제약을 검증하는 경로는 진입 조건과 예외 타입이 다르다.
+빈 검증(Bean Validation, Jakarta Validation)은 객체의 필드, 메서드 인자, 반환값에 선언한 제약을 검사하는 명세다. Spring MVC에서는 [[#같은 DTO 오류인데 예외 타입이 달라지는 경우|사용자 이름이 빈 문자열인 요청]]을 받아도 제약을 붙인 위치에 따라 다른 예외가 발생한다.
 
-`@Valid`를 붙인 요청 DTO는 객체 내부의 제약을 검사한다. `@RequestParam`의 값 범위를 검사하려면 `@Min`처럼 인자에 직접 제약을 붙인다. 아래 예는 `spring-boot-starter-validation`과 Hibernate Validator를 사용한다.
+요청 본문을 받는 데이터 전달 객체(Data Transfer Object, DTO)의 필드를 검사하려면 컨트롤러 인자에 `@Valid`를 붙인다. 쿼리 값의 범위는 `@RequestParam` 인자에 `@Min` 같은 제약을 직접 붙여 검사한다. [[#같은 메서드 검증 예외인데 400과 500이 갈리는 경우|입력과 반환값 중 어느 쪽이 규칙을 어겼는지]]에 따라 HTTP 응답도 달라진다. 아래 예는 `spring-boot-starter-validation`과 Hibernate Validator를 사용한다.
 
 ## 동작 원리 / 구조
 
@@ -19,19 +19,15 @@ updated: 2026-12-01
 ```mermaid
 flowchart TD
     accTitle: POST /users 본문 검증 결과
-    accDescr: 본문을 DTO로 변환한 뒤 Valid 또는 Validated를 보고 검증한다. 제약을 만족하면 컨트롤러를 호출한다. 위반하면 MethodArgumentNotValidException이 예외 처리로 넘어간다.
-    A["POST /users"] --> B["본문 → DTO"]
-    B --> C["@Valid · @Validated"]
-    C --> D["LocalValidatorFactoryBean"]
-    D --> E["Hibernate Validator"]
-    E -->|통과| F["컨트롤러 호출"]
-    E -->|위반| G["검증 예외"]
-    G --> H["예외 응답"]
+    accDescr: POST /users의 본문을 DTO로 변환하고 Valid 또는 Validated가 붙은 인자를 검사한다. 이 예에서는 BindingResult가 없어 제약을 위반하면 컨트롤러를 건너뛰고 예외를 처리한다. 검증을 통과하면 컨트롤러를 호출한다.
+    A["POST /users<br/>본문을 DTO로 변환"] -->|"@Valid · @Validated"| B["LocalValidatorFactoryBean<br/>Hibernate Validator 호출"]
+    B -->|통과| C["컨트롤러 호출"]
+    B -->|위반| D["검증 예외<br/>예외 응답 처리"]
 ```
 
 `HandlerMethodArgumentResolver`가 본문 인자를 준비한다. 검증이 실패하면 `MethodArgumentNotValidException`이 `HandlerExceptionResolver` 경로로 전달된다.
 
-주요 제약 어노테이션 예시:
+`username`과 `email`은 필수다. `age`와 `apiKey`는 값이 있을 때만 범위와 형식을 검사한다. 다음 두 클래스는 각각 별도 파일로 등록한다.
 
 ```java
 public record CreateUserRequest(
@@ -54,74 +50,223 @@ public record CreateUserRequest(
 
 ```java
 @RestController
-@RequiredArgsConstructor
 public class UserController {
 
     @PostMapping("/users")
-    public ResponseEntity<Void> create(@Valid @RequestBody CreateUserRequest request) {
-        // 검증 실패 시 이 코드는 실행되지 않고
-        // MethodArgumentNotValidException이 발생한다.
+    public ResponseEntity<Void> create(
+            @Valid @RequestBody CreateUserRequest request) {
         return ResponseEntity.ok().build();
     }
 }
 ```
 
-동작 흐름:
+### 같은 등록 요청의 성공과 실패
 
-1. `RequestMappingHandlerAdapter`가 파라미터를 바인딩하는 과정에서 `@Valid`(표준) 또는 `@Validated`(Spring 전용, 그룹 지정 가능)를 발견하면 검증을 트리거한다.
-2. 실제 검증은 `LocalValidatorFactoryBean`이 감싸고 있는 `jakarta.validation.Validator` 구현체(Hibernate Validator)가 수행한다.
-3. Spring MVC의 개별 객체 검증은 `@RequestBody`와 `@ModelAttribute` 모두 `MethodArgumentNotValidException`으로 처리된다. 이 예외는 `BindException`의 하위 타입이다. 메서드 인자에 직접 제약을 붙이면 `HandlerMethodValidationException`을 사용하는 내장 메서드 검증이 우선한다. Framework 7.0.9·7.1.0에서는 `@Valid @RequestBody List<DTO>`의 요소 검증도 이 경로를 선택한다.
-4. 해당 객체 인자 바로 뒤에 Errors/BindingResult를 두면 그 객체의 오류를 직접 처리할 수 있다. 다른 인자의 메서드 검증 실패까지 모두 흡수하는 것은 아니다.
-5. 입력 본문 검증이 실패하면 `MethodArgumentNotValidException`을 처리하는 `@ExceptionHandler`에서 오류 응답을 만든다. 여러 컨트롤러가 공유할 포맷이면 그 핸들러를 `@ControllerAdvice`에 둔다.
+`POST /users`에 `Content-Type: application/json`을 보내고 본문만 바꾼다. Framework 7.1.0과 Jackson 3.1.8의 기본 MVC 검증을 사용했고, 컨트롤러 클래스에는 `@Validated`를 붙이지 않았다. 정상 요청의 본문은 다음과 같다.
 
-Framework 7.0.9·7.1.0의 기본 MVC 검증에서 같은 사용자 등록 본문은 문제가 발견되는 단계에 따라 다르게 처리됐다. 컨트롤러 클래스에는 AOP 검증용 `@Validated`를 붙이지 않았다.
+```json
+{
+  "username": "Mina",
+  "email": "mina@example.com"
+}
+```
 
-1. **JSON 문법 오류** — DTO를 만들기 전에 `HttpMessageNotReadableException`이 발생한다. 인자 뒤에 `BindingResult`를 선언해도 이 변환 오류를 받을 수 없다.
-2. **올바른 JSON, 빈 `username`** — DTO는 생성되고 `@Valid` 검증에서 실패한다. 바로 뒤에 `BindingResult`가 있으면 컨트롤러가 오류를 받고, 없으면 `MethodArgumentNotValidException`이 발생한다.
-3. **본문 없음** — `@Valid @RequestBody(required = false)`는 `null`을 전달한다. 같은 인자에 `@NotNull`까지 붙이면 MVC 내장 메서드 검증이 `HandlerMethodValidationException`으로 거부한다.
+| 본문 | 결과 |
+|---|---|
+| 위 JSON | 메서드 실행, 200과 빈 응답 본문 |
+| 여는 중괄호 `{`만 전송 | JSON 변환에서 400 |
+| 본문 0바이트 또는 JSON `null` | 필수 본문 누락으로 400 |
+| 같은 JSON에서 `username`만 `""` | DTO 검증에서 400 |
 
-메서드 검증(Method Validation)의 실행 경계는 빈 종류에 따라 다르다. 일반 빈에서는 클래스에 `@Validated`를 붙이고 `MethodValidationPostProcessor`가 만든 프록시를 거쳐야 인자·반환값 제약 검사가 실행된다. 기본적으로 `ConstraintViolationException`을 사용한다. Spring Framework 6.1부터 MVC는 컨트롤러의 메서드 인자와 반환값을 내장 검증하고 `HandlerMethodValidationException`으로 위반을 전달한다.
+`age`와 `apiKey`는 선택 항목이다. 나이를 생략해도 `"age": null`을 보내도 `Integer age`는 `null`이다. 다른 필드가 유효하면 200이다.
 
-MVC·WebFlux에서 컨트롤러 클래스에 `@Validated`가 있으면 내장 메서드 검증을 건너뛴다. 직접 선언한 메서드 제약은 일반 빈과 같은 AOP 검증 구성이 있어야 실행된다. 개별 요청 본문 바인딩의 검증은 별도 경로다.
+위 표의 400 응답은 어느 단계에서 중단됐을까?
 
-Framework 7.0.9·7.1.0에서 WebFlux 내장 메서드 검증은 핸들러 인자의 `@RequestParam @Min` 위반을 `HandlerMethodValidationException`으로 알린다. `@Valid @RequestBody Mono<DTO>`는 본문을 구독해 디코딩한 객체를 검사한다. 다른 인자가 통과해도 본문 위반은 `WebExchangeBindException`으로 전달된다.
+- JSON을 읽지 못했거나 필수 본문이 없으면 `HttpMessageNotReadableException`이 발생한다. DTO 검증까지 가지 못한다.
+- 위 `create()`에서 DTO 변환 뒤 필드 제약을 위반하면 `MethodArgumentNotValidException`이 발생한다. [[#메서드 검증이 실행되는 위치|오류를 컨트롤러에서 직접 받는 방법]]도 있다.
 
-이 내장 경로에서는 `@NotBlank`를 붙인 직접 반환값이나 `@Valid`를 붙인 `Mono<DTO>` 응답 값이 그대로 전달될 수 있다. 직접 반환값에는 AOP 메서드 검증을 적용하고, Publisher가 내보낸 값은 응답 파이프라인에서 검사할 수 있다.
+### 같은 DTO 오류인데 예외 타입이 달라지는 경우
 
-일반 빈의 AOP 검증은 기본적으로 ConstraintViolationException을 던지지만, MethodValidationPostProcessor의 adaptConstraintViolations=true를 설정하면 MethodValidationException으로 결과를 변환할 수 있다. 예제의 age와 apiKey는 null을 허용하며 필수 입력이라면 NotNull/NotBlank를 추가한다.
+위 기본 핸들러의 본문 인자에 `@NotNull`만 더해 `username`이 `""`인 같은 요청을 보냈다. Framework 7.0.9·7.1.0에서 두 경우 모두 `username`의 `@NotBlank`·`@Size` 위반으로 400이었고 컨트롤러는 실행되지 않았다.
+
+- **`@Valid`만 선언** — 객체 검증에서 `MethodArgumentNotValidException`이 발생했다.
+- **본문 인자에 `@NotNull` 추가** — 본문이 DTO로 변환돼 직접 제약은 통과했다. `@Valid`로 이어진 필드 위반은 내장 메서드 검증의 `HandlerMethodValidationException`에 담겼다.
+
+같은 DTO에서 `required = false`로 바꾸면 본문 0바이트와 문서 전체가 JSON `null`인 입력을 모두 Java `null`로 받는다. 그 인자에 `@NotNull`을 추가하면 두 입력 모두 메서드 검증에서 `HandlerMethodValidationException`과 400이 된다. 빈 객체 `{}`는 DTO로 변환되므로 `@Valid`만으로도 필수 필드의 위반이 드러난다.
+
+생략을 허용한 값에 기본값을 넣을 시점도 확인한다. [[OpenAPI와 Swagger 문서화#문서에 적힌 기본값은 요청에서 언제 채워질까?|같은 주문 미리보기 요청]]은 `@Min(1)`이 적용된 `pageSize`를 생략했을 때와 `0`을 보냈을 때를 비교한다.
+
+### 중첩 객체가 없을 때와 비어 있을 때
+
+등록 요청에서 프로필만 떼어 보자. Spring MVC 7.1.1·Hibernate Validator 9.1.6.Final의 MockMvc에서 컨트롤러가 `@Valid @RequestBody Member`를 받는다. `profile`에 `@NotNull`을 추가하는 경우와 비교했다.
+
+```java
+record Profile(@NotBlank String displayName) {}
+record Member(@Valid Profile profile) {}
+```
+
+| 본문의 `profile` | `@Valid`만 | `@NotNull`도 지정 |
+|---|---:|---:|
+| 누락 또는 `null` | 200 | 400 |
+| 빈 객체 `{}` | 400 | 400 |
+| 이름이 `Mina`인 객체 | 200 | 200 |
+
+`@Valid`는 참조가 있을 때 안으로 들어가 검사한다. `{"profile":{}}`이면 오류 필드는 `profile.displayName`이다. `{"profile":null}`일 때 필수 제약에 걸리는 필드는 `profile` 자체다. 400인 경우 모두 컨트롤러 본문에 진입하지 않았다.
+
+### 메서드 검증이 실행되는 위치
+
+Spring MVC에서는 **객체를 바인딩할 때**와 **메서드를 호출할 때** 검증할 수 있다. 예외 처리기에서 둘을 구분해야 같은 응답 형식으로 변환할 수 있다.
+
+- **객체 한 개** — `@RequestBody`나 `@ModelAttribute`로 받은 객체만 검증하다 실패하면 `BindException`의 하위 타입인 `MethodArgumentNotValidException`이 발생한다. 해당 인자 바로 뒤에 `Errors`나 `BindingResult`를 두면 직접 처리할 수 있다.
+- **메서드 검증**(method validation) — Framework 6.1부터 MVC는 인자나 반환값에 직접 붙인 제약을 검사하고 위반을 `HandlerMethodValidationException`으로 알린다. 한 객체의 오류를 직접 받아도 다른 인자의 위반은 별도로 전달될 수 있다.
+
+Framework 7.0.9·7.1.0에서 `@Valid @RequestBody List<DTO>`의 요소 검증도 내장 메서드 검증에 해당했다. 두 예외에 적용할 [[전역 예외 처리와 ControllerAdvice#예외 응답의 상태 코드와 헤더|공통 응답 처리]]를 확인한다.
+
+#### 컨트롤러에 `@Validated`를 붙인 경우
+
+미리보기 요청에서 `@RequestParam @Min(1) int pageSize`에 0을 전달했다. Framework 7.1.1의 MockMvc와 Hibernate Validator 9.1.6.Final에서 컨트롤러의 클래스 애너테이션과 메서드 검증용 AOP 프록시만 바꿨다.
+
+| 클래스에 `@Validated` | 검증 프록시 | 본문 실행 | 검사한 곳 |
+|---|---|---:|---|
+| 없음 | 없음 | 0회 | MVC |
+| 있음 | 없음 | 1회 | 없음 |
+| 있음 | 있음 | 0회 | 프록시 |
+
+MVC·WebFlux에서 클래스에 `@Validated`가 있으면 내장 메서드 검증을 건너뛴다. 둘째 행은 검증 프록시도 없어서 0이 본문까지 들어왔다. 개별 요청 본문을 바인딩할 때의 검증은 별도 경로다.
+
+셋째 행은 일반 서비스 빈과 같은 방식이다. `MethodValidationPostProcessor`가 만든 프록시가 인자와 반환값을 검사한다. 기본 예외는 `ConstraintViolationException`이고 `adaptConstraintViolations`를 켜면 `MethodValidationException`이 된다.
+
+#### WebFlux에서 본문을 구독하는 시점
+
+Framework 7.1.1의 WebTestClient에서 클래스에 `@Validated`를 붙이지 않은 컨트롤러를 호출했다. 어느 값을 검증하느냐에 따라 메서드 본문에 들어가는 시점이 다르다.
+
+- `@RequestParam @Min(1)`에 0을 주면 메서드 실행 **전**에 `HandlerMethodValidationException`이 발생했다.
+- `@Valid @RequestBody Mono<DTO>`로 빈 이름을 받으면 메서드가 한 번 실행됐다. 반환한 파이프라인에서 요청 본문을 구독하고 디코딩한 뒤 `@NotBlank` 위반이 `WebExchangeBindException`으로 전달됐다.
+
+같은 구성에서 직접 반환한 빈 문자열의 `@NotBlank`와 `@Valid`를 붙인 `Mono<DTO>` 응답의 빈 이름은 그대로 전달됐다. 직접 반환값은 AOP 메서드 검증으로, Publisher가 발행한 값은 응답 파이프라인에서 검사할 수 있다.
+
+### 비동기 미리보기의 입력 오류는 어디에서 보일까?
+
+주문 미리보기의 `pageSize`에 `@Min(1)`을 적용한 두 빈을 호출했다. `@Validated` 서비스는 입력을 검증한 뒤 별도의 `@Async` 워커에 위임한다. 워커도 `@Validated`와 같은 인자 제약을 선언한다. Framework 7.1.0과 Hibernate Validator 9.1.6.Final에서 메서드 검증과 `@EnableAsync`를 켰다. 어드바이스 순서는 기본값으로 두고 두 프록시에 `pageSize=0`을 전달했다.
+
+| 처음 호출한 빈 | 호출자가 확인한 실패 | 작업 제출 |
+|---|---|---|
+| 미리보기 서비스 | 호출에서 바로 예외 | 0회 |
+| 미리보기 워커 | 실패한 `CompletableFuture` | 1회 |
+
+두 경우 모두 미리보기 작업 본문은 실행되지 않았다. 서비스는 `ConstraintViolationException`을 바로 던졌다. 워커에서 반환한 Future의 `join()`은 `CompletionException`을 던졌고 원인도 같은 제약 위반이었다. 정상 입력 `pageSize=1`로 서비스를 호출하면 워커가 한 번 실행되고 Future에서 1을 받았다.
 
 ## 실무 관점
-- **입력과 반환값의 책임 구분**: MVC의 `HandlerMethodValidationException`은 입력 검증 실패면 400, 컨트롤러 반환값 검증 실패면 500을 사용한다. 서버가 만든 잘못된 결과를 일괄 400으로 바꾸면 결함을 클라이언트 잘못으로 숨긴다. 커스텀 처리기에서도 `isForReturnValue()`·기존 상태 코드로 구분한다.
-- **`@Valid`와 `@Validated`의 실무 차이**: `@Valid`는 표준(Jakarta)이라 중첩 객체 검증(`@Valid` 필드 안의 또 다른 `@Valid` 객체)에 주로 쓰이고, `@Validated`는 Spring 전용이라 검증 그룹(Validation Group)을 지정하거나 클래스 레벨에 붙여 메서드 파라미터 검증(AOP 기반)을 활성화할 때 쓴다. 생성/수정 시나리오에서 필드별로 요구되는 제약이 다르면 그룹 인터페이스를 정의해 `@Validated(OnCreate.class)` 식으로 분기하는 패턴이 흔하다.
-- **DTO 분리 vs 그룹 검증**: 그룹 검증은 코드 가독성이 떨어지고 그룹 조합이 늘어나면 관리가 어려워지므로, 실무에서는 생성/수정 요청 DTO 자체를 분리하는 방식을 더 선호하는 경향이 있다. 그룹 검증은 필드가 많고 DTO 분리 비용이 큰 경우의 절충안으로 쓴다.
-- **그룹 추가 후 필수 입력 검증 누락**: 그룹을 생략한 제약은 `Default` 그룹에 속한다. `@Validated(OnCreate.class)`로 바꾸면 `Default` 제약까지 자동으로 실행되는 것이 아니다. 두 그룹을 명시하거나 `OnCreate extends Default`로 포함하고, 기존 필수 필드가 여전히 거부되는지 회귀 테스트한다. `@Valid` 중첩 검증에도 요청한 그룹이 전파되므로 자식 DTO의 그룹도 맞추거나 `@ConvertGroup`으로 변환한다. `@GroupSequence`는 앞 그룹의 위반이 있으면 뒤 그룹을 실행하지 않는다. 이를 모든 오류를 한 번에 수집하는 옵션으로 해석하지 않는다.
-- **MVC 메서드의 그룹 선택** — `@RequestBody` 인자에 붙인 `@Validated(OnCreate.class)`는 개별 객체 바인딩의 검증 힌트다. 같은 핸들러가 `@Valid` 본문과 `@Min` 같은 직접 인자 제약을 함께 선언해 내장 메서드 검증으로 전환하면 그룹은 메서드 수준에서 지정한다. Framework 7.0.9·7.1.0에서는 인자에만 `@Validated(OnCreate.class)`가 있을 때 메서드 검증이 `Default` 그룹을 사용했다. 기본 제약과 생성 제약을 모두 적용하려면 메서드에 `@Validated({Default.class, OnCreate.class})`를 지정한다.
-- **중첩 컬렉션 검증**: 필드 @Valid List<ChildDto> 또는 List<@Valid ChildDto>로 요소 객체를 cascade 검증한다. 컬렉션의 NotEmpty, 요소의 NotNull, 요소 내부 제약은 서로 다른 조건이다.
-- **서비스 계층 검증 누락**: 컨트롤러 진입점에서만 검증하고 내부 서비스 메서드나 배치/메시지 컨슈머 진입점에서는 검증을 생략하는 경우가 많아, API가 아닌 경로로 들어오는 데이터에 대해 검증 공백이 생긴다. 서비스 계층에도 `@Validated` + 메서드 검증을 적용해 방어선을 이중화하는 것이 안전하다.
-- **인터페이스와 구현체의 제약 위치**: 상위 타입의 메서드를 구현·재정의하면서 구현체의 파라미터에만 `@NotNull` 등을 추가하면 입력 계약을 강화하므로 표준 규칙을 위반한다. 상위 선언에 제약이 없어도 마찬가지이며, 기본 Hibernate Validator에서는 `ConstraintDeclarationException`이 발생한다. 공통 입력 제약은 상위 계약에 선언하고 구현체에서 상속받는다. 반환값 제약은 강화할 수 있으므로 두 방향을 구분한다. 같은 메서드를 서로 상속 관계가 아닌 여러 인터페이스에서 받는 경우에는 파라미터 제약에 추가 제한이 있으므로 계약을 합치기 전에 확인한다.
-- **에러 응답 포맷 표준화**: `MethodArgumentNotValidException`을 그대로 노출하면 스택트레이스나 내부 필드명이 그대로 클라이언트에 전달될 수 있다. `@RestControllerAdvice`에서 `BindingResult.getFieldErrors()`를 순회해 필드명-메시지 맵으로 재구성한 표준 에러 응답을 만드는 것이 일반적이다.
-- **국제화(i18n)**: 메시지는 기본적으로 `ValidationMessages.properties`에서 로드되며, Spring의 `MessageSource`와 연동하면 로케일별 메시지 커스터마이징이 가능하다.
-- **DB 검증의 한계**: ConstraintValidator의 DB 호출은 지연을 늘리고 사전 중복 조회 뒤 동시 INSERT의 경쟁을 막지 못한다. 유일성은 DB UNIQUE 제약으로 최종 보장하고 충돌을 변환한다. Validator는 여러 호출에서 재사용될 수 있으므로 요청별 상태를 인스턴스 필드에 보관하지 않는다.
+### 같은 메서드 검증 예외인데 400과 500이 갈리는 경우
+
+앞의 미리보기에서 컨트롤러가 제목을 반환한다고 하자. `@RequestParam @Min(1) int pageSize`를 받고, 반환값에 `@NotBlank`를 붙인 메서드가 빈 문자열을 돌려준다. Spring MVC 7.1.1의 MockMvc에서 쿼리 값만 바꿨다.
+
+| `pageSize` | 중단된 단계 | 메서드 실행 | HTTP |
+|---|---|---:|---:|
+| `x` | 정수 변환 | 0회 | 400 |
+| `0` | 입력 검증 | 0회 | 400 |
+| `1` | 반환값 검증 | 1회 | 500 |
+
+첫 행은 `MethodArgumentTypeMismatchException`이다. 둘째와 셋째 행은 모두 `HandlerMethodValidationException`이지만 `isForReturnValue()`는 마지막에만 `true`다. 서버가 잘못 만든 응답을 입력 오류로 돌려보내지 않도록 예외 처리기에서도 이 값을 구분한다.
+
+### 검증 그룹과 제약의 위치
+
+생성과 수정이 같은 필드를 쓰되 조건이 다르면 검증 그룹을 고를 수 있다. 입력 구조도 달라지면 DTO를 나누는 편이 각 요청의 계약을 읽기 쉽다.
+
+#### 본문 옆에 지정한 그룹은 언제 적용될까?
+
+등록 요청을 두 필드로 줄였다. `username`은 기본 그룹(`Default`), `code`는 생성 그룹(`OnCreate`)에서 검사한다. 두 그룹은 서로 상속하지 않는다.
+
+```java
+interface OnCreate {}
+
+record Input(
+    @NotBlank String username,
+    @NotBlank(groups = OnCreate.class) String code
+) {}
+```
+
+`@Validated(OnCreate.class) @RequestBody Input input`만 받으면 빈 `code`는 400이다. 이제 본문에 `@Valid`를 붙이고 쿼리 인자 `@RequestParam("n") @Min(1) int n`을 추가한다. 직접 제약인 `@Min`이 내장 메서드 검증을 켠다. 이때는 **메서드에 지정한 그룹이 본문과 쿼리 양쪽에 적용**된다.
+
+Spring MVC 7.1.1·Hibernate Validator 9.1.6.Final의 MockMvc에서 `Mina`, `OK`, `1` 중 한 값만 바꿨다. 컨트롤러 클래스에는 `@Validated`를 붙이지 않았다. 각 열은 별개의 요청이다.
+
+| 그룹 지정 위치 | 이름 `""` | 코드 `""` | `n=0` |
+|---|---:|---:|---:|
+| 본문에만 생성 | 400 | 200 | 400 |
+| 메서드에 생성 | 200 | 400 | 200 |
+| 메서드에 기본·생성 | 400 | 400 | 400 |
+
+첫 행에서 메서드는 기본 그룹만 검사한다. 둘째 행에서 생성 그룹만 고르면 기본 그룹의 `@Min(1)`도 빠진다. 마지막 행처럼 세 조건을 모두 지키려면 메서드에 `@Validated({Default.class, OnCreate.class})`를 붙인다.
+
+#### 프로필에서만 기본 그룹을 검사하려면?
+
+다시 쿼리 인자 없이 `@Validated(OnCreate.class)`로 본문을 검사한다. Mina의 `POST /users`에 `profile.displayName`을 빈 문자열로 넣었다. `profile`에 `@Valid`, 이름에 기본 그룹의 `@NotBlank`를 붙였다. Framework 7.0.9·7.1.0과 Hibernate Validator 9.1.6.Final의 MockMvc 결과다.
+
+| `profile`의 그룹 변환 | 검사한 그룹 | HTTP · 호출 |
+|---|---|---|
+| 없음 | `OnCreate` | 200 · 1회 |
+| 생성 → 기본 | `Default` | 400 · 0회 |
+
+둘째 행에서는 `profile`의 `@Valid` 옆에 `@ConvertGroup(from = OnCreate.class, to = Default.class)`를 붙였다. 이 참조를 따라갈 때 그룹이 바뀌어 `profile.displayName` 위반이 `MethodArgumentNotValidException`에 담겼다.
+
+요청 전체에서 기본 그룹도 포함하려면 두 그룹을 명시하거나 `OnCreate extends Default`로 선언한다. 앞 그룹이 통과했을 때만 뒤 그룹을 검사하려면 `@GroupSequence`로 순서를 지정한다.
+
+### 여러 진입점이 같은 규칙을 지킬 때
+
+- **중첩 컬렉션** — `@NotEmpty List<@NotNull @Valid ChildDto>`에서 목록의 존재와 크기, 각 요소의 존재, 요소 내부의 제약을 따로 검사한다.
+- **배치와 웹** — 회원 등록 배치는 MVC를 거치지 않는다. 두 경로의 공통 제약은 서비스에 두고 각각 검증 프록시를 통해 호출하는지 확인한다.
+- **인터페이스와 구현체** — 상위 선언에 없던 `@NotNull`을 구현체의 인자에 추가하면 호출자가 지켜야 할 조건이 늘어난다. 기본 Hibernate Validator는 이 선언에 `ConstraintDeclarationException`을 던진다. 공통 입력 제약은 상위 계약에 선언한다. 서로 상속 관계가 없는 여러 인터페이스가 같은 메서드를 선언하면 인자 제약에 추가 제한이 있다. 반환값 제약은 구현체에서 강화할 수 있다.
+- **DB 유일성** — 두 요청이 동시에 이메일 중복 검사를 통과할 수 있다. 최종 유일성은 DB의 `UNIQUE` 제약으로 보장하고 충돌을 처리한다.
+
+### 한 필드에 여러 오류가 생길 때
+
+처음의 `CreateUserRequest`에서 `username`에는 길이와 공백 조건이 모두 있다. Spring MVC 7.1.1과 Hibernate Validator 9.1.6.Final에서 `"X"`는 `@Size`만, 공백 두 개는 `@NotBlank`만, 빈 문자열은 둘 다 위반했다.
+
+필드명마다 메시지 하나만 저장하면 마지막 입력의 오류 하나가 사라진다. `getFieldErrors()`로 같은 필드의 오류를 모으고 `getGlobalErrors()`로 [[에러 응답 표준화#검증에 실패했는데 오류 배열이 비어 있다면?|객체 전체의 오류]]도 확인한다. 기본 메시지 번들은 `ValidationMessages.properties`다. Spring의 `MessageSource`와 연동해 로케일별 메시지를 제공할 수 있다.
 
 ## 심화 Q&A
 
-### Q. `@Valid`와 `@Validated`를 함께 검증 그룹 없이 사용했을 때 실질적인 동작 차이가 있는가?
-A. 컨트롤러 파라미터 레벨에서 그룹을 지정하지 않고 단순히 위반 여부만 검사하는 경우 두 어노테이션의 동작은 사실상 동일하다. 차이가 드러나는 지점은 두 가지다. 첫째, `@Validated`는 `value()` 속성으로 검증 그룹을 지정할 수 있지만 `@Valid`는 표준 스펙상 그룹 파라미터가 없다. 둘째, 클래스 레벨에 붙여 메서드 파라미터/반환값에 대한 AOP 기반 검증(`MethodValidationInterceptor`)을 활성화하는 것은 `@Validated`만 가능하며 `@Valid`로는 되지 않는다.
+### Q. `@Valid`와 `@Validated`를 같이 쓰면?
+같은 본문 인자에 둘을 붙여도 개별 객체 검증을 두 번 하지 않는다. Spring MVC 7.1.1에서 `CreateUserRequest`의 `username`을 빈 문자열로 보내고 검증기 호출을 셌다. `@Valid`만, 그룹 없는 `@Validated`만, 둘 다 붙인 세 경우 모두 한 번 호출됐다. MVC가 검증 설정을 찾으면 검증한 뒤 애노테이션 탐색을 끝낸다.
 
-### Q. 커스텀 `ConstraintValidator`를 만들 때 Spring 빈을 주입받을 수 있는가?
-A. 가능하다. Spring이 등록하는 `LocalValidatorFactoryBean`은 `ConstraintValidator` 인스턴스를 생성할 때 Spring의 `AutowireCapableBeanFactory`를 통해 생성하도록 구성되어 있으므로, `ConstraintValidator` 구현체에 `@Autowired`로 리포지토리나 서비스를 주입해 DB 조회 기반 검증(예: 이메일 중복 체크)을 구현할 수 있다. 다만 이 방식은 매 요청마다 DB 접근이 발생할 수 있어 트래픽이 큰 엔드포인트에서는 신중히 사용해야 한다.
+역할은 다른 곳에서 갈린다. 내장 메서드 검증에서 중첩 객체까지 따라가는 역할은 `@Valid`가 맡는다. `@Validated`는 그룹을 지정할 수 있고 서비스 클래스에 붙이면 AOP 메서드 검증의 대상도 표시한다.
 
-### Q. `BindingResult`를 파라미터로 선언한 경우와 선언하지 않은 경우, 검증 실패 시 흐름이 어떻게 달라지는가?
-A. 검증할 객체 인자 바로 뒤에 BindingResult/Errors를 두면 그 객체 오류를 컨트롤러에서 처리할 수 있다. 메서드 검증에서 다른 인자에도 오류가 있으면 HandlerMethodValidationException이 발생한다. 위치가 잘못되면 원래 검증 예외가 먼저 발생하거나 Errors 인자 해석에 실패할 수 있어 무조건 하나의 예외 타입이라고 단정하지 않는다.
+### Q. `ConstraintValidator`에 Spring 빈을 주입할 수 있나?
+Spring의 `LocalValidatorFactoryBean`이 검증기를 만들 때는 `AutowireCapableBeanFactory`를 통해 의존성을 주입할 수 있다. 리포지토리를 주입해 이메일 중복을 미리 검사한다면 요청마다 DB 조회가 늘어난다. 검증기 인스턴스는 여러 호출에서 재사용될 수 있으므로 검사 중인 이메일을 필드에 저장하지 않는다.
 
-### Q. 중첩 객체 검증(`@Valid` cascading)에서 순환 참조가 있는 그래프를 검증하면 어떻게 되는가?
-A. 명세는 현재 검증 경로에서 이미 방문한 인스턴스의 cascade를 중단해 무한 재귀를 막도록 정의한다. 같은 객체가 다른 경로로 도달하면 그 경로에서는 검증될 수 있다. 이는 단순 전역 방문 집합과 다르다. API DTO를 엔티티와 분리하면 불필요한 그래프 탐색과 직렬화 결합도 줄일 수 있다.
+### Q. `BindingResult` 앞에 헤더 인자를 끼우면 어떻게 될까?
+`@Valid @RequestBody`와 `BindingResult` 사이에 헤더 인자를 넣으면 본문 검증 오류가 컨트롤러에 전달되기 전에 예외가 발생한다. 컨트롤러에서 필드 오류를 처리하려면 본문 인자 바로 뒤에 `BindingResult`를 둔다.
 
-### Q. 클래스 레벨 검증(Class-Level Constraint)은 언제 필요하며 필드 레벨 검증과 무엇이 다른가?
-A. 비밀번호와 비밀번호 확인 필드가 일치하는지처럼 두 개 이상의 필드를 함께 봐야 판단 가능한 제약은 필드 하나만으로 표현할 수 없다. 이런 경우 클래스 전체를 대상으로 하는 커스텀 `ConstraintValidator<MyConstraint, MyDto>`를 만들어 클래스 레벨 어노테이션으로 적용한다. 필드 레벨 검증은 각 필드가 독립적으로 위반 여부를 판정하지만, 클래스 레벨 검증은 여러 필드 값을 함께 참조해 하나의 위반 결과를 만든다는 점이 다르다.
+Framework 7.0.9·7.1.0의 MockMvc에서 [[#같은 등록 요청의 성공과 실패|등록 요청 예제]]의 `username`을 `""`로 보내고 `X-Request-Id` 헤더를 추가했다. DTO와 헤더 값은 두 호출에서 같았다. 컨트롤러는 필드 오류를 받으면 직접 422를 반환하도록 구성했다.
 
-### Q. `@NotNull`, `@NotEmpty`, `@NotBlank`를 잘못 선택하면 어떤 실무 문제가 생기는가?
-회원 이름 필드에 같은 값을 넣어 세 제약을 비교해 보자. Jakarta Validation 3.1과 Hibernate Validator 9.1.6.Final에서 확인한 문자열 결과다.
+| 인자 순서 | 컨트롤러 호출 | HTTP 응답 |
+|---|---:|---|
+| DTO → `BindingResult` → 헤더 | 1회 | 직접 만든 422 |
+| DTO → 헤더 → `BindingResult` | 0회 | 기본 처리의 400 |
+
+둘째 구성은 DTO의 `@NotBlank`·`@Size` 오류를 확인한 시점에 `MethodArgumentNotValidException`이 발생했다. 같은 헤더로 유효한 `username`을 보내면 두 구성 모두 200이었다. 정상 입력만으로는 검증 실패가 어디에서 처리되는지 알 수 없다.
+
+### Q. 프로필이 회원을 다시 가리키면 검증은 어디서 멈출까?
+현재 경로에서 이미 만난 객체로 돌아갈 때 그 참조를 더 따라가지 않는다. 같은 객체라도 다른 경로에서는 검사할 수 있다.
+
+회원 한 명의 기본 프로필(`primary`)과 결제 프로필(`billing`)이 같은 객체다. 프로필의 `owner`는 이 회원을 가리킨다. 세 참조에 모두 `@Valid`를 붙이고 프로필의 `@NotBlank String displayName`을 `""`로 뒀다.
+
+```text
+회원
+├ primary → 프로필 A
+└ billing → 프로필 A
+
+프로필 A
+└ owner → 회원 (중단)
+```
+
+Hibernate Validator 9.1.6.Final의 `validate(member)`는 `primary.displayName`과 `billing.displayName` 두 경로를 보고했다. `billing`만 `null`로 바꾸면 첫 경로만 남는다. 두 참조를 유지하고 공유한 이름을 `Mina`로 바꾸면 위반이 사라진다.
+
+### Q. 두 날짜의 순서는 어느 필드에서 검사할까?
+시작일과 종료일을 함께 보는 클래스 수준 제약으로 검사한다. 각 날짜에 붙인 `@NotNull`은 값의 유무만 검사한다. 기간 DTO를 받는 `ConstraintValidator`를 만들고 클래스에 제약을 선언하면 둘의 순서를 비교할 수 있다. 오류를 객체 전체에 둘지, 수정할 필드의 경로로 연결할지도 이때 정한다.
+
+### Q. 공백만 들어온 이름을 `@NotEmpty`로 걸러낼 수 있나?
+`@NotEmpty`는 길이가 1인 일반 공백을 허용한다. 이 값은 `@NotBlank`에서 거부된다. Jakarta Validation 3.1과 Hibernate Validator 9.1.6.Final에서 확인한 문자열 결과다.
 
 | 입력 | NotNull | NotEmpty | NotBlank |
 |---|---|---|---|
@@ -134,24 +279,39 @@ A. 비밀번호와 비밀번호 확인 필드가 일치하는지처럼 두 개 �
 
 `@NotBlank`는 Java의 `Character.isWhitespace` 기준을 쓴다. 화면상 비어 보이는 모든 이름을 막아야 한다면 허용 문자와 정규화 기준을 별도로 정하고, 실제 입력 문자로 검증한다.
 
-### Q. 컨트롤러 메서드의 `@RequestParam`에 `@Min` 같은 제약을 걸었을 때, 위반 시 발생하는 예외가 서비스 계층의 `@Validated` 메서드 검증과 다른 이유는 무엇인가?
-A. 서비스 빈은 `MethodValidationPostProcessor`가 만든 프록시에서 검증한다. MVC의 내장 메서드 검증은 요청 인자를 해석한 뒤 실행되어 `HandlerMethodValidationException`에 인자별 결과를 담는다. 정수 `@RequestParam`에 문자열이 들어오면 타입 변환에서 먼저 실패해 `MethodArgumentTypeMismatchException`이 발생한다. 컨트롤러에 클래스 수준 `@Validated`가 있다면 어떤 검증 경로가 실제로 구성됐는지 확인한다.
+### Q. 같은 `@Min` 위반도 MVC와 서비스에서 예외가 다른 이유는?
+`pageSize=0`을 MVC 메서드 검증에서 거부하면 `HandlerMethodValidationException`이 발생한다. 서비스의 검증 프록시가 같은 제약 위반을 발견하면 기본적으로 `ConstraintViolationException`이 발생한다.
+
+[[#컨트롤러에 `@Validated`를 붙인 경우|컨트롤러의 클래스 애너테이션과 프록시]]를 먼저 확인한다. [[#같은 메서드 검증 예외인데 400과 500이 갈리는 경우|숫자로 바꿀 수 없는 입력]]은 제약 검사에 도달하기 전에 타입 변환에서 멈춘다.
 
 ## 관련 개념
 - [DispatcherServlet 요청 처리 흐름](DispatcherServlet%20요청%20처리%20흐름.md)
-- [Filter와 Interceptor](Filter와%20Interceptor.md)
+- [전역 예외 처리와 ControllerAdvice](../웹%20심화/전역%20예외%20처리와%20ControllerAdvice.md) — 객체 검증과 메서드 검증에서 발생한 서로 다른 예외를 공통 오류 응답으로 처리한다.
 
 ## 참고 자료
 
-적용 범위: Jakarta Validation 3.1, Spring Framework 6.1–7.1 MVC 검증. MVC·WebFlux 구현은 Framework 7.0.9·7.1.0 및 Hibernate Validator 9.1.3.Final·9.1.6.Final 기준.
+Jakarta Validation 3.1과 Spring MVC 6.1–7.1의 검증 규칙을 다룬다. MVC·WebFlux 예제는 Spring Framework 7.0.9·7.1.0·7.1.1과 Hibernate Validator 9.1.3.Final·9.1.6.Final 기준이다.
+
+### 본문 변환과 MVC 검증 오류
 
 - [MVC Validation](https://docs.spring.io/spring-framework/reference/web/webmvc/mvc-controller/ann-validation.html) — 인자 검증·메서드 검증·BindingResult.
-- [RequestResponseBodyMethodProcessor 7.1.0 소스](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-webmvc/src/main/java/org/springframework/web/servlet/mvc/method/annotation/RequestResponseBodyMethodProcessor.java) — 본문부터 변환한 뒤 객체 검증을 수행하는 순서와 본문 필수 조건.
+- [MVC 본문 처리 7.0.9](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.0.9/spring-webmvc/src/main/java/org/springframework/web/servlet/mvc/method/annotation/RequestResponseBodyMethodProcessor.java) · [7.1.0](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-webmvc/src/main/java/org/springframework/web/servlet/mvc/method/annotation/RequestResponseBodyMethodProcessor.java) — 본문 변환·필수 조건·객체 검증과 예외 처리 진입.
+- [오류 인자 해석 7.1.0](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-web/src/main/java/org/springframework/web/method/annotation/ErrorsMethodArgumentResolver.java) — 바로 앞 모델 객체에 대응하는 `BindingResult` 인자 해석 계약.
 - [HandlerMethod 7.1.0 소스](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-web/src/main/java/org/springframework/web/method/HandlerMethod.java) — 직접 제약·컨테이너 요소 검증과 클래스 수준 `@Validated`의 내장 검증 분기.
-- [WebFlux InvocableHandlerMethod 7.1.0](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-webflux/src/main/java/org/springframework/web/reactive/result/method/InvocableHandlerMethod.java) — 내장 인자 검증 후 메서드 호출·결과 반환 경로.
-- [WebFlux AbstractMessageReaderArgumentResolver 7.1.0](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-webflux/src/main/java/org/springframework/web/reactive/result/method/annotation/AbstractMessageReaderArgumentResolver.java) — 디코딩 시 검증과 `WebExchangeBindException`.
-- [ValidationAnnotationUtils 7.1.0 소스](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-context/src/main/java/org/springframework/validation/annotation/ValidationAnnotationUtils.java) — 개별 검증 힌트와 메서드 검증 그룹 선택.
+- [ValidationAnnotationUtils 7.1.0](https://github.com/spring-projects/spring-framework/blob/v7.1.0/spring-context/src/main/java/org/springframework/validation/annotation/ValidationAnnotationUtils.java#L55-L76) · [MVC 본문 검증 7.1.1](https://github.com/spring-projects/spring-framework/blob/v7.1.1/spring-webmvc/src/main/java/org/springframework/web/servlet/mvc/method/annotation/AbstractMessageConverterMethodArgumentResolver.java#L274-L283) — 검증 힌트와 본문 인자의 애노테이션 탐색 종료 조건.
+- [HandlerMethodValidationException 7.1.1](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.1/spring-web/src/main/java/org/springframework/web/method/annotation/HandlerMethodValidationException.java) — 입력과 반환값 검증 실패의 HTTP 상태 코드.
+- [Spring Framework 7.1.1 Errors](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.1/spring-context/src/main/java/org/springframework/validation/Errors.java) — 같은 필드의 복수 오류와 객체 전체에 연결된 오류 조회.
+
+### 메서드 검증과 비동기 처리
+
+- [내장 검증 선택 7.1.1](https://github.com/spring-projects/spring-framework/blob/v7.1.1/spring-web/src/main/java/org/springframework/web/method/HandlerMethod.java#L449-L480) · [AOP 검증 설정](https://github.com/spring-projects/spring-framework/blob/v7.1.1/spring-context/src/main/java/org/springframework/validation/beanvalidation/MethodValidationPostProcessor.java) — 클래스의 `@Validated`와 인자·반환값의 검증 주체, 예외 변환 옵션.
 - [Spring Bean Validation](https://docs.spring.io/spring-framework/reference/core/validation/beanvalidation.html) — DI와 AOP 메서드 검증.
-- [Jakarta Validation 3.1 명세](https://jakarta.ee/specifications/bean-validation/3.1/jakarta-validation-spec-3.1.html) — 제약·null·객체 그래프, 그룹 상속·순서·변환, §5.6.5의 메서드 입력 제약 강화 제한과 반환값 제약.
-- [HandlerMethodValidationException API](https://docs.spring.io/spring-framework/docs/7.0.9/javadoc-api/org/springframework/web/method/annotation/HandlerMethodValidationException.html) — 입력과 반환값 검증 실패의 HTTP 상태 코드.
+- [AsyncAnnotationBeanPostProcessor 7.1.0 소스](https://raw.githubusercontent.com/spring-projects/spring-framework/v7.1.0/spring-context/src/main/java/org/springframework/scheduling/annotation/AsyncAnnotationBeanPostProcessor.java) — 기본 구성에서 비동기 어드바이스를 기존 어드바이스 앞에 배치하는 동작.
+- [WebFlux InvocableHandlerMethod 7.1.1](https://github.com/spring-projects/spring-framework/blob/v7.1.1/spring-webflux/src/main/java/org/springframework/web/reactive/result/method/InvocableHandlerMethod.java) — 내장 인자 검증 후 메서드 호출·결과 반환 경로.
+- [WebFlux AbstractMessageReaderArgumentResolver 7.1.1](https://github.com/spring-projects/spring-framework/blob/v7.1.1/spring-webflux/src/main/java/org/springframework/web/reactive/result/method/annotation/AbstractMessageReaderArgumentResolver.java) — 디코딩 시 검증과 `WebExchangeBindException`.
+
+### 제약 선언과 검증 그룹
+
+- [Jakarta Validation 3.1 명세](https://jakarta.ee/specifications/bean-validation/3.1/jakarta-validation-spec-3.1.html) — 제약·null·§5.7.1의 객체 그래프 순회, 그룹 상속·순서·[변환](https://jakarta.ee/specifications/bean-validation/3.1/jakarta-validation-spec-3.1#constraintdeclarationvalidationprocess-groupsequence-groupconversion), §5.6.5의 메서드 입력 제약 강화 제한과 반환값 제약.
 - [Hibernate Validator 9.1.3.Final 고정 문서](https://github.com/hibernate/hibernate-validator/blob/9.1.3.Final/documentation/src/main/asciidoc/reference/_ch03.adoc) — 메서드 상속 규칙과 선언 오류.
+- [검증 그룹 결정 7.1.1](https://github.com/spring-projects/spring-framework/blob/v7.1.1/spring-context/src/main/java/org/springframework/validation/annotation/ValidationAnnotationUtils.java#L74-L98) — 메서드와 대상 타입의 그룹 조회.

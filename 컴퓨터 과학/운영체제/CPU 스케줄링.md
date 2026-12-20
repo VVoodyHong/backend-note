@@ -2,26 +2,32 @@
 category: "컴퓨터 과학/운영체제"
 tags: ["computer-science", "운영체제", "cpu스케줄링", "프로세스", "성능"]
 aliases: ["CPU Scheduling"]
-updated: 2026-12-01
+updated: 2026-12-20
 ---
 
 # CPU 스케줄링
 
 ## 핵심 정의
-CPU 스케줄링(CPU scheduling)은 실행 준비가 된 여러 프로세스/스레드 중 어떤 것에게 CPU를 할당할지 결정하는 운영체제의 정책과 메커니즘이다. 목표는 CPU 활용률, 처리량(throughput), 응답 시간(response time), 대기 시간(waiting time), 공정성(fairness) 등 서로 상충하는 지표를 상황에 맞게 균형 있게 최적화하는 것이다.
+CPU 스케줄링(CPU scheduling)은 실행 준비가 된 작업 중 누구에게 CPU를 주고 언제 다음 작업으로 넘길지 정하는 운영체제의 역할이다. 긴 작업을 잠시 멈춰 짧은 작업에 기회를 주면 짧은 작업의 첫 응답은 빨라지지만 긴 작업의 완료는 늦어질 수 있다.
 
-스케줄링은 크게 선점형(preemptive, 실행 중인 프로세스를 강제로 중단시킬 수 있음)과 비선점형(non-preemptive, 스스로 CPU를 반납할 때까지 기다림)으로 나뉘며, 현대 범용 OS(Linux, Windows)는 대부분 선점형 스케줄링을 사용한다.
+실행 중인 작업을 운영체제가 멈춰 다른 작업에 CPU를 줄 수 있으면 **선점형**(preemptive)이다. **비선점형**(non-preemptive)에서는 작업이 끝나거나 입출력(I/O) 대기 등으로 스스로 CPU를 내놓을 때까지 기다린다.
 
 ## 동작 원리 / 구조
 
 ### 주요 스케줄링 알고리즘
 
-A와 B가 시각 0에 같은 준비 큐에 A, B 순서로 들어간다고 하자. 단일 CPU에서 A의 실행량은 8ms, B는 2ms다. I/O 대기와 전환 비용은 계산에서 뺀 예다.
+시각 0에 A와 B가 이 순서로 단일 CPU의 준비 큐에 들어온다. A의 실행량은 8ms, B는 2ms다. I/O 대기와 전환 비용은 뺀다. **선착순**(First-Come, First-Served, FCFS)으로 실행할 때와 **라운드 로빈**(Round Robin, RR)으로 2ms씩 번갈아 실행할 때를 비교한다.
 
-- **FCFS** — B는 8ms에 처음 실행된다. 순서는 `A [0, 8) → B [8, 10)`이다.
-- **Round Robin(2ms)** — B는 2ms에 처음 실행된다. 순서는 `A [0, 2) → B [2, 4) → A [4, 10)`이다.
+```text
+실행 순서 (ms)
+FCFS  A [0, 8) → B [8, 10)
+RR    A [0, 2) → B [2, 4)
+               → A [4, 10)
+```
 
-Round Robin에서 B는 더 빨리 시작하지만 A는 2ms 늦게 끝난다. 실제 시스템에서는 전환 비용도 든다. 이 계산의 B는 이미 **OS가 CPU에 배치할 수 있는 실행 흐름**이다. Java 실행기의 작업 큐에만 있는 B는 아직 워커가 가져가지 않았으므로 OS 준비 큐에서 CPU를 기다리는 스레드로 셀 수 없다. [[ExecutorService와 스레드 풀]]
+B는 FCFS에서 8ms에, RR에서 2ms에 처음 실행된다. RR에서 B가 끝난 4ms부터는 A만 남는다. A가 2ms씩 세 번 연달아 선택되므로 그림에는 `[4, 10)`으로 합쳐 표시했다. A의 완료는 8ms에서 10ms로 늦어진다. [[#Q. RR의 할당 시간을 절반으로 줄이면 B도 두 배 빨리 끝날까?|1ms씩 번갈아 실행하면]] B의 첫 응답과 완료 시각 중 어느 쪽이 바뀔까?
+
+이 계산의 B는 이미 **OS가 CPU에 배치할 수 있는 실행 흐름**이다. [[ExecutorService와 스레드 풀#동작 원리 / 구조|Java 실행기의 워커와 대기 큐를 나눈 예]]에서는 큐에 들어간 B를 먼저 워커가 가져가야 한다.
 
 | 알고리즘 | 다음 작업을 고르는 기준 |
 |---|---|
@@ -32,29 +38,14 @@ Round Robin에서 B는 더 빨리 시작하지만 A는 2ms 늦게 끝난다. 실
 | 다단계 피드백 큐(MLFQ) | CPU 사용 이력에 따라 큐를 옮기며 상위 큐부터 선택 |
 | 기존 Linux CFS | 가상 실행 시간이 가장 작은 작업 |
 
-도착 순서대로 처리하는 FCFS(First-Come, First-Served)에서 긴 작업 뒤에 짧은 작업이 줄 서는 현상을 호위 효과(convoy effect)라 한다. SJF(Shortest Job First)는 동시에 도착한 작업의 실행 길이를 이미 안다면 평균 대기 시간을 최소화한다. 실제로는 길이를 예측해야 하고 짧은 작업이 계속 도착하면 긴 작업은 밀릴 수 있다. RR의 할당 시간이 매우 길면 FCFS에 가까워지고, 너무 짧으면 전환 비용이 커진다.
+FCFS에서 긴 작업 뒤에 짧은 작업이 줄 서는 현상을 호위 효과(convoy effect)라 한다. SJF(Shortest Job First)는 동시에 도착한 작업의 실행 길이를 이미 안다면 평균 대기 시간을 최소화한다. [[#Q. B가 늦게 도착해도 SJF의 평균 대기 시간이 가장 짧을까?|더 짧은 작업이 뒤늦게 도착하면]] 선점할 수 있는지도 중요하다.
 
-우선순위가 낮아 계속 밀릴 때는 대기할수록 우선순위를 높이는 에이징(aging)이 도움이 된다. 높은 우선순위 작업이 낮은 우선순위의 락 소유자를 기다리는 **우선순위 역전**에는 소유자의 우선순위를 잠시 올리는 우선순위 상속이 쓰인다. MLFQ에서 작업을 어느 큐로 올리고 내릴지는 구현 정책에 따라 달라진다.
+첫 예에서 SJF는 B를 먼저 실행하므로 B는 기다리지 않고 A만 2ms 기다린다. 평균 대기 시간은 FCFS의 4ms에서 SJF의 1ms로 줄어든다.
 
-### Linux CFS와 EEVDF
-
-기존 CFS(Completely Fair Scheduler)는 실행 가능한 작업을 가상 실행 시간 순서의 레드-블랙 트리로 관리해 가장 왼쪽의 작업을 골랐다. Linux 6.6부터 fair class에 EEVDF(Earliest Eligible Virtual Deadline First) 기반 선택이 도입되었고 이후 세부 정책이 발전하고 있다. EEVDF는 CPU 몫을 덜 받은 eligible task 중 virtual deadline이 빠른 task를 선택해 공정성과 지연을 함께 다룬다. nice 가중치·per-CPU runqueue·bandwidth 제어 개념은 계속 쓰이며 CFS 설명을 최신 task 선택 규칙과 혼동하지 않는다. Linux에는 fair 외에도 FIFO/RR/DEADLINE 등 정책이 있어 nice만으로 모든 task의 실행 순서를 설명할 수 없다.
-
-아래는 같은 CPU의 fair 실행 큐에 작업 A·B·C가 있다고 놓고 두 선택 규칙을 비교하는 예시다. 수치는 규칙을 설명하기 위한 가상 시간 단위다.
-
-| 실행 가능 작업 | 가상 실행 시간 `vruntime` | 공정한 CPU 몫과의 차이 `lag` | 가상 마감 `virtual deadline` |
-|---|---:|---:|---:|
-| A | 7 | +1 | 15 |
-| B | 8 | 0 | 12 |
-| C | 9 | -1 | 11 |
-
-- 이전 CFS는 `vruntime`이 가장 작은 **A**를 먼저 고른다.
-- EEVDF는 `lag`가 0 이상인 **A와 B**만 후보로 삼는다. 이 중 가상 마감이 빠른 **B**를 고른다. C의 가상 마감 11은 전체에서 가장 빠르지만 C는 이미 자기 몫보다 더 실행됐다.
-
-nice 값(−20~19)이 낮을수록 가중치가 커져 같은 실행 시간 동안 `vruntime`이 천천히 증가한다. 같은 스케줄링 그룹에서 한 CPU를 계속 놓고 경쟁하는 작업 둘을 생각해 보자. nice가 10인 작업과 11인 작업의 장기 CPU 몫은 대략 55%와 45%다. 이 비율은 두 작업이 실제로 실행된 시간을 합산해 비교한다.
+우선순위가 낮아 계속 밀릴 때는 대기할수록 우선순위를 높이는 에이징(aging)이 도움이 된다. MLFQ에서 작업을 어느 큐로 올리고 내릴지는 구현 정책에 따라 달라진다.
 
 ### 스케줄링 지표
-위의 A·B는 모두 0ms에 도착하고 I/O가 없다. **응답 시간**은 처음 실행되기까지, **반환 시간**(turnaround)은 완료될 때까지다. **대기 시간**은 준비 큐에서 보낸 시간을 모두 합한다.
+첫 예제의 A·B는 모두 0ms에 도착하고 I/O가 없다. **응답 시간**은 처음 실행되기까지, **반환 시간**(turnaround)은 완료될 때까지다. **대기 시간**은 준비 큐에서 보낸 시간을 모두 합한다.
 
 | 정책·작업 | 응답 | 대기 | 반환 |
 |---|---:|---:|---:|
@@ -63,57 +54,163 @@ nice 값(−20~19)이 낮을수록 가중치가 커져 같은 실행 시간 동�
 | Round Robin · A | 0ms | 2ms | 10ms |
 | Round Robin · B | 2ms | 2ms | 4ms |
 
-Round Robin의 A는 곧바로 시작했지만 B가 실행된 2~4ms에는 큐에서 기다렸다. 그래서 응답 시간과 대기 시간이 다르다. I/O가 있는 모델에서는 반환 시간에서 CPU 실행 시간과 I/O 등으로 막혀 있던 시간을 빼야 준비 큐 대기 시간이 나온다.
+Round Robin의 A는 곧바로 시작했지만 B가 실행된 2~4ms에는 큐에서 기다렸다. 그래서 응답 시간과 대기 시간이 다르다.
+
+이번에는 A가 첫 2ms를 실행한 뒤 I/O를 3ms 기다리게 한다. A의 총 CPU 사용량은 여전히 8ms다.
+
+```text
+구간(ms)   0~2   2~4   4~5   5~11
+CPU         A     B    유휴     A
+A의 상태    실행   I/O   I/O    실행
+```
+
+A는 B가 실행 중일 때도 준비 큐에 없었다. 반환 시간은 10ms에서 11ms로 늘었지만 준비 큐 대기는 `11 − 8 − 3 = 0ms`로 줄었다. 반환 시간에서 CPU 시간만 빼면 I/O 대기까지 준비 큐 대기로 잘못 센다.
+
+### Linux CFS와 EEVDF
+
+기존 CFS(Completely Fair Scheduler)는 실행 가능한 작업을 가상 실행 시간(`vruntime`) 순서의 레드-블랙 트리로 관리했다. 가장 왼쪽에 있는 작업의 가상 실행 시간이 가장 짧다.
+
+Linux 6.6부터 fair class는 EEVDF(Earliest Eligible Virtual Deadline First) 방식으로 작업을 고르기 시작했다. CPU 시간을 자기 몫 이하로 받은 작업(`lag ≥ 0`) 중 가상 마감(virtual deadline)이 가장 빠른 작업을 선택한다.
+
+한 CPU에서 A·B·C 세 작업만 경쟁하고, 가중치를 모두 1로 놓자. 이때 기준 가상 시간은 세 `vruntime`의 평균인 `(7 + 8 + 9) / 3 = 8`이다. 각 작업이 공정한 몫보다 얼마나 덜 실행됐는지 나타내는 `lag`는 이 예에서 `8 − vruntime`으로 구한다.
+
+각 작업의 가상 마감은 이미 표와 같이 정해져 있다고 하자. 다음 작업을 고를 때 어느 열부터 봐야 할까?
+
+| 작업 | `vruntime` | `lag` | 가상 마감 |
+|---|---:|---:|---:|
+| A | 7 | +1 | 15 |
+| B | 8 | 0 | 12 |
+| C | 9 | -1 | 11 |
+
+- 이전 CFS는 `vruntime`이 가장 작은 **A**를 먼저 고른다.
+- EEVDF는 `lag`가 0 이상인 **A와 B**만 후보로 삼는다. 이 중 가상 마감이 빠른 **B**를 고른다. C의 가상 마감 11은 전체에서 가장 빠르지만 C는 이미 자기 몫보다 더 실행됐다.
+
+가상 마감은 fair class 안에서 다음 실행 대상을 고르는 기준이다. 실제 시각의 완료를 보장하는지 따질 때는 `SCHED_DEADLINE` 같은 별도 정책의 계약을 본다. fair class는 nice 가중치, CPU별 실행 큐(per-CPU runqueue), CPU 대역폭 제어도 사용한다.
+
+nice 값(−20~19)이 낮을수록 가중치가 커져 같은 실행 시간 동안 `vruntime`이 천천히 증가한다. 같은 스케줄링 그룹에서 한 CPU를 계속 놓고 경쟁하는 작업 둘을 생각해 보자. nice가 10인 작업과 11인 작업의 장기 CPU 몫은 대략 55%와 45%다. 이 비율은 두 작업이 실제로 실행된 시간을 합산해 비교한다.
 
 ## 실무 관점
-- 애플리케이션 개발자가 OS 스케줄러 알고리즘을 직접 바꿀 일은 거의 없지만, **스레드 우선순위 설정, 컨테이너 CPU 쿼터(cgroup) 설정, 스레드 풀 크기**를 통해 사실상 스케줄링에 영향을 준다.
-- 컨테이너 환경(쿠버네티스)에서 resources.limits.cpu을 너무 낮게 잡으면 CFS bandwidth controller에 의해 스로틀링(throttling)되어, CPU 사용률 그래프상으로는 여유가 있어 보여도 애플리케이션 레이턴시가 튀는 현상이 발생한다. 이는 실무에서 흔히 겪는 "CPU는 안 바쁜데 응답이 느린" 장애의 대표 원인 중 하나다.
-- HotSpot JDK 25는 지원되는 Linux 컨테이너에서 기본적으로 컨테이너 자원 정보를 읽는다. `-XX:ActiveProcessorCount`를 설정하면 `Runtime`이 보고하는 프로세서 수와 GC·공통 풀·가상 스레드 스케줄러가 기본 크기를 정할 때 사용하는 CPU 수가 바뀐다. 실행기에 명시한 병렬성은 그 설정을 따른다. 실제로 어느 CPU에서 얼마 동안 실행 가능한지는 cgroup의 `cpuset`과 `cpu.max`를 확인한다. [[가상 스레드]]
-- 우선순위 역전(priority inversion) 사례: 낮은 우선순위 스레드가 락을 잡고 있는데 높은 우선순위 스레드가 그 락을 기다리는 동안 중간 우선순위 스레드가 락 소유자의 실행을 지연시키는 상황. 우선순위 상속(priority inheritance)은 락 소유자에게 대기자의 높은 우선순위를 일시적으로 전달해 이 지연을 줄인다. 대기 시간에 따라 실행 우선순위를 올려 기아를 완화하는 에이징과 목적·적용 대상이 다르며, 상속을 지원하는 락과 스케줄링 구성이 필요하다.
+- **실행할 수 있는 작업 수**는 애플리케이션의 스레드 풀 크기와 블로킹 대기에 영향을 받는다. 요청이 풀 안에서 워커를 기다리는지, 워커가 CPU를 기다리는지 먼저 구분한다.
+- **허용된 CPU 시간**을 짧은 구간에 다 쓰면 다음 주기까지 실행이 제한될 수 있다. 이를 스로틀링(throttling)이라 한다. Kubernetes의 `resources.limits.cpu`를 설정한 서비스라면 노드 전체 CPU 사용률과 함께 [[#Q. CPU를 기다린 이유가 쿼터 제한인지 어떻게 확인할까?|같은 구간의 cgroup 실행 제한 횟수와 시간]]을 본다.
+
+### JVM이 보는 CPU 수를 바꾸면 실행 한도도 바뀔까?
+
+HotSpot JDK 25는 지원되는 Linux 컨테이너에서 기본적으로 컨테이너의 자원 정보를 읽는다. `-XX:ActiveProcessorCount`로 덮어쓰는 값은 JVM이 GC와 실행기의 기본 크기 계산 등에 쓰는 CPU 수다.
+
+같은 macOS 호스트에서 JBR 25.0.3과 Oracle JDK 27.0.1.1을 이 옵션만 바꿔 실행했다. 두 JDK에서 `Runtime.getRuntime().availableProcessors()`는 지정한 값과 같았다. 풀의 **목표 병렬성**도 같은 숫자일까?
+
+| 지정한 CPU 수 | 1개 | 2개 | 4개 |
+|---|---:|---:|---:|
+| 공통 풀 | 1 | 1 | 3 |
+| 가상 스레드 스케줄러 | 1 | 2 | 4 |
+| 직접 만든 풀 | 5 | 5 | 5 |
+
+공통 풀은 `ForkJoinPool.getCommonPoolParallelism()`, 가상 스레드 스케줄러는 `VirtualThreadSchedulerMXBean`의 `getParallelism()`으로 읽었다. `new ForkJoinPool(5)`로 만든 풀은 명시한 값을 유지했다.
+
+[[Stream API#병렬 스트림|공통 풀의 목표가 1일 때도 콜백 둘이 겹친 예]]에서는 워커 한 명과 호출 스레드가 함께 일했다.
+
+어느 값도 커널이 배정한 CPU 시간을 말해 주지는 않는다. Linux 컨테이너에서 허용된 CPU 목록은 `cpuset`, 주기별 시간 한도는 [[#Q. CPU limit가 1이면 항상 코어 하나에서만 실행되는가?|cpu.max와 상위 그룹 설정]]에서 확인한다.
+
+### 중간 우선순위 작업이 높은 우선순위 작업을 오래 기다리게 할 때
+
+CPU 하나에서 고정 우선순위가 `H > M > L`인 선점형 정책을 가정한다. 시각 1ms에 높은 우선순위 H가 L의 락을 기다리기 시작하고 M도 실행 준비가 된다. L은 락을 풀기까지 CPU 시간 2ms, M은 일을 끝내기까지 4ms가 남았다. 전환과 락 요청에 걸리는 시간은 계산에서 뺀다.
+
+```text
+실행 순서 (ms)
+상속 없음  M [1, 5) → L [5, 7)
+           → H가 7ms에 재개
+상속 적용  L [1, 3)
+           → H가 3ms에 재개
+```
+
+첫 경우에는 M이 L보다 먼저 실행돼 L의 락 해제가 늦어진다. 그만큼 H도 기다리는 현상이 **우선순위 역전**(Priority Inversion)이다. 우선순위 상속(Priority Inheritance)을 지원하는 락에서는 L이 H의 우선순위를 받아 M보다 먼저 실행한다. L이 락을 풀면 일시적으로 높아진 우선순위가 해제된다.
 
 ## 심화 Q&A
 
-### Q. Round Robin에서 타임 슬라이스(time quantum)를 어떻게 정해야 하는가?
-너무 작으면 컨텍스트 스위칭 오버헤드가 지배적이 되어 처리량이 떨어지고, 너무 크면 응답 시간이 나빠져 사실상 FCFS와 비슷해진다. 작업 길이 분포·응답 목표·전환 비용을 함께 측정해 결정한다. 모든 OS에 공통인 고정 비율 가이드는 없다.
+### Q. RR의 할당 시간을 절반으로 줄이면 B도 두 배 빨리 끝날까?
+할당 시간을 2ms에서 1ms로 줄이면 B는 1ms에 시작하지만 **완료는 여전히 4ms**다. 필요한 CPU 시간은 A가 8ms, B가 2ms이고 [[#주요 스케줄링 알고리즘|둘 다 시각 0에 도착한다]]. A와 B가 1ms씩 번갈아 실행해 B가 `[1, 2)`와 `[3, 4)` 구간에 CPU를 쓴다.
 
-### Q. SJF가 이론적으로 평균 대기 시간이 최적인데 왜 범용 OS는 그대로 쓰지 않는가?
-SJF는 각 프로세스의 향후 실행 시간(burst time)을 미리 알아야 하는데 이는 일반적으로 예측 불가능하다(과거 실행 패턴으로 추정하는 근사 방식은 있지만 정확도가 낮다). 또한 짧은 작업이 계속 들어오면 긴 작업이 무한정 밀리는 기아 문제가 발생해 공정성이 깨진다.
+이 계산은 전환 비용을 뺐다. 할당 시간이 너무 짧으면 전환에 쓰는 시간이 늘고, 할당 시간이 A의 실행량인 8ms 이상이면 앞의 FCFS와 실행 순서가 같다. 첫 응답과 처리량을 함께 재며 할당 시간을 정한다.
+
+### Q. B가 늦게 도착해도 SJF의 평균 대기 시간이 가장 짧을까?
+비선점 SJF(Shortest Job First)에서는 A를 실행하다 더 짧은 B가 도착해도 A부터 끝낸다. 이때는 잠시 A를 멈추고 B부터 끝내는 편이 평균 대기 시간을 줄일 수 있다.
+
+첫 예처럼 필요한 CPU 시간은 A가 8ms, B가 2ms다. B의 도착만 3ms로 늦춘다. 선점형 STCF(Shortest Time-to-Completion First)는 남은 실행 시간이 가장 짧은 작업을 고른다.
+
+```text
+실행 순서 (ms)
+SJF   A [0, 8) → B [8, 10)
+STCF  A [0, 3) → B [3, 5)
+               → A [5, 10)
+```
+
+SJF에서 B만 5ms 기다려 **평균 2.5ms**, STCF에서 A만 2ms 기다려 **평균 1ms**다. 실제 시스템은 다음 CPU 실행 길이를 미리 알기 어렵고 짧은 작업이 계속 도착하면 긴 작업이 밀릴 수 있어 공정성도 고려한다.
 
 ### Q. Linux CFS는 "우선순위 스케줄링"과 어떻게 다른가?
-고정 우선순위 정책에서는 더 높은 우선순위 작업이 계속 준비돼 있으면 낮은 우선순위 작업이 CPU를 얻지 못할 수 있다. CFS에서 같은 그룹에 속한 두 일반 작업이 계속 CPU를 요구하면 nice 가중치에 비례해 실행 시간을 나눈다. 그룹의 CPU 쿼터가 바닥났거나 더 높은 스케줄링 클래스가 CPU를 점유한 동안에는 두 작업 모두 기다릴 수 있다.
+CFS에서 같은 그룹의 일반 작업 둘이 CPU 하나를 계속 요구하면 nice 가중치에 비례해 실행 시간을 나눈다. 고정 우선순위 정책에서는 높은 우선순위 작업이 계속 준비돼 있으면 낮은 쪽이 CPU를 얻지 못할 수 있다.
 
-### Q. 멀티코어 환경에서 스케줄링은 단일 큐 방식보다 왜 코어별 큐(per-CPU run queue)를 선호하는가?
-단일 큐를 모든 코어가 공유하면 큐 접근 시 락 경합(lock contention)이 심해지고, 프로세스가 매번 다른 코어로 옮겨 다니며 CPU 캐시 지역성이 깨진다. 코어별 큐를 두고 필요할 때만 로드 밸런싱(work stealing 등)으로 작업을 옮기면 캐시 친화성과 확장성을 동시에 얻을 수 있다. Linux CFS도 코어별 red-black tree를 두는 구조다.
+공정한 몫은 해당 그룹에 주어진 시간 안에서 나눈다. 그룹의 CPU 쿼터가 바닥나거나 더 높은 스케줄링 클래스가 CPU를 점유하면 두 작업 모두 기다릴 수 있다.
 
-### Q. 컨테이너의 CPU 쿼터 스로틀링과 OS 레벨 스케줄링 지연은 어떻게 구분해서 진단하는가?
-A. 지연 구간에서 cgroup v2 `cpu.stat`의 `nr_throttled`·`throttled_usec` 증가량을 확인한다. 실제 코어가 남아 있어도 CPU 쿼터가 바닥나면 스로틀링될 수 있다. Linux 7.3의 cgroup v2 문서에서 `cpu.stat`의 대역폭 통계는 그 cgroup 자체의 한도에 해당하고, `cpu.stat.local`의 `throttled_usec`는 그 cgroup의 실행 큐가 겪은 제한 시간에 상위 한도의 영향도 포함할 수 있다. 상위 cgroup의 `cpu.stat`도 함께 확인한다. cgroup v1은 시간 카운터가 `throttled_time`이다.
+### Q. CPU마다 실행 큐를 나누면 어떤 이점과 비용이 있을까?
+여러 CPU가 한 큐에 접근할 때 생기는 락 경합을 줄이고, 같은 CPU에서 다시 실행하면 캐시에 남은 데이터도 활용할 수 있다. 한 큐에만 일이 남으면 쉬는 CPU로 작업을 옮기는 비용이 든다.
 
-`cpu.pressure`의 `some`은 적어도 일부 작업이 CPU 실행을 기다린 시간의 비율을 보여주는 압력 지표(Pressure Stall Information, PSI)다. `total`의 차분은 짧은 급증을 찾는 데도 쓸 수 있다. 이 값만으로 쿼터 소진과 CPU 경합을 구분하지는 못하므로 대역폭 카운터와 함께 읽는다.
+### Q. CPU를 기다린 이유가 쿼터 제한인지 어떻게 확인할까?
+지연이 생긴 구간에서 **CPU 제한 횟수와 시간이 얼마나 늘었는지** 확인한다. 호스트에 유휴 CPU가 있어도 cgroup의 쿼터가 먼저 소진될 수 있다.
 
-### Q. 우선순위 역전을 애플리케이션 레벨(예: Java 락)에서는 어떻게 완화하는가?
-OS 레벨의 우선순위 상속과 달리 JVM 레벨 락(`synchronized`, `ReentrantLock`)은 기본적으로 우선순위 상속을 지원하지 않는다. 실무에서는 스레드 우선순위 자체를 세밀하게 나누지 않고 동일하게 두거나, 락을 잡는 임계 구역을 최소화해 역전이 발생할 여지 자체를 줄이는 방식으로 대응한다.
+1. Linux 7.3의 cgroup v2에서 `cpu.stat`의 `nr_throttled`와 `throttled_usec`로 이 그룹의 한도 때문에 실행을 제한한 횟수와 시간을 본다. `throttled_usec`의 단위는 마이크로초다. v1의 `throttled_time`은 나노초 단위다.
+2. `cpu.stat.local`의 `throttled_usec`는 이 그룹의 실행 큐가 겪은 제한 시간이다. 상위 한도의 영향도 포함될 수 있으므로 상위 cgroup의 `cpu.stat`도 함께 확인한다.
+
+제한 시간은 **CPU별 실행 큐에서 누적**된다. 두 CPU에서 동시에 50ms씩 제한되면 합계는 100ms다. 이 수치로 요청 한 건이 얼마나 늦어졌는지 알 수는 없다.
+
+Linux 7.3.9의 가상 CPU 두 개에서 `cpu.max = 20000 100000`인 그룹에 계산을 계속하는 작업 두 개를 넣었다. 이 그룹은 100ms마다 CPU 시간 20ms를 쓸 수 있다. 약 0.54초 사이에 `cpu.stat`의 `throttled_usec`는 151,628에서 1,235,370으로 늘었다. 증가량은 1,083,742µs로 약 1.08초다.
+
+`cpu.pressure`의 `some` 행은 한 작업이라도 CPU 실행을 기다린 시간을 집계한다. `avg10` 등은 해당 시간의 비율(%)이고, `total`은 누적 마이크로초다. 이 압력 지표(Pressure Stall Information, PSI)만으로 쿼터 소진과 CPU 경합을 구분하지는 못하므로 대역폭 카운터와 함께 읽는다.
+
+### Q. Java 락에서도 우선순위 상속을 기대할 수 있을까?
+Java의 `synchronized`와 `ReentrantLock`의 계약에서 [[#중간 우선순위 작업이 높은 우선순위 작업을 오래 기다리게 할 때|OS 락의 우선순위 상속]]을 전제로 삼을 수 없다. 애플리케이션에서는 스레드 우선순위를 같은 수준으로 두거나 락 안에서 공유 상태를 바꾸는 작업만 수행해 대기 시간을 줄일 수 있다.
 
 ### Q. CPU limit가 1이면 항상 코어 하나에서만 실행되는가?
-A. CPU 대역폭 한도와 CPU 배치 제한은 다르다. 예를 들어 `cpu.max = 100000 100000`은 주기당 합산 CPU 시간 예산을 뜻한다. cpuset이 여러 CPU를 허용하면 여러 스레드가 병렬로 예산을 빠르게 소비하고, 남은 주기에는 스로틀링될 수 있다. 순간 병렬도와 평균 CPU 한도를 혼동하지 않는다. 상위 cgroup의 예산 소진도 하위 작업을 멈출 수 있다.
+CPU 한 개 분량의 시간을 여러 CPU에서 나눠 쓸 수 있다. cgroup v2의 `cpu.max = 100000 100000`에서 앞 숫자는 허용 시간, 뒤 숫자는 주기다. 단위가 마이크로초이므로 100ms 주기마다 합산 CPU 시간 100ms를 쓸 수 있다.
 
-EEVDF의 가상 마감 시각(virtual deadline)은 실시간 완료 보장이나 `SCHED_DEADLINE` 정책과 다르다. fair class 안에서 실행 대상을 고르는 기준이며, 자격(lag ≥ 0)이 있는 작업 중 마감 시각이 빠른 작업을 고른다.
+```text
+구간(ms)   [0, 50)  [50, 100)
+스레드 A   CPU 1      제한
+스레드 B   CPU 2      제한
+```
+
+두 스레드가 서로 다른 CPU에서 동시에 계속 실행하면 50ms 만에 `50 + 50 = 100ms`를 쓴다. 표는 추가로 쓸 수 있는 예산이 없다고 가정했다. 나머지 50ms 동안 이 그룹의 두 스레드는 제한되지만 CPU 1과 2는 다른 그룹의 작업을 실행할 수 있다.
+
+Linux 7.3.9의 격리 환경에서 CPU 0·1·2를 쓰는 부모의 자식 cgroup에 위 `cpu.max`를 적용했다. `cpuset.cpus`를 비워 두자 실제 허용 목록인 `cpuset.cpus.effective`에 부모에게서 받은 `0-2`가 보였다.
+
+`cpuset.cpus`에 `1-2`를 지정하니 허용 목록도 `1-2`가 됐다. 실행할 수 있는 CPU는 줄었지만 `cpu.max`는 두 경우 모두 `100000 100000`이었다. 합산 시간에 적용될 제한은 상위 그룹까지 확인한다.
 
 ## 관련 개념
 - [프로세스와 스레드](프로세스와%20스레드.md)
-- [교착상태](교착상태.md)
+- [교착상태](교착상태.md) — 락 해제가 늦어지는 우선순위 역전과 서로의 락을 기다리는 교착상태를 구분한다.
 
 ## 참고 자료
 
-- [Linux 7.3 cgroup v2 CPU 인터페이스](https://docs.kernel.org/7.3/admin-guide/cgroup-v2.html#cpu-interface-files) — cpu.stat의 자체 한도·cpu.stat.local의 실행 큐 시간·cpu.pressure.
-- [Linux 7.3 Pressure Stall Information](https://docs.kernel.org/7.3/accounting/psi.html) — some과 total·cgroup별 CPU 압력.
+### 스케줄링 정책과 대기 시간
 
-- [HotSpot JDK 25 java 명령](https://docs.oracle.com/en/java/javase/25/docs/specs/man/java.html) — Linux 컨테이너 지원과 `ActiveProcessorCount`의 VM 내 크기 계산.
-- [Linux EEVDF](https://docs.kernel.org/scheduler/sched-eevdf.html) — Linux 6.6부터 fair scheduler의 EEVDF 전환.
-- [Linux CFS](https://docs.kernel.org/scheduler/sched-design-CFS.html) — 이전 vruntime 기반 선택 구조.
-- [Linux Scheduler Nice Design](https://docs.kernel.org/scheduler/sched-nice-design.html) — nice 차이 한 단계와 CPU 시간 배분 예시.
-- [Linux cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html) — cpu.max·cpu.stat·throttled_usec.
+- [OSTEP CPU Scheduling](https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-sched.pdf) — SJF와 STCF, 응답·반환 시간, Round Robin과 다른 작업의 실행에 겹치는 I/O 대기.
+- [OSTEP MLFQ §8.3](https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-sched-mlfq.pdf#page=6) — 우선순위 상향을 통한 기아 완화.
 - [Linux sched(7)](https://man7.org/linux/man-pages/man7/sched.7.html) — 정책·nice·실시간 스케줄링.
-- [OSTEP CPU Scheduling](https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-sched.pdf) — SJF 전제·response/turnaround·RR.
-- [Linux CFS Bandwidth Control](https://docs.kernel.org/scheduler/sched-bwc.html) — 다중 CPU에서 합산 쿼터 소비·계층적 throttle; 파일명 예시는 v1이고 본문의 cpu.max는 v2.
+- [Linux CFS](https://docs.kernel.org/scheduler/sched-design-CFS.html) — 이전 vruntime 기반 선택 구조.
+- [Linux EEVDF](https://docs.kernel.org/scheduler/sched-eevdf.html) — Linux 6.6부터 fair scheduler의 EEVDF 전환.
+- [Linux 7.3 fair.c의 가상 시간 계산](https://github.com/torvalds/linux/blob/v7.3/kernel/sched/fair.c#L554-L584) — `vruntime`의 가중 평균과 작업별 `lag`.
+- [Linux Scheduler Nice Design](https://docs.kernel.org/scheduler/sched-nice-design.html) — nice 차이 한 단계와 CPU 시간 배분 예시.
 - [Linux RT-mutex 문서](https://docs.kernel.org/locking/rt-mutex.html) — 락 소유자의 우선순위 상속과 해제 후 복원.
-- [OSTEP MLFQ §8.3](https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-sched-mlfq.pdf) — 우선순위 상향을 통한 기아 완화.
+
+### JVM에 보이는 CPU와 컨테이너 한도
+
+- [HotSpot JDK 25 java 명령](https://docs.oracle.com/en/java/javase/25/docs/specs/man/java.html#advanced-runtime-options-for-java) — Linux 컨테이너 지원과 `ActiveProcessorCount`의 VM 내 크기 계산.
+- [Java SE 25 Runtime](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Runtime.html#availableProcessors()) · [ForkJoinPool](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/ForkJoinPool.html#getCommonPoolParallelism()) · [VirtualThreadSchedulerMXBean](https://docs.oracle.com/en/java/javase/25/docs/api/jdk.management/jdk/management/VirtualThreadSchedulerMXBean.html) — VM이 보는 CPU 수와 실행기별 목표 병렬성.
+- [Kubernetes 컨테이너의 CPU 제한](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/#requests-and-limits) — Linux 컨테이너의 CPU 시간 한도와 스로틀링.
+- [Linux cgroup v2 CPU](https://docs.kernel.org/admin-guide/cgroup-v2.html#cpu-interface-files) · [cpuset](https://docs.kernel.org/admin-guide/cgroup-v2.html#cpuset-interface-files) — CPU 시간 한도와 `throttled_usec`, `cpuset.cpus`로 요청한 CPU와 실제로 허용된 `cpuset.cpus.effective`의 차이.
+- [Linux CFS Bandwidth Control](https://docs.kernel.org/scheduler/sched-bwc.html) — 다중 CPU의 합산 쿼터 소비와 계층별 제한. 문서의 파일명은 v1이며 본문의 `cpu.max`는 v2다.
+
+### CPU 제한 시간과 대기 시간 측정
+
+- [Linux 7.3 cgroup v2 CPU 인터페이스](https://docs.kernel.org/7.3/admin-guide/cgroup-v2.html#cpu-interface-files) — 그룹 자체 한도에 따른 제한 시간(`cpu.stat`)과 실행 큐가 겪은 제한 시간(`cpu.stat.local`), CPU 대기 지표(`cpu.pressure`).
+- [Linux 7.3 fair.c](https://github.com/torvalds/linux/blob/v7.3/kernel/sched/fair.c#L7297-L7310) · [core.c](https://github.com/torvalds/linux/blob/v7.3/kernel/sched/core.c#L10409-L10426) — 제한 해제 시 실행 큐별 시간 합산과 마이크로초 변환.
+- [Linux 7.3 Pressure Stall Information](https://docs.kernel.org/7.3/accounting/psi.html) — `some`의 비율과 `total`의 마이크로초 단위, cgroup별 CPU 압력.

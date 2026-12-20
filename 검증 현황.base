@@ -4,6 +4,7 @@ filters:
     - file.ext == "md"
     - note.category != null
 formulas:
+  names: 'if(note.aliases, note.aliases.join(" · "), "")'
   connected: >-
     file.links.map(value.asFile()).filter(value && value.inFolder("backend-note")
     && value.properties.category
@@ -16,6 +17,8 @@ properties:
     displayName: 분류
   note.updated:
     displayName: 문서 수정일
+  formula.names:
+    displayName: 약어와 다른 이름
   formula.connected:
     displayName: 다른 분야의 연결 노트
 views:
@@ -33,11 +36,21 @@ views:
     order:
       - file.name
       - updated
-  - type: table
+  - type: list
     name: 다른 분야로 이어 읽기
+    indentProperties: true
     filters:
       and:
         - '!formula.connected.isEmpty()'
     order:
       - file.name
       - formula.connected
+  - type: list
+    name: 약어와 다른 이름
+    separator: " — "
+    filters:
+      and:
+        - '!note.aliases.isEmpty()'
+    order:
+      - file.name
+      - formula.names

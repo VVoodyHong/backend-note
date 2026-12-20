@@ -2,23 +2,61 @@
 category: "데이터베이스/트랜잭션과 동시성 제어"
 tags: ["database", "transaction", "acid", "동시성제어", "데이터베이스이론"]
 aliases: ["트랜잭션의 ACID 속성"]
-updated: 2026-12-01
+updated: 2026-12-20
 ---
 
 # ACID
 
 ## 핵심 정의
-ACID는 여러 변경을 하나의 트랜잭션(transaction)으로 실행할 때 데이터베이스가 제공해야 할 네 가지 속성이다. 계좌 이체를 기준으로 보면 출금과 입금이 함께 반영되는지가 **원자성(Atomicity)**, 이체 전후의 잔액 규칙이 지켜지는지가 **일관성(Consistency)**이다.
+ACID는 데이터베이스 트랜잭션(transaction)의 네 가지 속성이다. 수수료 없이 100원을 이체할 때 두 계좌의 잔액 합계는 그대로여야 한다. 출금 잔액은 충분하며, 두 변경을 한 트랜잭션으로 커밋한다고 하자.
 
-이체 도중 다른 거래가 어떤 상태를 볼 수 있는지는 **고립성(Isolation)**의 문제다. 성공 응답 뒤 장애가 나도 약속한 범위에서 이체 기록이 남는지는 **지속성(Durability)**의 문제다. 업무 규칙은 트랜잭션의 변경 로직과 DB 제약에도 표현해야 한다.
+| 출금 계좌 | 입금 계좌 | 잔액 합계 변화 |
+|---:|---:|---:|
+| −100원 | +100원 | 0원 |
+| −100원 | +90원 | −10원 |
 
-예를 들어 두 계좌에 한쪽 −100, 다른 쪽 +90을 기록하는 코드도 DB는 원자적으로 커밋할 수 있다. 두 변경이 함께 반영됐더라도 합계가 10만큼 줄었으므로 이체 규칙을 어긴다. 금액 산정과 제약을 설계해야 하는 이유다.
+두 경우 모두 출금과 입금이 함께 반영되어 **원자성**(Atomicity)을 만족한다. 두 번째 경우에는 합계가 줄어 **일관성**(Consistency)에서 지켜야 할 이체 규칙을 위반한다. 금액 산정이나 DB 제약에 그 규칙을 표현해야 한다.
+
+[[#입금이 0건이어도 출금이 커밋될 수 있다|받는 계좌가 없어 입금한 행이 0건인 경우]]와 [[#SQL 오류가 발생하면 어디까지 취소될까?|중복 계좌를 넣다가 SQL 오류가 난 경우]]에 각각 커밋을 시도하면 무엇이 남을까?
+
+이체 도중 다른 거래가 보는 상태는 **고립성**(Isolation)이 정한다. 성공 응답 뒤에도 약속한 장애 범위에서 이체 기록을 보존하는 것은 **지속성**(Durability)이다.
 
 ## 동작 원리 / 구조
 
-**Atomicity(원자성)**는 한 트랜잭션의 커밋 또는 롤백 경계다. 문장 하나가 실패한 뒤에도 현재 트랜잭션을 계속 사용할 수 있는지는 엔진과 오류에 따라 달라진다.
+### 입금이 0건이어도 출금이 커밋될 수 있다
 
-PostgreSQL 19와 MySQL 8.4.13 InnoDB의 빈 테이블에 ID 42를 넣고 저장점 `s`를 세운 뒤 같은 ID를 다시 넣었다. PostgreSQL은 중복 오류 `23505` 뒤 일반 조회도 `25P02`로 거절했다. InnoDB는 중복 오류 1062가 난 문장만 취소해 같은 연결에서 첫 번째 42가 보였다.
+**원자성**은 한 트랜잭션에서 실제로 일어난 변경에 적용된다. PostgreSQL 19.0과 MySQL 8.4.13 InnoDB에서 41번 계좌에 300원이 있고, 입금할 계좌 42번은 없다고 하자. 자동 커밋을 켠 새 연결에서 먼저 임시 테이블과 출금 계좌를 준비한다.
+
+```sql
+CREATE TEMPORARY TABLE account (
+  id int PRIMARY KEY,
+  balance int NOT NULL CHECK (balance >= 0)
+);
+INSERT INTO account VALUES (41, 300);
+```
+
+같은 연결에서 다음 블록을 **별도 요청**으로 실행한다. PostgreSQL에서 두 블록을 한 요청으로 보내면 임시 테이블 생성까지 롤백되어 마지막 조회가 `42P01`로 실패한다.
+
+```sql
+START TRANSACTION;
+UPDATE account SET balance = balance - 100
+WHERE id = 41 AND balance >= 100;
+UPDATE account SET balance = balance + 100
+WHERE id = 42;
+ROLLBACK;
+SELECT * FROM account;
+```
+
+출금은 한 행을 바꾼다. 입금은 조건에 맞는 계좌가 없어 **오류 없이 0행**으로 끝난다. 위처럼 롤백하면 41번 잔액은 300원이다.
+
+같은 연결에서 `START TRANSACTION`부터 다시 실행하되 `ROLLBACK`만 `COMMIT`으로 바꿔 보자. 두 DB 모두 출금만 확정돼 200원이 남는다. 이체할 때는 두 갱신이 각각 정확히 한 행을 바꿨는지 확인하고 한쪽이라도 실패하면 전체를 취소한다.
+
+### SQL 오류가 발생하면 어디까지 취소될까?
+
+두 DB에서 매번 새 연결로 [[#입금이 0건이어도 출금이 커밋될 수 있다|계좌 준비 SQL]]의 `CREATE TEMPORARY TABLE`만 실행한다. `account`는 비워 둔다. 트랜잭션을 열어 `INSERT INTO account VALUES (42, 100);`을 실행하고 `SAVEPOINT s;`로 되돌아올 위치를 잡았다. 같은 `INSERT`를 다시 실행해 기본 키 충돌을 일으켰다.
+
+- PostgreSQL 19는 중복 오류(`23505`) 뒤 일반 조회도 거절했다(`25P02`). 이 상태에서 그대로 `COMMIT`을 보냈을 때 DB가 돌려준 완료 태그는 `ROLLBACK`이었다.
+- MySQL 8.4.13 InnoDB는 중복 오류(오류 번호 `1062`, SQLSTATE `23000`)가 난 문장만 취소했다. 같은 연결에서는 첫 번째 42가 보였다.
 
 | 중복 오류 뒤 실행 | PostgreSQL에 남은 행 | InnoDB에 남은 행 |
 |---|---:|---:|
@@ -26,50 +64,61 @@ PostgreSQL 19와 MySQL 8.4.13 InnoDB의 빈 테이블에 ID 42를 넣고 저장�
 | 저장점 s로 되돌린 뒤 커밋 | 1 | 1 |
 | 전체 롤백 | 0 | 0 |
 
-저장점은 부분 취소 위치다. 다른 연결이 첫 번째 삽입을 볼 수 있는 시점은 여전히 마지막 커밋 뒤다. InnoDB의 undo 로그와 PostgreSQL의 행 버전·커밋 상태가 읽기 결과를 결정하는 과정은 [[MVCC]]에서 비교한다.
+두 번째 행에서는 `ROLLBACK TO SAVEPOINT s;`로 돌아간 뒤 `COMMIT`했다. 저장점까지 되돌려도 첫 번째 삽입은 남는다. 일반 테이블을 쓰는 경우에도 `READ COMMITTED`인 다른 연결이 그 행을 볼 수 있는 시점은 마지막 커밋 뒤다. 위 임시 테이블은 만든 연결에서만 읽을 수 있다. [[MVCC]]
 
-**Consistency (일관성)**: 올바른 트랜잭션은 유효한 상태를 다른 유효한 상태로 바꾼다. DB는 선언된 외래키·유니크·체크 제약을 강제하지만, 모든 비즈니스 규칙을 자동으로 알아내지는 못한다. 애플리케이션의 올바른 변경 로직과 동시성 제어가 필요하며 다른 세 속성만으로 보장되지 않는다. 지연 제약은 커밋 시 검사할 수 있어 실행 중간의 모든 상태가 항상 제약을 만족해야 하는 것은 아니다.
+### 이체 규칙, 다른 거래의 조회와 장애 뒤의 결과
 
-**Isolation (고립성)**: 동시 실행에서 허용할 관찰과 이상 현상을 제한한다. Serializable은 성공한 트랜잭션들이 어떤 순서로 하나씩 실행된 것과 같은 효과를 보장한다. 실제 동시 실행을 금지하지 않으며 성능 비용은 구현·경합·재시도율에 따라 달라진다. 자세한 내용은 [[트랜잭션 격리 수준]] 참고.
+**일관성**은 유효한 상태에서 출발한 거래가 끝날 때도 규칙이 지켜지는 성질이다. DB는 외래 키·유일성·검사 제약을 강제한다. 입출금 합계처럼 이 예의 테이블에 선언하지 않은 규칙은 애플리케이션의 변경 로직과 동시성 제어로 지켜야 한다. [[#Q. 없는 계좌로 이체하는 행을 어떻게 먼저 넣을 수 있을까?|지연 제약]]은 커밋 때까지 검사를 미룰 수 있다.
 
-**Durability (지속성)**: 커밋 성공을 응답한 변경을 정해진 장애 범위에서 보존한다. MySQL InnoDB의 redo log와 PostgreSQL의 WAL(Write-Ahead Logging)은 데이터 페이지보다 관련 로그를 먼저 지속화한다. 안전한 커밋 설정은 로그를 안정 저장소에 flush한 뒤 성공을 응답하며, 디스크·컨트롤러가 flush 계약을 지켜야 한다. 디스크 전체 손실까지 견디려면 복제·백업도 필요하다.
+**고립성**은 다른 거래의 어떤 변경을 볼 수 있는지 제한한다. 직렬화 가능(Serializable) 수준에서는 성공한 거래들이 어떤 순서로 하나씩 실행된 것과 같은 효과를 낸다. 동시에 실행할 수 있지만 충돌하면 기다리거나 재시도해야 할 수 있다. [[트랜잭션 격리 수준]]
+
+**지속성**은 성공 응답을 받은 커밋을 정해진 장애 범위에서 보존하는 성질이다. InnoDB의 redo와 PostgreSQL의 WAL(Write-Ahead Logging)은 데이터 페이지보다 관련 로그를 먼저 저장한다. 아래처럼 동기화를 기다릴 때는 저장 장치도 기록 완료를 정확히 보고해야 한다. 디스크 전체 손실에 대비하려면 복제와 백업도 설계한다.
 
 ```mermaid
+---
+config:
+  sequence:
+    mirrorActors: false
+    width: 58
+    actorMargin: 14
+    messageMargin: 17
+---
 sequenceDiagram
     accTitle: 변경 로그의 지속화와 커밋 응답 순서
-    accDescr: 애플리케이션이 트랜잭션에서 행을 갱신하면 DB가 복구에 필요한 로그를 기록한다. 안전한 동기 커밋에서는 커밋 로그를 안정 저장소에 반영한 뒤 성공을 응답한다. 데이터 페이지는 해당 변경 로그가 먼저 저장됐으면 커밋 전에도 기록할 수 있으며, 커밋 성공 이후에 기록하는 경우도 있다.
+    accDescr: 앱의 UPDATE 뒤 DB가 변경 로그를 기록한다. COMMIT 요청을 받으면 로그를 안정 저장소에 동기화한 뒤 성공을 돌려준다. 그림에서는 데이터 페이지를 이후에 기록한다.
     participant App as 앱
     participant TM as DB
     participant Log as 로그
-    participant Data as 데이터 파일
+    participant Data as 페이지
     App->>TM: BEGIN, UPDATE
     TM->>Log: 변경 로그 기록
     App->>TM: COMMIT
-    TM->>Log: 커밋 로그까지 동기화
-    TM-->>App: 커밋 성공
-    TM->>Data: 예시의 페이지 기록
-    Note over TM,Data: 해당 redo가 먼저 저장되면<br/>커밋 전에도 페이지 기록 가능
+    TM->>Log: 커밋 로그 동기화
+    TM-->>App: 성공
+    TM->>Data: 페이지 기록
 ```
 
+그림은 커밋 응답 뒤에 데이터 페이지를 기록하는 예다. 그 페이지의 변경 로그가 먼저 지속화됐다면 커밋 전에도 페이지를 기록할 수 있다. 커밋 응답은 복구에 필요한 로그를 기준으로 판단한다.
+
 ## 실무 관점
-- **Spring의 롤백 조건**. `@Transactional` 기본 규칙에서 체크 예외를 던져도 트랜잭션이 커밋될 수 있다. 메서드에서 정한 예외로 롤백하려면 `rollbackFor`를 지정한다. Spring 6.2 이상에서 모든 예외를 기본 롤백 대상으로 바꾸는 설정은 다음과 같다.
+- **Spring의 롤백 조건**을 확인한다. `@Transactional` 기본 규칙에서 체크 예외를 던져도 트랜잭션이 커밋될 수 있다. 특정 예외에 `rollbackFor`를 지정할 수 있다. Spring 6.2 이상에서는 설정 클래스에 다음 애너테이션을 붙여 모든 예외를 기본 롤백 대상으로 지정할 수 있다.
 
   ```java
   @EnableTransactionManagement(
       rollbackOn = RollbackOn.ALL_EXCEPTIONS
   )
   ```
-- **일관성**은 DB 제약만으로 보장되지 않는다. 애플리케이션 레벨 검증(예: 잔액이 음수가 되지 않아야 한다)은 결국 DB 제약(CHECK) 또는 애플리케이션 로직 + 적절한 락으로 함께 지켜야 한다.
-- **고립성**을 위해 SERIALIZABLE을 선택하면 충돌 감지·대기·재시도 비용을 측정해야 한다. 대부분의 서비스는 READ COMMITTED나 REPEATABLE READ를 기본값으로 쓰고, 정말 필요한 구간에만 명시적 락이나 낙관적 락(optimistic lock)으로 보완한다.
-- **커밋 성공 전에 무엇이 남는가**. MySQL 8.4 InnoDB는 기본값 `innodb_flush_log_at_trx_commit=1`에서 커밋에 필요한 redo를 안정 저장소에 반영한다. `2`는 커밋 때 운영체제에 쓰고 디스크 반영을 미룬다. `0`은 쓰기와 디스크 반영을 모두 미룬다. 뒤의 두 설정은 장애로 최근 커밋을 잃을 수 있고, 주기적 flush의 실제 간격도 일정하지 않다. 바이너리 로그를 복제·복구에 쓰면 `sync_binlog`의 내구성 설정도 함께 확인한다.
-- 흔한 장애 패턴: 트랜잭션 경계를 서비스 메서드가 아니라 리포지토리(DAO) 단위로 짧게 잡아, 여러 DB 호출 사이에 원자성이 깨지는 설계 실수. 같이 지켜야 하는 로컬 불변식을 하나의 트랜잭션으로 묶는다. 긴 업무 흐름 전체를 외부 API 호출까지 포함해 한 DB 트랜잭션으로 늘리지는 않는다.
+- 위 이체의 `CHECK (balance >= 0)`은 음수 잔액을 막는다. 41번만 100원 줄어든 경우에도 잔액은 양수이므로 이 제약만으로 출금과 입금의 합을 지킬 수 없다.
+- **동시 출금과 같은 이체의 재시도**를 구분한다. 동시 출금은 잠금·버전 검사와 `SERIALIZABLE`의 대기·재시도 비용을 비교한다. 같은 이체가 다시 들어왔는지는 [[멱등성과 메시지 순서 보장#Q. 멱등 키를 어느 범위(scope)로 잡아야 하는지 판단 기준은?|요청을 식별하는 키]]로 확인한다.
+
+  PostgreSQL 19.0과 MySQL 8.4.13에서 41번 잔액을 300원, 42번을 0원으로 두고 앞의 100원 이체를 `SERIALIZABLE`에서 차례로 두 번 커밋했다. 첫 잔액은 200원·100원, 두 번째는 100원·200원이다. 잔액 합계도 직렬 실행도 지켰지만, 첫 응답을 받지 못해 재전송한 요청이라면 100원이 더 나갔다.
+- **커밋 완료 조건**을 정한다. MySQL 8.4 InnoDB의 `innodb_flush_log_at_trx_commit=1`(기본)은 redo 동기화를 기다린다. `2`와 `0`은 최근 성공한 커밋을 잃을 수 있다. [[WAL과 트랜잭션 로그#redo 로그: 커밋의 내구성 보장|두 설정이 미루는 작업과 binlog 동기화]]를 함께 확인한다.
+- **이체 경계**를 확인한다. 출금 메서드가 먼저 커밋하면 입금 실패 때 그 출금을 롤백할 수 없다. 두 변경을 같은 로컬 트랜잭션에 넣고 외부 API에 전달할 일은 별도로 관리한다.
 
 ## 심화 Q&A
 
-### Q. Consistency(일관성)는 왜 다른 세 속성과 성격이 다르다고 하는가?
-DB는 선언한 제약을 검사할 수 있다. 차변만 기록한 이체까지 정상으로 허용하는 스키마라면, 그 쓰기를 원자적으로 커밋해도 차변과 대변의 합이 맞는다는 업무 규칙은 깨진다.
-
-**무엇을 검사하는지**와 **언제 검사하는지**도 구분한다. PostgreSQL 19에서 이체가 참조하는 계좌 FK를 `DEFERRABLE INITIALLY DEFERRED`로 선언했다. 빈 DB에서 계좌 42가 아직 없을 때 이체 행부터 넣으면 `INSERT` 자체는 성공한다. 이후 경로마다 결과가 달라진다.
+### Q. 없는 계좌로 이체하는 행을 어떻게 먼저 넣을 수 있을까?
+PostgreSQL 19에서 이체가 참조할 계좌의 외래 키(FK)를 `DEFERRABLE INITIALLY DEFERRED`로 선언하면 검사를 커밋 때까지 미룰 수 있다. 매번 계좌 42가 없는 상태에서 이체 행의 `INSERT`는 성공했다.
 
 | 같은 트랜잭션에서 이어 한 일 | 최종 결과 |
 |---|---|
@@ -77,27 +126,42 @@ DB는 선언한 제약을 검사할 수 있다. 차변만 기록한 이체까지
 | FK 검사를 `IMMEDIATE`로 전환 | 전환 문장에서 같은 오류가 드러난다. |
 | 계좌 42도 넣고 `COMMIT` | 참조가 충족돼 계좌와 이체가 함께 보인다. |
 
-다른 세션에는 커밋 전에 해당 이체가 보이지 않았다. 이 동작은 검사를 미루도록 선언한 FK의 예다.
+다른 세션에서는 커밋 전에 이체 행이 보이지 않았다. [[ERD 설계와 다대다 관계 처리#^offering-composite-fk|수강의 복합 FK]]도 같은 방식으로 검사를 미루면 커밋할 때까지 강좌·학기 조합을 갖춰야 한다.
 
-### Q. NoSQL(예: MongoDB, Cassandra)이 "ACID를 지원하지 않는다"는 말은 정확한가?
-A. 제품과 작업 범위를 구분해야 한다. MongoDB는 복제 셋·샤드 클러스터에서 다중 문서 트랜잭션을 지원한다. Cassandra의 경량 트랜잭션(lightweight transaction)은 Paxos 기반 조건부 변경을 제공하지만 임의의 다중 파티션 ACID 트랜잭션과 같지 않다. NoSQL 전체를 BASE 또는 비트랜잭션 저장소로 묶으면 이 차이를 놓친다.
+**이체 요청의 처리 완료는 언제 알릴까?** Redis 8.12.2의 Streams에서 요청을 받아 첫 행처럼 커밋에 실패했다. 계좌 42를 만든 뒤 같은 그룹의 다른 소비자가 `XAUTOCLAIM`으로 [[Redis Pub-Sub와 Streams#Streams|미확인 요청]]을 찾았다.
 
-### Q. Durability를 보장하면서도 커밋 지연(latency)을 줄이려면 어떤 선택지가 있는가?
-A. 그룹 커밋(group commit)은 여러 트랜잭션의 로그를 한 번의 flush로 지속화해 비용을 나눌 수 있다. 저지연 안정 저장소와 적절한 배치 크기도 영향을 준다. 준동기 복제는 원격 확인 대기를 추가하는 별도 보호이며 로컬 fsync를 대체하지 않는다. 비동기 복제여도 로컬 지속성은 보장할 수 있지만, 복제 전 원본을 잃고 failover하면 승인된 변경이 사라질 수 있다.
+- `INSERT` 직후 `XACK`으로 완료를 알렸다면 원문이 남아도 회수한 요청은 0건이다. 이체는 빠졌다.
+- 커밋 오류를 보고 `XACK`을 보류했다면 한 건을 회수했다. 두 번째 소비자가 이체를 커밋한 뒤 완료를 알렸다.
 
-### Q. 분산 환경에서 여러 DB에 걸친 트랜잭션도 ACID를 그대로 적용할 수 있는가?
-A. 2단계 커밋(Two-Phase Commit, 2PC)은 분산 쓰기의 원자성을 맞춘다. 조정자가 멈추면 참여자가 기다릴 수 있고, 노드 간 통신 비용이 든다.
+### Q. MongoDB와 Cassandra에서 트랜잭션이 보장하는 범위는?
+MongoDB의 복제 셋·샤드 클러스터에서는 [[MongoDB 기본 구조#단일 문서 원자성과 읽기 후 덮어쓰기는 다르다|여러 문서의 변경을 한 트랜잭션으로 묶을 수 있다]]. Cassandra의 [[NoSQL 데이터 모델 비교#Q. CAP 이론 관점에서 Cassandra와 MongoDB를 비교하면?|경량 트랜잭션]]은 Paxos로 조건부 변경을 처리한다. 임의의 여러 파티션을 한꺼번에 커밋하는 보장과 구별한다.
 
-사가(Saga)는 각 단계를 로컬 ACID 트랜잭션으로 커밋하고 실패하면 보상 트랜잭션으로 결과적 일관성을 맞춘다. 전체 흐름에 단일 트랜잭션 수준의 원자성과 격리를 기대하면 안 된다. 커밋 도중 조회가 보는 값의 예는 [[샤딩 전략]]에 있다.
+### Q. 로그를 동기화하면서 커밋 지연을 줄일 수 있을까?
+여러 트랜잭션이 한 번의 로그 동기화를 함께 기다리면 동기화 비용을 나눌 수 있다. 이를 그룹 커밋(group commit)이라고 한다. MySQL 8.4 InnoDB의 [[WAL과 트랜잭션 로그#redo 로그: 커밋의 내구성 보장|커밋마다 redo 동기화를 기다리는 설정]]에서도 가능하다.
 
-### Q. 원자성을 보장하는 Undo log와 지속성을 보장하는 Redo log(WAL)는 왜 둘 다 필요한가?
-A. InnoDB에서 redo는 장애 시 페이지 변경을 재현하고 undo는 미완료 변경의 롤백과 이전 버전 읽기를 지원한다. redo에는 미커밋 트랜잭션 변경도 포함될 수 있어 복구 후 롤백과 함께 해석해야 한다. 모든 DB가 별도 undo log를 요구하는 것은 아니다. PostgreSQL은 WAL 복구와 트랜잭션 상태·튜플 가시성으로 미커밋 결과를 숨기고 이후 공간을 회수한다.
+로컬 로그가 동기화돼도 복제본이 받았는지는 별개다. [[리플리케이션#동기화 수준: 동기 vs 비동기 vs 반동기|반동기 복제]]는 복제본의 확인을 기다린다. 비동기 복제에서는 원본이 커밋을 저장했어도 변경을 전송하기 전에 원본을 잃으면 승격한 복제본에 그 변경이 빠질 수 있다.
 
-### Q. 애플리케이션에서 원자성이 깨지는 대표적인 설계 실수는 무엇인가?
-A. 하나의 비즈니스 트랜잭션 안에서 DB 커밋과 외부 시스템 호출(메시지 발행, 외부 API 호출)을 같은 트랜잭션 경계처럼 취급하는 경우다. DB 트랜잭션은 커밋됐는데 메시지 발행이 실패하거나 그 반대의 상황이 생기면 정합성이 깨진다. 이런 경우 Outbox 패턴처럼 DB 트랜잭션 안에서는 로컬 상태만 원자적으로 변경하고, 외부 발행은 별도 프로세스가 보장하도록 분리해야 한다.
+### Q. 여러 DB가 함께 커밋하면 조회에도 한꺼번에 보일까?
+2단계 커밋(2PC)으로 분산 쓰기의 결과를 함께 결정해도 조회는 [[샤딩 전략#주문 한 건을 옮기는 중에 전체 건수를 세면|변경 전후의 값을 섞어 읽을 수 있다]]. 같은 시점의 값이 필요하면 격리 보장도 확인한다. [[SAGA 패턴|사가]]에서는 각 단계가 커밋되면 중간 결과가 보인다. 일시적 실패는 재시도하고, 더 진행할 수 없을 때는 이미 끝난 단계를 보상한다.
+
+### Q. 커밋하지 않은 변경도 redo에 남으면 어떻게 취소할까?
+InnoDB는 redo로 미커밋 변경까지 재현할 수 있어, 일반 미완료 거래를 되돌릴 undo도 필요하다. PostgreSQL은 WAL로 복구하고 트랜잭션 상태와 행 버전으로 미커밋 결과를 숨긴다. [[WAL과 트랜잭션 로그#Q. PostgreSQL의 WAL과 InnoDB의 redo 로그는 같은 개념인가?|두 엔진의 이전 버전 보관 방식]]
+
+### Q. 이체는 끝났는데 완료 알림만 빠질 수 있을까?
+커밋 직후 알림 발행 전에 앱이 멈추면 돈만 옮겨진다. [[트랜잭셔널 아웃박스]]에서는 이체와 발행할 이벤트를 같은 DB 트랜잭션에 저장하고 별도 작업이 이벤트를 전달한다.
 
 ### Q. 롤백했는데 시퀀스 번호가 건너뛰면 원자성이 깨진 것인가?
-A. 아니다. PostgreSQL 18의 `nextval()`로 얻은 시퀀스 값은 트랜잭션이 중단되어도 회수하지 않는다. `INSERT ... ON CONFLICT`도 충돌 판정 전에 번호를 소비할 수 있다. 따라서 시퀀스·자동 생성 ID를 빈틈없는 업무 번호나 커밋 순서로 해석하지 않는다. 번호의 연속성이 업무 규칙이라면 별도의 직렬화된 발급 절차와 취소 이력을 설계해야 하며, 처리량 비용도 생긴다.
+PostgreSQL 19에서는 삽입을 롤백해도 이미 발급한 시퀀스 번호는 돌아오지 않는다. 번호가 건너뛰었다는 사실만으로 트랜잭션의 원자성이 깨졌다고 볼 수 없다. ID를 자동 생성하고 업무 키에는 유일 제약을 둔 빈 테이블로 확인했다.
+
+```text
+A 삽입      1 발급 · 저장
+임시 삽입   2 발급
+롤백        2번 행 취소
+A 재삽입    3 발급 · 0행 삽입
+B 삽입      4 발급 · 저장
+```
+
+A를 다시 삽입할 때 `ON CONFLICT DO NOTHING`을 사용했다. 삽입은 생략됐지만 같은 연결의 `currval()`은 이미 3이었다. 마지막에는 ID 1과 4만 저장돼 있다. 번호가 연속이어야 하는 업무에서는 별도 발급 절차와 취소 이력을 두고 그 직렬화 비용을 함께 고려한다. 결번이 없어도 [[분산 ID 생성#마지막 ID보다 큰 행만 읽으면 놓치는 주문|발급 순서와 커밋 순서]]는 다를 수 있다.
 
 ## 관련 개념
 - [트랜잭션 격리 수준](트랜잭션%20격리%20수준.md)
@@ -106,13 +170,25 @@ A. 아니다. PostgreSQL 18의 `nextval()`로 얻은 시퀀스 값은 트랜잭�
 
 ## 참고 자료
 
-- [InnoDB and the ACID Model](https://dev.mysql.com/doc/refman/8.4/en/mysql-acid.html) · [MySQL 8.4 redo flush 설정](https://dev.mysql.com/doc/refman/8.4/en/innodb-parameters.html#sysvar_innodb_flush_log_at_trx_commit) — redo와 바이너리 로그의 지속화, 0·1·2가 달리 보장하는 범위.
-- [PostgreSQL 19 Transactions](https://www.postgresql.org/docs/19/tutorial-transactions.html) — 문장 오류 뒤 트랜잭션 상태와 저장점까지의 취소·외부 가시성.
-- [PostgreSQL 19 SET CONSTRAINTS](https://www.postgresql.org/docs/19/sql-set-constraints.html) — 커밋 시 검사와 `IMMEDIATE` 전환 때 기존 변경 검사.
+### UPDATE 결과와 오류 처리
+
+- [PostgreSQL 19 UPDATE](https://www.postgresql.org/docs/19/sql-update.html) · [MySQL 8.4 UPDATE](https://dev.mysql.com/doc/refman/8.4/en/update.html) — 조건을 만족하는 행이 없는 UPDATE의 결과 건수.
+- [PostgreSQL 19 Transactions](https://www.postgresql.org/docs/19/tutorial-transactions.html) · [Simple Query](https://www.postgresql.org/docs/19/protocol-flow.html#PROTOCOL-FLOW-MULTI-STATEMENT) — 한 요청의 트랜잭션 범위와 문장 오류 뒤 저장점 복구·외부 가시성.
+- [PostgreSQL 19 프로토콜](https://www.postgresql.org/docs/19/protocol-message-formats.html) — `CommandComplete`의 명령 완료 태그.
 - [InnoDB Error Handling](https://dev.mysql.com/doc/refman/8.4/en/innodb-error-handling.html) — MySQL 8.4: 문장 롤백과 전체 롤백의 구분.
-- [Transaction Isolation](https://www.postgresql.org/docs/18/transaction-iso.html) — PostgreSQL 18: 직렬성 및 성능·재시도.
-- [Write-Ahead Logging](https://www.postgresql.org/docs/18/wal-intro.html) — PostgreSQL 18: WAL과 그룹 커밋.
+- [PostgreSQL 18](https://www.postgresql.org/docs/18/transaction-iso.html) · [PostgreSQL 19](https://www.postgresql.org/docs/19/transaction-iso.html) · [MySQL 8.4 InnoDB](https://dev.mysql.com/doc/refman/8.4/en/innodb-transaction-isolation-levels.html) — 직렬 실행과 같은 결과를 보장하는 격리 수준, 충돌 시 대기와 재시도.
+- [AWS Well-Architected 멱등성](https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/rel_prevent_interaction_failure_idempotent.html) — 응답을 못 받은 요청을 같은 토큰으로 재시도할 때의 중복 처리 방지.
+
+### 커밋 시점의 검사와 외부 작업
+
+- [PostgreSQL 19 SET CONSTRAINTS](https://www.postgresql.org/docs/19/sql-set-constraints.html) — 커밋 시 검사와 `IMMEDIATE` 전환 때 기존 변경 검사.
+- Redis Streams [XACK](https://redis.io/docs/latest/commands/xack/) · [XAUTOCLAIM](https://redis.io/docs/latest/commands/xautoclaim/) — 그룹의 미확인 항목 제거와 회수 조건.
 - [Using @Transactional](https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/annotations.html) — Spring Framework 6.2+ 전역 롤백 규칙.
+
+### 트랜잭션 범위와 로그 동기화
+
 - [MongoDB Transactions](https://www.mongodb.com/docs/manual/core/transactions/) — 복제 셋·샤드 트랜잭션.
 - [Cassandra Guarantees](https://cassandra.apache.org/doc/stable/cassandra/architecture/guarantees.html) — 원자성·격리 및 경량 트랜잭션.
-- [PostgreSQL 18 Sequence Manipulation Functions](https://www.postgresql.org/docs/18/functions-sequence.html) — nextval·ON CONFLICT·번호 공백과 트랜잭션 경계.
+- [InnoDB and the ACID Model](https://dev.mysql.com/doc/refman/8.4/en/mysql-acid.html) · [MySQL 8.4 redo flush 설정](https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/innodb-parameters.html#sysvar_innodb_flush_log_at_trx_commit) — redo와 바이너리 로그의 지속화, 0·1·2가 달리 보장하는 범위.
+- [Write-Ahead Logging](https://www.postgresql.org/docs/18/wal-intro.html) — PostgreSQL 18: WAL과 그룹 커밋.
+- [PostgreSQL 19 Sequence Manipulation Functions](https://www.postgresql.org/docs/19/functions-sequence.html) — nextval·currval·ON CONFLICT에서 번호가 남는 트랜잭션 경계.

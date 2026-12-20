@@ -1,105 +1,134 @@
 ---
 category: "메시지 큐/메시징 패턴"
 tags: ["messaging", "메시지큐", "competingconsumers", "rabbitmq", "kafka"]
-updated: 2026-12-01
+updated: 2026-12-20
 ---
 
 # Competing Consumers 패턴
 
 ## 핵심 정의
-Competing Consumers는 같은 작업 채널의 여러 소비자가 일감을 나누는 패턴이다. 이미지 세 장을 두 워커가 가져가면 서로 다른 이미지를 동시에 변환할 수 있다. 먼저 받은 이미지가 가장 먼저 끝나지는 않을 수 있고, 처리 확인 전에 워커가 멈추면 같은 이미지가 다시 전달될 수 있다.
+경쟁 소비자(Competing Consumers) 패턴은 여러 워커가 같은 큐의 일감을 나눠 처리한다. 워커 A와 B가 이미지 M1과 M2를 동시에 변환할 때 나중에 받은 M2가 먼저 끝날 수 있다. [[#Q. 처리 중 멈춘 워커의 작업은 누가 이어받을까?|A가 완료를 알리기 전에 멈추면]] B가 M1도 맡을 수 있다.
 
 [[Pub-Sub와 Point-to-Point]]의 두 모델은 한 시스템 안에서도 함께 쓰인다. 예를 들어 결제와 통계 구독이 주문 이벤트를 각자 받고, 결제 구독 안의 워커들은 그 구독의 주문을 나눠 처리한다.
 
 ## 동작 원리 / 구조
 
-일반 ACK 기반 큐의 예에서 브로커는 큐에 쌓인 메시지를 연결된 소비자 중 하나에게 배타적으로 전달하고, 소비자가 처리를 마치고 확인 응답(ack)을 보내야 그 메시지를 완전히 제거한다. ack 전에 소비자가 죽으면 메시지는 다른 소비자에게 재전달(redelivery)된다.
+### 작업을 맡은 워커가 응답 전에 끊기면
+
+RabbitMQ에서 A와 B가 각각 다른 채널로 같은 큐를 구독한다. 작업이 끝나면 워커가 직접 확인 응답(ACK)을 보낸다. A가 M1을 받은 뒤 ACK를 보내기 전에 채널이 닫히면 브로커는 미확인 상태인 M1을 큐로 돌려보낸다.
 
 ```mermaid
 sequenceDiagram
     accTitle: 한 작업 큐에서 서로 다른 작업을 맡은 두 소비자의 재전달
     accDescr: A가 M1을, B가 M2를 받아 B가 먼저 확인한다. A가 M1을 확인하기 전에 끊기면 큐가 B에게 M1을 다시 줄 수 있다. B는 업무 결과를 중복 적용하지 않도록 확인하고 응답한다.
     participant Q as 작업 큐
-    participant A as Consumer A
-    participant B as Consumer B
+    participant A as 워커 A
+    participant B as 워커 B
     Q->>A: 작업 M1 할당
     Q->>B: 다른 작업 M2 할당
     B-->>Q: M2 처리 후 ACK
-    Note over A,Q: A가 M1의 ACK 전에 연결 종료 (RabbitMQ 예시)
+    Note over A,Q: A의 채널 종료
     Q->>B: 미확인 M1 재전달
-    B-->>Q: 중복 영향을 확인하고 M1 ACK
+    B-->>Q: 중복 처리 확인 후 M1 ACK
 ```
 
 RabbitMQ는 같은 우선순위에서 수신 여유가 있는 소비자끼리 보통 라운드로빈(round-robin)으로 나눈다. 높은 우선순위의 소비자가 미확인 전달 한도 등에 막히면 낮은 우선순위 소비자에게도 전달할 수 있다.
 
-**같은 채널에 소비자 A와 B가 있고 대기 작업이 6건일 때** RabbitMQ 4.4.1에서 수동 ACK, 소비자별 `prefetch_count=2`로 관찰한 결과다.
+### 워커가 더 받을 수 있는 작업 수
+
+이번에는 A와 B가 **같은 채널**을 공유한다. RabbitMQ 4.4.1에서 작업 6건을 준비하고 수동 ACK를 썼다. 미리 받아 둘 수 있는 미확인 작업 수(prefetch)를 소비자마다 2건으로 제한했다(`prefetch_count=2`).
 
 | 시점 | A의 미확인 | B의 미확인 | 큐에서 대기 중 |
 |---|---:|---:|---:|
 | 둘 다 한도까지 수신 | 2 | 2 | 2 |
 | B가 1건 ACK하고 다음 전달 수신 | 2 | 2 | 1 |
 
-두 번째 행에서 B의 미확인 건수는 그대로지만 하나는 새로 받은 작업이다. A가 이미 받은 두 건은 B에게 옮겨가지 않는다. 소비자마다 한도 2가 적용돼 이 채널로 동시에 전달된 미확인 작업은 최대 4건이다.
+둘째 행에서 B의 미확인 건수는 그대로지만 한 건은 방금 받은 작업이다. A가 받은 두 건은 B에게 옮겨가지 않는다. 미확인 한도는 이 채널의 두 구독을 합쳐 4건이다.
 
-한 소비자만 활성화하면서 예비 소비자로 자동 인계하려면 큐를 선언할 때 `x-single-active-consumer=true`를 지정한다. RabbitMQ 4.4 quorum 큐에서 더 높은 우선순위의 소비자가 등록되면 기존 소비자에 대한 새 배달을 중단하고, 미확인 배달이 정리된 뒤 인계한다. Classic 큐에서는 활성 소비자가 취소되거나 연결이 끊길 때 다음 소비자를 활성화한다. 활성 소비자의 채널이 미확인 메시지를 남기고 닫히면 예비 소비자에게 재전달될 수 있다.
+### 한 워커만 일하고 나머지는 대기하는 경우
+
+큐를 선언할 때 `x-single-active-consumer=true`를 지정하면 한 명만 일하고 나머지는 인계를 기다린다.
+
+- RabbitMQ 4.4 quorum 큐에서는 더 높은 우선순위의 소비자가 합류하면 기존 소비자에게 새 전달을 멈춘다. 미확인 전달이 정리되면 인계한다.
+- Classic 큐에서는 활성 소비자가 구독을 취소하거나 연결이 끊길 때 다음 소비자가 일한다. 채널이 닫히면서 큐에 돌아온 작업도 다시 받을 수 있다.
+
+### 여러 워커가 나눠 처리하는 설정
+
+Spring AMQP 4.1.2에서 비어 있는 `task-queue`를 구독한다. 큐는 미리 선언하고 단일 활성 소비자 옵션은 끈다.
+
+`@EnableRabbit`을 붙인 Spring 설정 클래스에 아래 빈을 넣는다. `cf`는 `org.springframework.amqp.rabbit.connection.ConnectionFactory` 타입의 빈이다. 리스너 메서드에 `@RabbitListener(containerFactory = "containerFactory", queues = "task-queue")`를 붙인다.
+
+소비자 3명으로 시작해 최대 10명까지 늘릴 수 있다. 처음 세 명만 연결됐을 때 작업 여섯 건을 보내면, 세 명 모두 첫 작업을 처리하는 동안 큐에서 대기하는 작업은 몇 건일까?
 
 ```java
-// Spring AMQP 예시: 동시성과 prefetch를 함께 조정
 @Bean
-public SimpleRabbitListenerContainerFactory containerFactory(ConnectionFactory cf) {
-    SimpleRabbitListenerContainerFactory factory = new SimpleRabbitListenerContainerFactory();
+public SimpleRabbitListenerContainerFactory containerFactory(
+        ConnectionFactory cf) {
+    var factory = new SimpleRabbitListenerContainerFactory();
     factory.setConnectionFactory(cf);
     factory.setConcurrentConsumers(3);
     factory.setMaxConcurrentConsumers(10);
-    factory.setPrefetchCount(1); // 공정 분배 우선
-    // @RabbitListener(containerFactory = "containerFactory", queues = "task-queue")로 선택
+    factory.setPrefetchCount(1); // 소비자마다 미확인 전달 한 건
     return factory;
 }
 ```
 
-**Kafka**: 일반 컨슈머 그룹(consumer group) 자체가 Competing Consumers를 구현하는 방식이다. 다만 RabbitMQ처럼 메시지 단위로 경쟁하는 것이 아니라 파티션(partition) 단위로 소유권이 배정되므로, 그룹 내 최대 병렬도는 파티션 수로 제한된다. 파티션 배정과 리밸런싱(rebalancing)에 대한 세부 내용은 [[파티션과 컨슈머 그룹]]에서 다룬다. Kafka 4.2+ Share Groups는 한 파티션을 여러 소비자가 함께 소비하고 개별 ACK하며 순서 보장을 완화하는 별도 선택지다.
+RabbitMQ 4.4.1에서 첫 세 작업의 리스너가 반환하기 전 **큐에 대기 중인 작업은 3건**이었다. 나머지 세 건은 `prefetch=1`에 따라 소비자마다 한 건씩 전달돼 확인을 기다렸다. 설정의 10은 소비자 수의 상한이다.
+
+Kafka 일반 그룹은 [[파티션과 컨슈머 그룹#파티션 할당 규칙|파티션 단위로 담당자]]를 정한다. Kafka 4.2부터 운영 환경에서 지원하는 공유 그룹(Share Groups)은 한 파티션의 작업도 여러 소비자가 나눠 받고 개별 확인할 수 있다.
 
 ## 실무 관점
-- 처리량을 늘려야 할 때 코드를 바꾸지 않고 소비자 인스턴스(워커)만 늘리면 되므로, 배치 처리·이미지 변환·이메일 발송처럼 독립적으로 처리 가능한 작업에 적합하다.
-- 순서 보장이 필요한 작업에는 기본적으로 맞지 않는다. 여러 소비자가 동시에 처리하면 완료 순서가 뒤섞이기 때문에, 순서가 중요한 도메인은 [[멱등성과 메시지 순서 보장]]에서 다루는 파티션 키 전략이나 단일 소비자 제약이 필요하다.
-- 흔한 실수: RabbitMQ에서 prefetch를 작업에 비해 크게 두고 소비자를 늘리면, 먼저 붙은 소비자가 큐에 있는 메시지를 대량으로 선점해가 버려 나머지 소비자가 놀게 되는 "쏠림" 현상이 생긴다. 기본값은 계층마다 다르다. AMQP의 0은 무제한, Spring AMQP 2.0+ 기본은 250, RabbitMQ 4.3 quorum queue의 상한은 2,000이다. 부하·메시지 크기에 맞춰 설정한다.
-- 워커를 늘린 뒤에도 DB 커넥션을 기다리거나 외부 API의 동시 요청 한도에서 막히면, 워커 수를 더 늘려도 그 구간의 처리량은 늘지 않는다.
-- 튜닝 포인트: RabbitMQ는 prefetch count와 소비자 수의 조합, ACK 타임아웃(4.3 quorum의 `consumer-timeout` 정책 등, 큐 타입·버전별 지원 확인), Kafka는 파티션 수와 `max.poll.records`, 컨슈머 인스턴스 수의 비율이 핵심이다.
-- 장애 패턴: 소비자 하나가 특정 메시지를 처리하다 반복적으로 예외를 던지면(poison message), ack 없이 재시도가 반복되며 다른 소비자에게도 같은 메시지가 옮겨 다니다 전체 큐 처리가 지연될 수 있다. [[Dead Letter Queue]]로 격리하는 재시도 한도 설계가 필요하다.
+- **작업을 독립적으로 끝낼 수 있는가?** 이미지 변환처럼 작업 간 의존성이 낮고 DB·외부 API의 여유가 있으면 워커를 늘려 처리량을 높일 수 있다.
+- **같은 주문의 작업이 앞 결과에 의존하는가?** 주문별로 담당자를 정해 순서대로 반영한다. [[멱등성과 메시지 순서 보장#파티션의 순서와 업무 버전|업무 버전]]이 주문마다 1씩 증가한다면 앞선 변경이 누락됐는지도 확인한다.
+- **채널에 일이 남았는가?** RabbitMQ는 대기 건수와 미확인 건수를 함께 본다. AMQP의 prefetch 0은 무제한 요청이고, RabbitMQ 4.4 quorum 큐는 최대 2,000건으로 제한한다. Spring AMQP 2.0부터 기본값은 250이다. [[#Q. 워커를 추가했는데 받을 작업이 없는 이유는?|뒤늦게 합류한 B가 받을 수 있는 작업]]을 비교한다.
+- **처리 중 수신이 끊기는가?** RabbitMQ 4.3부터는 quorum 큐에만 [[메시지 확인 ACK#ACK 시간 초과와 재전달 범위|전달 확인 시간 제한]]이 적용된다. 처리 시간과 `consumer-timeout`을 비교한다. Kafka 일반 그룹에서는 한 번에 받은 작업을 처리하고 다음 `poll()`까지 걸린 시간을 `max.poll.interval.ms`와 비교한다.
+- **같은 메시지만 반복해서 실패하는가?** 다른 워커에서도 같은 원인으로 실패한다면 재시도를 제한하고 [[Dead Letter Queue]]에 격리한다.
 
 ## 심화 Q&A
 
-### Q. RabbitMQ 소비를 취소하면 처리 중인 메시지도 즉시 다른 워커로 넘어가는가?
-RabbitMQ 4.3의 `basic.cancel`은 이후 신규 전달을 중단하지만 이미 전달 중이거나 unacked인 메시지를 폐기·재큐잉하지 않는다. 따라서 취소 응답을 받았다는 사실만으로 워커가 수행하던 DB 갱신까지 끝났다고 판단하면 안 된다.
+### Q. RabbitMQ 구독을 취소하면 받은 작업도 돌아갈까?
+`basic.cancel`로 새 전달을 중단해도 이미 받은 작업이나 취소 전에 발송한 작업이 큐로 돌아가지는 않는다.
 
-안전한 축소는 신규 전달 중단 → 이미 받은 작업의 완료·ACK를 기한 내 기다림 → 채널 종료 순서를 기본으로 설계한다. 기한을 넘겨 채널을 닫으면 미확인 메시지는 재전달될 수 있지만, 옛 워커의 Java 작업이나 외부 요청이 자동 취소되는 것은 아니다. 이전 작업이 늦게 커밋하고 새 워커도 같은 일을 수행할 수 있으므로 메시지 ID 기반 멱등성과 실제 작업 취소·종료 경계를 함께 다룬다. 같은 채널의 다른 소비자에도 종료 영향이 있으므로 채널 공유 범위까지 확인한다. 큐의 ready 수만 0인 상태와 모든 unacked 작업이 완료된 상태도 구분한다.
+RabbitMQ 4.4.1의 classic 큐에서 A와 B가 한 채널을 공유했다. `prefetch=1`로 A가 M1을, B가 M2를 받아 둘 다 ACK를 미뤘다.
 
-### Q. RabbitMQ의 prefetch count를 1로 설정하면 항상 최선의 선택인가?
-처리 시간이 길거나 소비자별 속도 차이가 크면 prefetch=1로 느린 소비자가 작업을 여러 건 먼저 받는 일을 줄일 수 있다. 작업이 짧고 균일하면 ACK를 받은 뒤 다음 메시지를 보내는 왕복 비용이 커질 수 있어 prefetch를 늘리는 편이 유리하다. 작업 분포와 브로커 왕복 시간을 기준으로 효과를 측정한다.
+| 동작 | 큐의 대기 건수 | 미확인 작업의 위치 |
+|---|---:|---|
+| A만 구독 취소 | 0 | A에 M1, B에 M2 |
+| 공유 채널 종료 | 2 | M1과 M2 모두 큐로 복귀 |
 
-### Q. Kafka에서 Competing Consumers를 구현할 때 RabbitMQ와 근본적으로 다른 점은 무엇인가?
-RabbitMQ는 새 메시지를 전달할 때 받을 수 있는 소비자를 고른다. 수동 ACK에서 prefetch 한도까지 미확인 메시지를 받은 소비자는 더 받지 않지만, 그 소비자가 이미 받은 작업을 속도가 느리다는 이유만으로 다른 워커에게 옮기지는 않는다. 일반 Kafka 컨슈머 그룹은 한 시점에 파티션 하나를 한 멤버에 할당한다. 리밸런스로 소유자를 교체할 수 있어도, 같은 파티션의 잔여 레코드를 두 멤버가 동시에 나눠 읽지는 않는다.
+다른 채널로 두 건을 꺼내자 모두 `redelivered=true`였다. 워커를 줄일 때는 먼저 구독을 취소하고 받은 작업의 완료와 ACK를 기다린다. 기한이 지나 채널을 닫더라도 진행 중인 DB 변경이나 외부 요청은 끝까지 실행될 수 있다. 새 워커도 같은 작업을 받을 수 있어 이벤트 ID로 중복을 확인한다.
 
-### Q. 소비자 수를 파티션 수보다 늘리면 왜 처리량이 늘지 않는가?
-Kafka는 한 파티션을 그룹 내 한 소비자에게만 배정하므로, 파티션 수를 초과하는 소비자는 어떤 파티션도 배정받지 못해 유휴 상태로 남는다. 이는 Competing Consumers의 "경쟁"이 RabbitMQ처럼 메시지 단위가 아니라 파티션 단위로 일어나기 때문이다. 일반 그룹의 파티션 소비 병렬도를 늘리려면 파티션 수와 키 분포를 조정한다. 파티션 증설만으로 다운스트림 병목이 해결되지는 않는다.
+### Q. 워커를 추가했는데 받을 작업이 없는 이유는?
+기존 워커가 이미 받은 미확인 작업(Unacked)은 그대로 남는다. RabbitMQ에서 새 워커가 바로 받을 수 있는 작업은 큐에서 대기 중인 것(Ready)이다.
 
-### Q. 소비자 인스턴스가 오토스케일링(auto scaling)으로 자주 늘었다 줄었다 하면 어떤 부작용이 있는가?
-RabbitMQ는 소비자의 연결/해제가 큐의 소비자 목록만 바꾸므로 비교적 영향이 적지만, prefetch로 이미 가져간 메시지가 있는 상태에서 갑자기 죽으면 해당 메시지들이 한꺼번에 재전달되어 순간적으로 부하가 몰릴 수 있다. Kafka는 소비자 추가/제거마다 리밸런싱이 발생해 짧게라도 그룹 전체의 처리가 멈추는 stop-the-world 구간이 생길 수 있으므로(리밸런스 프로토콜에 따라 정도는 다름), 오토스케일링 주기를 너무 짧게 잡으면 리밸런싱 오버헤드가 실제 처리 이득을 상쇄할 수 있다.
+작업 10건이 준비된 RabbitMQ 4.4 큐에 A가 먼저 연결하고, A가 받을 수 있는 양을 모두 받은 뒤 B가 연결한다고 하자. 두 소비자는 각각 동시에 한 건만 처리하고 아직 ACK를 보내지 않았다.
 
-### Q. Competing Consumers 패턴과 Pub-Sub 기반 팬아웃(fan-out) 후 각 구독자 내부에서 다시 워커 풀을 두는 구조는 어떻게 다른가?
-Pub-Sub은 서로 다른 책임을 가진 서비스들이 같은 이벤트를 각자 독립적으로 받아야 할 때 쓰고, 그 안에서 각 서비스가 자기 몫의 메시지를 빠르게 처리하기 위해 내부적으로 Competing Consumers를 또 적용할 수 있다. 즉 두 패턴은 배타적이지 않고 계층적으로 결합된다. 예를 들어 주문 이벤트를 결제/배송 서비스가 각각 Pub-Sub으로 받고, 각 서비스 내부에서는 여러 워커가 Competing Consumers로 자신의 큐를 나눠 처리하는 구조가 일반적이다.
+| 소비자별 prefetch | B가 연결되기 직전 | B가 받을 첫 작업 |
+|---|---|---|
+| 10 | A 미확인 10건, Ready 0건 | 새 작업이나 재큐잉을 기다림 |
+| 1 | A 미확인 1건, Ready 9건 | Ready 작업 중 한 건 |
 
-### Q. 소비자 하나가 메시지를 가져갔지만 처리 중 크래시하면 정확히 어떻게 복구되는가?
+A가 미리 받는 양을 줄이면 B도 바로 일할 수 있다. 다만 짧은 작업이 많으면 [[메시지 확인 ACK#Q. prefetch를 1과 100 중 어떻게 고를까?|ACK 뒤 다음 작업을 받기까지의 대기 비용]]도 비교한다.
+
+Kafka 일반 그룹은 파티션 수도 본다. 파티션이 4개인 토픽만 구독하면 5명이 합류해도 동시에 읽을 수 있는 멤버는 최대 4명이다. 주문이 한 파티션에만 몰리면 그 담당자부터 밀린다.
+
+### Q. 워커 수를 자주 바꾸면 어느 작업이 멈추는가?
+
+RabbitMQ에서 A와 B 중 A만 중단하려면 A의 구독만 취소한다. 위 실험처럼 공유 채널을 닫으면 B의 처리 중인 작업도 큐로 돌아간다.
+
+Kafka 일반 그룹에서 파티션을 옮기면 이전 담당자가 반납하고 새 담당자가 이어받는 동안 그 파티션의 읽기가 늦어진다. `classic`의 일괄 반납 방식은 전체 파티션을 돌려주지만, 증분 방식은 계속 맡는 파티션을 유지할 수 있다. [[파티션과 컨슈머 그룹#리밸런스(rebalance)|A가 두 파티션 중 하나만 넘길 때의 중지 상태]]를 비교한다.
+
+### Q. 처리 중 멈춘 워커의 작업은 누가 이어받을까?
 DB 커밋까지 끝낸 워커가 브로커의 처리 확인 전에 멈추면 다른 워커가 같은 주문을 받을 수 있다. 새 워커가 무엇을 넘겨받는지는 브로커마다 다르다.
 
 | 메시지를 받은 곳 | 다음 워커가 이어받는 것 |
 |---|---|
-| RabbitMQ 수동 ACK 큐 | 채널 종료로 돌아온 전달. 새 채널에서 받은 태그로 ACK한다. |
-| Kafka 일반 그룹 | 재할당된 파티션. 그룹이 커밋한 오프셋부터 다시 읽는다. |
-| Redis Streams 그룹 | 유휴 조건을 충족한 미확인 엔트리를 회수한다. `XACK`는 그룹과 ID를 확인한다. |
-| SQS | 가시성 기한 뒤 다시 받은 메시지. 새 수신 핸들로 삭제한다. |
+| [[메시지 확인 ACK#Q. 컨슈머가 ACK를 보내기 전에 연결이 끊기면 무슨 일이 일어나는가?\|RabbitMQ 수동 ACK 큐]] | 채널 종료로 돌아온 전달. 새 채널에서 받은 태그로 ACK한다. |
+| [[오프셋 관리와 정확히 한 번 처리#처리 방식과 오프셋 커밋 시점의 관계\|Kafka 일반 그룹]] | 재할당된 파티션. 커밋 위치가 보존 범위 안이면 거기서 다시 읽는다. |
+| [[Redis Pub-Sub와 Streams#Streams\|Redis Streams 그룹]] | 유휴 조건을 채운 엔트리를 회수한다. 워커가 그룹과 엔트리 ID로 `XACK`한다. |
+| [[Dead Letter Queue#Q. SQS의 수신 횟수는 언제 늘어날까?\|Amazon SQS]] | 가시성 기한 뒤 다시 받은 메시지. 새 수신 핸들로 삭제한다. |
 
-각 확인의 범위는 [[메시지 확인 ACK|RabbitMQ 채널]], [[Redis Pub-Sub와 Streams|Redis 그룹]], [[Dead Letter Queue|SQS 수신 핸들]]에서 확인한다. 재전달 뒤에도 업무가 두 번 반영되지 않도록 [[멱등성과 메시지 순서 보장|이벤트 ID와 업무 결과]]를 함께 기록한다.
+재전달 뒤에도 업무가 두 번 반영되지 않도록 이벤트 ID와 업무 결과를 함께 기록한다. [[멱등성과 메시지 순서 보장#어느 단계의 중복을 막는가|PostgreSQL 중복 확인 SQL]]
 
 ## 관련 개념
 - [Pub-Sub와 Point-to-Point](../메시징%20기본%20개념/Pub-Sub와%20Point-to-Point.md)
@@ -109,12 +138,13 @@ DB 커밋까지 끝낸 워커가 브로커의 처리 확인 전에 멈추면 다
 
 ## 참고 자료
 
-- [RabbitMQ Consumers](https://www.rabbitmq.com/docs/consumers) — RabbitMQ 4.4의 Single Active Consumer 인계 및 큐 유형별 우선순위, Cancelling a Consumer 절의 `basic.cancel`과 채널 종료 시 재큐잉.
-- [RabbitMQ Consumer Prefetch](https://www.rabbitmq.com/docs/consumer-prefetch) — 한 채널에서 소비자가 둘 이상일 때 적용되는 소비자별 미확인 전달 한도.
-- [RabbitMQ Consumer Priorities](https://www.rabbitmq.com/docs/consumer-priority) — RabbitMQ 4.4의 소비자 우선순위, 동일 우선순위의 라운드로빈과 여유가 있는 낮은 우선순위 소비자의 배달 조건.
-- [RabbitMQ ACK and Confirms](https://www.rabbitmq.com/docs/confirms) — RabbitMQ 4.3, ACK·prefetch 상한.
-- [Quorum Queues](https://www.rabbitmq.com/docs/quorum-queues) — RabbitMQ 4.3, consumer-timeout·delivery-limit.
-- [KafkaShareConsumer](https://kafka.apache.org/43/javadoc/org/apache/kafka/clients/consumer/KafkaShareConsumer.html) — Kafka 4.3, 일반 그룹과 Share Group 차이.
-- [Spring AMQP Listener Concurrency](https://docs.spring.io/spring-amqp/reference/amqp/listener-concurrency.html) — Spring AMQP 4.1, min/max 소비자 설정.
-- [Spring AMQP Asynchronous Consumer](https://docs.spring.io/spring-amqp/reference/amqp/receiving-messages/async-consumer.html) — Spring AMQP 2.0+ prefetch 기본 250.
 - [Competing Consumers Pattern](https://learn.microsoft.com/en-us/azure/architecture/patterns/competing-consumers) — 패턴 범위·처리량·순서·멱등성.
+- [RabbitMQ ACK and Confirms](https://www.rabbitmq.com/docs/confirms) — RabbitMQ 4.4, ACK·prefetch 상한.
+- [RabbitMQ Consumer Prefetch](https://www.rabbitmq.com/docs/consumer-prefetch) — 한 채널에서 소비자가 둘 이상일 때 적용되는 소비자별 미확인 전달 한도.
+- [RabbitMQ Consumers](https://www.rabbitmq.com/docs/consumers) — RabbitMQ 4.4의 Single Active Consumer 인계 및 큐 유형별 우선순위, Cancelling a Consumer 절의 `basic.cancel`과 채널 종료 시 재큐잉.
+- [RabbitMQ Consumer Priorities](https://www.rabbitmq.com/docs/consumer-priority) — RabbitMQ 4.4의 소비자 우선순위, 동일 우선순위의 라운드로빈과 여유가 있는 낮은 우선순위 소비자의 배달 조건.
+- [Quorum Queues](https://www.rabbitmq.com/docs/quorum-queues) — RabbitMQ 4.4, consumer-timeout·delivery-limit.
+- [Kafka Consumer Rebalance Protocol](https://kafka.apache.org/44/operations/consumer-rebalance-protocol/) · [KafkaConsumer](https://kafka.apache.org/44/javadoc/org/apache/kafka/clients/consumer/KafkaConsumer.html) — Kafka 4.4, 일반 그룹의 할당과 증분 재할당.
+- [KafkaShareConsumer](https://kafka.apache.org/44/javadoc/org/apache/kafka/clients/consumer/KafkaShareConsumer.html) — Kafka 4.4의 일반 그룹과 공유 그룹 차이.
+- [Spring AMQP Enable Listener Endpoint Annotations](https://docs.spring.io/spring-amqp/reference/amqp/receiving-messages/async-annotation-driven/enable.html) · [Listener Concurrency](https://docs.spring.io/spring-amqp/reference/amqp/listener-concurrency.html) — Spring AMQP 4.1, 리스너 활성화와 최소·최대 소비자 설정.
+- [Spring AMQP Asynchronous Consumer](https://docs.spring.io/spring-amqp/reference/amqp/receiving-messages/async-consumer.html) — Spring AMQP 2.0+ prefetch 기본 250.

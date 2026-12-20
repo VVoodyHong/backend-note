@@ -2,30 +2,32 @@
 category: "Java/성능 최적화"
 tags: ["java", "jit", "escapeanalysis", "메모리최적화", "hotspot"]
 aliases: ["탈출 분석", "Escape Analysis", "Scalar Replacement"]
-updated: 2026-12-01
+updated: 2026-12-20
 ---
 
 # Escape Analysis와 스칼라 치환
 
 ## 핵심 정의
-탈출 분석(Escape Analysis, EA)은 HotSpot C2가 객체 참조의 사용 범위를 추적하는 분석이다. 컴파일 범위 안에서 사용을 추적할 수 있으면 객체의 할당을 없앨 수 있고, 다른 스레드가 참조하지 못하는 객체는 잠금도 제거할 수 있다.
+탈출 분석(Escape Analysis, EA)은 [[JIT 컴파일러#계층형 컴파일 (Tiered Compilation)|HotSpot의 최적화 컴파일러 C2]]가 객체 참조의 사용 범위를 추적하는 분석이다. 컴파일 범위 안에서 사용을 추적할 수 있으면 객체의 할당을 없앨 수 있고, 다른 스레드가 참조하지 못하는 객체는 잠금도 제거할 수 있다.
 
-스칼라 치환(scalar replacement)은 객체에 필요한 필드 값을 레지스터나 스택에 개별 값으로 유지하는 최적화다. 아래 예에서는 같은 제곱거리를 반환하면서 `Point`를 만드는 힙 할당량을 줄일 수 있다.
+스칼라 치환(scalar replacement)은 객체에 필요한 필드 값을 레지스터나 스택에 개별 값으로 유지하는 최적화다. 아래 예에서는 같은 제곱거리를 반환하면서 `Point`를 만드는 [[#반환값과 실제 할당량을 함께 관찰한다|힙 할당량을 줄일 수 있다]].
 
 ## 동작 원리 / 구조
 
 ### 탈출 상태 분류
 C2는 객체를 다음 세 가지 상태로 분류한다.
 
-| 상태 | 의미 | 최적화 가능 여부 |
-|---|---|---|
-| NoEscape | 분석 중인 컴파일 범위를 탈출하지 않음 | 스칼라 치환 가능 |
-| ArgEscape | 호출 인자 또는 인자가 참조하는 객체로 전달되지만 호출 중 전역으로 탈출하지 않음 | 조건부 최적화 가능 |
-| GlobalEscape | 현재 컴파일 범위에서 반환되거나 전역 접근 가능한 객체 등에 저장됨 | 힙 할당 필요 |
+| C2 상태 | 참조가 닿는 범위 |
+|---|---|
+| `NoEscape` | 분석하는 컴파일 범위 안에 머문다. |
+| `ArgEscape` | 호출 인자로 전달되거나 인자가 참조한다. 호출 중 전역으로 빠져나가지는 않는다. |
+| `GlobalEscape` | 컴파일 범위 밖으로 반환되거나 전역에서 접근할 수 있는 객체에 저장된다. |
 
-스칼라 치환과 락 제거는 서로 다른 최적화다. 아래 예시는 필드만 쓰는 `Point`의 할당을 스칼라 치환으로 없앨 수 있는 경우를 보여준다. 예를 들어 좌표 `(1, 2)`와 `(4, 6)`의 제곱거리는 `(-3)² + (-4)² = 25`다. 메서드 호출 결과 `25`만 관찰해서는 객체 둘이 실제 힙에 할당됐는지 판별할 수 없다.
+`NoEscape`는 스칼라 치환의 후보다. `GlobalEscape`로 분류되면 이 분석으로 힙 할당을 없앨 수 없다. 할당 제거와 별개로, 다른 스레드에서 볼 수 없는 객체라면 C2가 잠금을 제거할 수 있는지도 살핀다.
 
 ### 스칼라 치환 예시
+아래 두 선언을 `Distance` 클래스 안에 둔다. `new Distance().distanceSquared(1, 2, 4, 6)`은 `(-3)² + (-4)² = 25`를 반환한다.
+
 ```java
 static final class Point {
     final int x, y;
@@ -41,32 +43,70 @@ public int distanceSquared(int x1, int y1, int x2, int y2) {
     return dx * dx + dy * dy;
 }
 ```
-`p1`, `p2`는 생성자가 this를 유출하지 않고 필드 접근도 예제와 같이 한정된다면 NoEscape 후보가 된다. C2가 해당 코드를 컴파일하고 필요한 최적화 조건이 만족되면 `Point` 객체 할당 자체를 없애고 `x1, y1, x2, y2`를 그대로 스칼라 값처럼 다뤄 연산한다. `-XX:+PrintEscapeAnalysis -XX:+PrintEliminateAllocations` 플래그로 실제 어떤 할당이 제거됐는지 확인할 수 있는데, OpenJDK 25에서 이 두 옵션은 `develop` 플래그여서 일반 release 빌드에서는 사용할 수 없다는 점은 아래 실무 관점에서 다룬다.
+두 `Point`는 생성자가 `this`를 유출하지 않고 메서드 안에서 필드만 읽으므로 `NoEscape` 후보다. C2가 스칼라 치환에 성공하면 각 점의 `x`, `y`를 꺼내는 자리에 인자로 받은 좌표를 바로 쓸 수 있다. `Point`를 실제로 만들어도 계산 결과는 `25`다. 두 실행을 구별하려면 할당량이 필요하다.
 
 ### 반환값과 실제 할당량을 함께 관찰한다
 
-macOS arm64의 HotSpot에서 위 메서드를 C2로 컴파일한 뒤, `main`에서 제곱거리가 25인 호출 20만 회를 합산했다. 좌표는 매 호출에서 달라지며, 같은 루프를 8번 예열한 뒤 측정했다. 두 실행에서 `-Xbatch -XX:-TieredCompilation`을 쓰고, `CompileCommand=dontinline`으로 이 메서드의 인라이닝을 막았다. 한 실행에만 `-XX:-DoEscapeAnalysis`를 추가했다.
+`Distance.java`의 `class Distance` 안에 [[#스칼라 치환 예시|Point 클래스와 distanceSquared 메서드]]와 아래 `main`을 함께 둔다. `x`가 바뀌어도 두 좌표의 차이는 항상 `(-3, -4)`다. 20만 번 더한 합은 `25 × 200,000 = 5,000,000`이고, 할당을 없애도 이 합은 같아야 한다.
 
-| JDK | EA 켠 실행 | EA 끈 실행 |
+```java
+public static void main(String[] args) {
+    var bean = (com.sun.management.ThreadMXBean)
+        java.lang.management.ManagementFactory.getThreadMXBean();
+    var d = new Distance();
+    for (int round = 0; round <= 8; round++) {
+        long before = bean.getCurrentThreadAllocatedBytes();
+        int sum = 0;
+        for (int i = 0; i < 200_000; i++) {
+            int x = i % 9_000;
+            sum += d.distanceSquared(x, 2, x + 3, 6);
+        }
+        long bytes = bean.getCurrentThreadAllocatedBytes() - before;
+        if (round == 8) System.out.println(sum + " " + bytes);
+    }
+}
+```
+
+플랫폼 스레드 `main`에서 할당량 측정을 지원하는 HotSpot을 사용했다. 앞선 여덟 번은 예열이다. 마지막 줄의 두 수는 아홉 번째 반복의 합과 이 스레드가 해당 구간에 할당한 힙 바이트 추정치다.
+
+같은 JDK로 컴파일하고 실행한다. `dontinline`으로 측정 메서드가 호출자에 합쳐지지 않게 하고, 둘째 실행에서만 탈출 분석을 끈다.
+
+```bash
+javac Distance.java
+java -Xbatch -XX:-TieredCompilation \
+  -XX:CompileCommand=dontinline,Distance::distanceSquared Distance
+java -Xbatch -XX:-TieredCompilation -XX:-DoEscapeAnalysis \
+  -XX:CompileCommand=dontinline,Distance::distanceSquared Distance
+```
+
+macOS arm64에서 관찰한 값이다. 합은 모두 5,000,000이었다.
+
+| JDK | EA 켬 | EA 끔 |
 |---|---:|---:|
-| 21.0.13.1·25.0.2 | 0 B | 9,600,000 B |
+| 21.0.13.1, 25.0.2, 25.0.3 | 0 B | 9,600,000 B |
 | 27.0.1.1 | 0 B | 6,400,000 B |
 
-모든 실행에서 합은 5,000,000이었다. EA를 끈 두 결과를 20만 회로 나누면 한 호출에서 두 `Point`에 대응하는 할당량이 각각 48B와 32B다. 반면 EA를 켠 측정 구간은 같은 값을 계산하면서 이 스레드의 할당 증가량이 0B였다. 바이트 값은 호출 루프 전후 `getCurrentThreadAllocatedBytes()`로 읽은 플랫폼 스레드 `main`의 누적 할당 차이다. 이 실행에서 JDK 27은 기본 압축 헤더를 사용했다. JDK 25·27 모두 EA를 끈 채 `UseCompactObjectHeaders`만 바꾸자 헤더를 켰을 때 6,400,000 B, 껐을 때 9,600,000 B가 됐다. 가상 스레드가 같은 값을 읽으면 `-1`이므로 이 방법으로 그 스레드의 할당량을 판단할 수 없다.
+EA를 끈 할당량을 20만 회로 나누면 한 호출에서 만든 두 `Point`의 합계는 JDK 21·25에서 48B, JDK 27에서 32B였다. EA를 켠 실행은 같은 값을 계산하면서 측정 구간의 할당 증가량이 0B였다.
+
+JDK 27은 이 실행에서 기본값인 압축 헤더를 썼다. JDK 25·27에서 EA를 끄고 `UseCompactObjectHeaders`만 바꿨다. 두 JDK 모두 압축 헤더를 켜면 6,400,000 B, 끄면 9,600,000 B를 할당했다.
+
+이번에는 같은 부하에서 EA를 켰다. `published`를 클래스의 `static volatile Point` 필드로 선언하고 `p2`를 만든 직후에 `published = p1;`만 추가했다.
+
+합은 여전히 5,000,000이었다. 원래 코드는 두 JVM 모두 할당 증가량이 0 B였다. `p1`을 공개하자 JBR 25.0.3에서는 4,800,000 B, Oracle JDK 27.0.1.1에서는 3,200,000 B만큼 늘었다. 호출 횟수로 나누면 `p1` 한 개의 크기다.
 
 ### 락 제거 (Lock Elision)
-객체가 특정 스레드 밖으로 탈출하지 않는다고 판단되면(스레드 로컬임이 보장되면), 그 객체에 대한 `synchronized` 락도 아무 효과가 없으므로 제거한다. 대표적으로 메서드 로컬 `StringBuffer`의 내부 락이 자주 제거되는 사례다.
+객체가 한 스레드 안에서만 쓰이고 잠금이 프로그램 동작에 영향을 주지 않는다고 C2가 확인하면 잠금 연산을 생략할 수 있다. 메서드 안에서 만든 `StringBuffer`의 내부 잠금이 한 예다.
 
 ## 실무 관점
-- **JIT 컴파일 단계의 분석이라는 한계**: EA는 실행 중 JIT이 만드는 중간 표현을 대상으로 하는 정적 분석이다. 소스 컴파일러 javac의 분석과 구분하며, 런타임 프로파일과 인라이닝 결과가 분석 대상에 영향을 준다. 같은 코드라도 호출 경로, 인라이닝 깊이, JIT 티어에 따라 최적화 여부가 달라질 수 있어 "이 객체는 반드시 스택에 할당된다"고 코드 설계 단계에서 보장할 수 없다.
+- **컴파일 시점** — C2는 프로그램 실행 중에 만든 중간 표현을 정적으로 분석한다. 소스에서 `javac`가 미리 결정하는 최적화가 아니다. 호출 경로, 실행 중 모은 정보, 인라이닝 깊이와 컴파일 단계에 따라 같은 코드의 할당 제거 여부도 달라진다.
 - **최적화를 방해하는 흔한 패턴**:
   - 객체를 이미 탈출한 컬렉션이나 객체의 필드에 대입(로컬 객체의 필드에 저장했다는 사실만으로 GlobalEscape는 아님)
   - 인라인되지 않을 만큼 크거나 깊은 호출 체인에 객체를 전달
   - 가상 메서드 호출(virtual call)로 인해 인라이닝이 실패하는 경우
   - 예외 객체 생성 후 `throw`하는 경우 (탈출로 간주)
-  - `Object[]`나 제네릭 배열처럼 컴파일러가 크기/타입을 정적으로 확정하기 어려운 경우 스칼라 치환 후보에서 제외
+  - 배열 길이나 접근 인덱스를 컴파일 시점에 확정하기 어려운 경우
 - **개발 빌드에서 보는 최적화 로그** — OpenJDK 25의 `-XX:+PrintEscapeAnalysis`와 `-XX:+PrintEliminateAllocations`는 `develop` 플래그다. 일반 release(product) 빌드는 `-XX:+UnlockDiagnosticVMOptions`를 붙여도 제공하지 않는다. fastdebug·slowdebug 등 해당 플래그가 포함된 빌드가 필요하다.
-- **일반 배포판에서 할당 비교하기** — JFR로 워밍업 뒤의 할당을 살핀다. 플랫폼 스레드에서 `ThreadMXBean`의 `getCurrentThreadAllocatedBytes()`를 두 번 읽으면 그 스레드 전체의 추정 힙 할당 증가량을 구할 수 있다. 가상 스레드에서 이 메서드는 `-1`을 반환한다. 같은 부하를 별도 JVM에 주고 `-XX:-DoEscapeAnalysis`로 최적화를 끈 경우나 객체가 외부로 공개되는 경로와 대조한다.
+- **측정 범위** — `getCurrentThreadAllocatedBytes()`는 스레드 전체의 누적 할당을 추정한다. 측정 구간에서 출력 등 다른 할당을 피한다. 가상 스레드에서는 `-1`을 반환한다. [[JFR과 프로파일링#할당 이벤트와 스레드의 할당량을 구분한다|JFR의 할당 이벤트]]와도 집계 범위가 다르다.
 - **컴파일 로그에서 확인하기** — HotSpot 실행에 아래 옵션을 함께 주면 컴파일 단계를 출력하고 JITWatch에서 볼 로그를 남긴다.
 
   ```text
@@ -74,33 +114,50 @@ macOS arm64의 HotSpot에서 위 메서드를 C2로 컴파일한 뒤, `main`에�
   -XX:+PrintCompilation
   -XX:+LogCompilation
   ```
-- **설계 관점의 시사점**: 무조건 "작은 객체는 EA가 알아서 처리해줄 것"이라고 믿고 불변 값 객체(Value Object) 패턴을 남발하기보다는, EA가 실패해도 감내 가능한 수준인지(즉 짧은 생명주기 + Young GC로 저렴하게 회수되는지) 함께 고려해야 한다. EA는 GC 압박을 줄이는 보너스이지, 설계의 전제 조건으로 삼기엔 불확실성이 크다.
+- **배포 환경에서 다시 측정하기** — 위 `Point`처럼 참조 하나만 외부에 저장해도 할당량이 바뀔 수 있다. 운영 환경의 호출 경로로 다시 측정하고, 객체 할당이 실제로 지연이나 GC 부담으로 이어지는지 확인한다.
 
 ## 심화 Q&A
 
-### Q. Escape Analysis가 있으니 객체 할당을 줄이는 노력(예: 객체 풀링)이 무의미해지는가?
-아니다. EA는 컴파일러가 조건을 만족할 때만 선택적으로 적용하는 최적화이며, 인라이닝 실패, 다형성, 컬렉션 저장 등 조건이 조금만 어긋나도 실패한다. 실무에서는 EA를 신뢰해 설계를 단순화하되(불필요하게 미리 캐싱/풀링하지 않되), 실제로 할당이 병목인지는 JFR 프로파일링으로 확인 후 대응하는 것이 합리적이다. Loom(가상 스레드) 환경처럼 매우 많은 수의 짧은 생명주기 객체가 생기는 경우 EA의 성공률이 GC 압박에 실질적 영향을 준다.
+### Q. 탈출 분석이 적용되면 객체 풀이 여전히 유용한가?
+로컬 `Point` 두 개의 할당이 이미 사라진 실행에서는 풀을 만들어도 줄일 할당이 없다. 외부로 넘기는 경우에는 할당이 남을 수 있지만 풀에서 빌리고 반납하는 비용과 오래 보관하는 메모리도 든다. 먼저 JFR로 할당이 집중되는 호출 경로를 확인한다.
 
-### Q. ArgEscape 상태의 객체는 왜 부분 최적화만 가능한가?
-ArgEscape는 호출된 메서드의 바이트코드 분석 등으로, 인자로 전달된 객체가 그 호출 동안 전역으로 탈출하지 않음을 확인한 상태다. 인라인 여부 자체가 ArgEscape의 정의는 아니다. 완전한 스칼라 치환을 하려면 객체를 참조하는 모든 코드 경로를 분석해야 하는데, ArgEscape는 호출된 메서드 내부에서 그 객체를 어떻게 다루는지에 따라 추가 제약이 생긴다. 예를 들어 그 메서드 내부에서 다시 필드에 저장하면 안 되므로, 완전한 스칼라 치환보다는 락 제거처럼 제한된 최적화만 안전하게 적용된다.
+### Q. `ArgEscape`면 호출 인자의 할당도 없앨 수 있는가?
+`ArgEscape`만으로 할당 제거를 기대할 수 없다. HotSpot 25 C2는 호출 인자나 그 인자가 참조하는 객체가 호출 중 전역으로 빠져나가지 않는다고 판단하면 이 상태로 분류할 수 있다.
+
+같은 스레드에서만 쓴다는 근거로 잠금을 제거할 수 있어도, 호출된 코드가 객체 자체를 요구하면 필드 값만 넘겨서는 실행할 수 없다. 스칼라 치환을 판단하려면 컴파일 범위 안에서 객체를 사용하는 경로들도 살펴야 한다.
 
 ### Q. 배열 객체도 스칼라 치환 대상이 되는가?
-크기가 컴파일 타임 상수로 확정되는 작은 배열이라면 대상이 될 수 있지만, 크기가 런타임 값에 의존하거나 매우 큰 배열은 일반적으로 제외된다. 배열을 스칼라 치환하려면 각 원소를 개별 스칼라 변수로 분해해야 하는데, 크기가 가변적이면 이 분해 자체가 불가능하기 때문이다. 따라서 고정 크기의 작은 로컬 배열(예: 좌표 3개짜리 배열)은 최적화 후보가 되지만 가변 길이 배열은 대체로 힙에 할당된다.
+작고 길이가 고정된 배열은 후보가 된다. C2가 각 원소를 개별 값으로 다뤄야 하므로 길이를 컴파일 시점에 알 수 없거나 배열이 크면 할당이 남을 수 있다.
+
+길이가 같아도 인덱스를 어떻게 읽는지에 따라 할당 결과가 달라질 수 있다. 길이 2의 `int[] values = {value, value + 3}`를 만들어 두 원소의 합을 반환한다. 두 번째 방식에 주는 `i`는 0과 1을 번갈아 사용한다.
+
+| 배열을 읽는 식 | 20만 회의 할당 증가량 |
+|---|---:|
+| `values[0] + values[1]` | 0 B |
+| `values[i] + values[i ^ 1]` | 4,800,000 B |
+
+JBR 25·Oracle JDK 27에서 EA를 켠 각 JVM의 두 메서드가 C2로 따로 컴파일된 뒤, 동일 입력을 `main`에서 순서대로 측정했다. 두 경우 모두 호출 결과를 합하면 40,000,400,000이었다. 두 메서드 모두 배열 참조는 자기 안에서만 쓰지만, 이 실행에서 가변 인덱스를 쓰는 메서드는 배열 할당을 유지했다.
+
+**할당 증가량이 0 B면 EA 덕분일까?** 같은 두 JVM에서 `Object[] p = {a, b};`를 만들고 `p[0] == p[1]`만 검사했다. 20만 회 중 절반은 같은 참조를 넘겼다. 위와 같은 예열과 인라이닝 제한을 적용하면 EA를 켜도 꺼도 0 B였다. 같은 코드를 인터프리터로만 실행한 `-Xint`에서는 4,800,000 B였다. 한쪽 실행에서 할당이 보이지 않는다는 사실만으로 어느 최적화가 작동했는지 단정할 수 없다.
 
 ### Q. 스칼라 치환된 객체를 디버거로 관찰하면 어떻게 보이는가?
-디버거로 중단점을 걸고 "이 객체를 보여달라"고 요청하면 JVM은 그 시점에 실제로는 존재하지 않던 객체를 스칼라화된 필드 값들로부터 역구성(deoptimize on demand, materialize)해서 보여준다. 즉 디버깅 목적의 관찰 행위 자체가 역최적화를 유발할 수 있다는 뜻이며, 프로덕션 환경에서 디버거를 붙였을 때 성능 특성이 평소와 달라지는 이유 중 하나다.
+HotSpot은 디버거가 지역 객체를 읽으려 할 때 스칼라로 남겨 둔 필드 값에서 객체를 다시 만들 수 있다. 앞의 `Point`라면 계산 중 두 좌표만 사용했어도 디버거에는 `x`와 `y`가 있는 객체로 보일 수 있다.
 
-### Q. Escape Analysis와 Project Valhalla의 값 타입(value type)은 어떤 관계인가?
-EA는 분석 결과와 컴파일러의 제약에 따라 적용되는 최적화이며 확률적으로 정확성을 판단하는 기법은 아니다. Project Valhalla의 JEP 401은 참조 동일성이 없는 불변 값 객체를 제안해 JVM의 표현 최적화 여지를 넓힌다. 값 객체라도 항상 힙 할당·참조가 없어지는 것은 아니며, JEP의 설계와 특정 배포판의 실제 지원 여부를 구분해야 한다. HotSpot C2의 EA 또한 객체를 통째로 스택에 옮기는 것이 아니라 스칼라 치환으로 할당을 제거한다.
+지역 변수를 조회하는 과정에서 역최적화와 객체 재구성(materialization)이 일어날 수 있으므로 디버거에 객체가 보인다고 평소에도 할당됐다고 단정할 수 없다.
 
-### Q. `synchronized` 블록의 락 제거는 왜 `StringBuilder`가 아니라 `StringBuffer`에서 자주 언급되는가?
-`StringBuffer`는 스레드 안전을 위해 내부 메서드에 `synchronized`가 걸려 있는 레거시 클래스다. 메서드 로컬 변수로 `StringBuffer`를 생성해 탈출 없이 사용하면 그 인스턴스는 애초에 다른 스레드와 공유될 수 없으므로 락이 실질적으로 무의미해지고, EA가 이를 감지해 락 획득/해제 코드를 제거한다. `StringBuilder`는 애초에 동기화가 없는 대체재이므로 이 최적화가 언급될 이유가 없다.
+### Q. 값 객체도 힙 할당이 생길 수 있는가?
+값 객체라도 특정한 메모리 배치나 할당 제거가 보장되지는 않는다. JDK 28 개발판에 반영된 Project Valhalla의 JEP 401은 객체 동일성(identity)이 없는 불변 값 객체를 프리뷰 기능으로 다룬다. JVM이 더 다양한 표현을 선택할 수 있게 하는 설계다.
+
+탈출 분석은 이미 존재하는 코드에도 적용하는 최적화 분석이다. HotSpot C2는 객체를 통째로 스택에 옮기지 않고 스칼라 치환으로 할당을 없앨 수 있다.
+
+### Q. `StringBuffer.append()`에서 어떤 락을 제거할 수 있는가?
+C2는 버퍼를 한 스레드에서만 쓰고 동기화가 없어도 동작이 같다고 판단하면 `StringBuffer.append()`의 내부 잠금을 생략할 수 있다. `StringBuilder.append()`에는 처음부터 그 잠금이 없다. 두 클래스 모두 버퍼를 외부에 넘긴다면 실제 할당 여부를 따로 확인한다.
 
 ### Q. NoEscape라면 반드시 스칼라 치환되는가?
-A. 아니다. OpenJDK 25 C2 소스는 탈출 상태와 `scalar_replaceable` 여부를 따로 관리한다. 동적인 배열 길이, 분석하기 어려운 메모리 접근·객체 병합 등은 추가 제약이 된다. "외부에 저장하지 않았다"는 소스 수준 조건 하나만으로 할당 제거를 보장할 수 없다.
+OpenJDK 25 C2는 탈출 상태와 `scalar_replaceable` 여부를 따로 관리한다. 외부에 저장하지 않아도 동적인 배열 길이, 분석하기 어려운 메모리 접근이나 객체 병합 때문에 할당이 남을 수 있다.
 
-### Q. new가 있는 메서드를 반환하지 않도록 고치면 언제나 EA에 유리한가?
-A. 분석 경계는 소스 메서드 경계와 같지 않다. 호출자가 인라인한 메서드에서 객체를 반환하더라도 최종 컴파일 범위 밖으로 나가지 않으면 제거 후보가 될 수 있다. 반대로 전역에 게시하는 드문 분기 하나가 분석 결과에 영향을 줄 수 있다. 반환을 피하려고 API를 가변 출력 인자로 바꾸기 전에 실제 할당량과 인라이닝 결과를 확인한다.
+### Q. 새 객체를 반환하는 메서드도 할당 제거가 가능한가?
+호출자가 메서드를 인라인하고 반환된 객체가 최종 컴파일 범위 밖으로 나가지 않으면 할당 제거 후보가 된다. 반대로 전역에 게시하는 드문 분기 하나가 분석 결과에 영향을 줄 수 있다. 반환을 피하려고 가변 출력 인자를 받도록 API를 바꾸기 전에 실제 할당량과 인라이닝 결과를 확인한다.
 
 ## 관련 개념
 - [JIT 컴파일러](../JVM과%20메모리%20관리/JIT%20컴파일러.md)
@@ -109,10 +166,12 @@ A. 분석 경계는 소스 메서드 경계와 같지 않다. 호출자가 인�
 
 ## 참고 자료
 
+- [JDK 25 java](https://docs.oracle.com/en/java/javase/25/docs/specs/man/java.html) — `-Xbatch`, `-XX:CompileCommand`의 `dontinline`과 탈출 분석 옵션.
 - [HotSpot JDK 25 Performance Enhancements](https://docs.oracle.com/en/java/javase/25/vm/java-hotspot-virtual-machine-performance-enhancements.html) — Escape 상태·할당 제거·스택 할당 미지원.
 - [OpenJDK jdk-25-ga escape.hpp](https://raw.githubusercontent.com/openjdk/jdk/jdk-25-ga/src/hotspot/share/opto/escape.hpp) — C2 탈출 상태, 분석 범위와 별도로 관리하는 스칼라 치환 조건.
-- [JEP 401 Value Objects](https://openjdk.org/jeps/401) — 값 객체 설계 목표; 릴리스 지원 여부 주장에 사용하지 않음.
-- [OpenJDK jdk-25-ga escape.cpp](https://raw.githubusercontent.com/openjdk/jdk/jdk-25-ga/src/hotspot/share/opto/escape.cpp) — 별도 스칼라 치환 적합성·배열 크기·메모리 접근 제약.
-- [OpenJDK 25 C2 플래그 선언](https://raw.githubusercontent.com/openjdk/jdk/jdk-25%2B36/src/hotspot/share/opto/c2_globals.hpp) — EA 및 할당 제거 출력 옵션이 디버그 빌드용 `develop` 플래그인지 확인할 수 있다.
-- [OpenJDK jdk-25+36 빌드 문서](https://raw.githubusercontent.com/openjdk/jdk/jdk-25%2B36/doc/building.md) — --with-debug-level의 release·fastdebug·slowdebug 등 구분.
+- [JEP 401 Value Objects](https://openjdk.org/jeps/401) — JDK 28 개발판의 값 객체 프리뷰와 메모리 배치·최적화의 보장 범위.
+- [OpenJDK 25 배열 할당](https://github.com/openjdk/jdk/blob/jdk-25-ga/src/hotspot/share/opto/escape.cpp#L1988-L1998) · [접근 경로 검사](https://github.com/openjdk/jdk/blob/jdk-25-ga/src/hotspot/share/opto/escape.cpp#L2976-L3040) — C2가 길이를 확정할 수 없거나 크기 상한을 넘는 배열, 접근 위치가 불명확한 객체를 스칼라 치환에서 제외하는 조건.
+- [OpenJDK 25 JVMTI 지역 변수 접근](https://raw.githubusercontent.com/openjdk/jdk/jdk-25-ga/src/hotspot/share/prims/jvmtiImpl.cpp)과 [역최적화 구현](https://raw.githubusercontent.com/openjdk/jdk/jdk-25-ga/src/hotspot/share/runtime/deoptimization.cpp) — `deoptimize_objects()`의 호출 조건과 `realloc_objects()`를 통한 객체 재구성.
+- [OpenJDK 25 C2 플래그 선언](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/opto/c2_globals.hpp#L544-L551) — EA 및 할당 제거 출력 옵션이 디버그 빌드용 `develop` 플래그인지 확인할 수 있다.
+- [OpenJDK jdk-25+36 빌드 문서](https://github.com/openjdk/jdk/blob/jdk-25%2B36/doc/building.md#L769-L771) — --with-debug-level의 release·fastdebug·slowdebug 등 구분.
 - [Java SE 25 com.sun.management.ThreadMXBean](https://docs.oracle.com/en/java/javase/25/docs/api/jdk.management/com/sun/management/ThreadMXBean.html) — 스레드의 누적 힙 할당량 추정치와 가상 스레드의 `-1` 반환.

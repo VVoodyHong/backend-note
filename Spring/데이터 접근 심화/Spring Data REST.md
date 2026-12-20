@@ -1,7 +1,7 @@
 ---
 category: "Spring/데이터 접근 심화"
 tags: ["spring", "spring-data", "rest", "hateoas", "jpa"]
-updated: 2026-12-01
+updated: 2026-12-20
 ---
 
 # Spring Data REST
@@ -9,19 +9,24 @@ updated: 2026-12-01
 ## 핵심 정의
 Spring Data REST는 지원되는 Spring Data 리포지토리를 HTTP 리소스로 노출한다. 예를 들어 `GET /members/1`은 내장 컨트롤러가 저장소에서 회원을 조회하고 응답 데이터와 링크를 HAL(Hypertext Application Language) 형식으로 반환하는 경로다.
 
-어떤 엔드포인트가 열리는지는 저장소에 있는 CRUD·페이징 메서드와 노출 설정에 따른다. Spring Data 3.0부터 `PagingAndSortingRepository`만 상속하면 CRUD 메서드가 포함되지 않는다. 아래 JPA 예제는 `JpaRepository`를 사용한다.
+어떤 엔드포인트가 열리는지는 저장소에 있는 CRUD·페이징 메서드와 노출 설정에 따른다. Spring Data 3.0부터 `PagingAndSortingRepository`만 상속하면 CRUD 메서드가 포함되지 않는다. 아래 JPA 예제는 `JpaRepository`를 사용한다. 회원 목록은 페이지 단위로 조회할 수 있다. [[#검색 URL에 `size=1`을 넣어도 두 명이 오는 이유|팀 검색에도 페이지 크기가 적용될까?]] 검색 메서드가 받는 인자에 달려 있다.
 
 ## 동작 원리 / 구조
 
 ### 요청 처리 흐름
 ```mermaid
+---
+config:
+  flowchart:
+    rankSpacing: 20
+---
 flowchart TD
     accTitle: 회원 1번 조회가 HAL 응답이 되는 경로
     accDescr: Spring Data REST의 내장 컨트롤러가 저장소를 통해 회원을 조회한다. 어셈블러가 조회 결과를 링크가 포함된 리소스로 만들고, HTTP 클라이언트는 그 표현을 받는다.
-    A["GET /members/1"] --> B["Data REST의 핸들러 매핑"]
+    A["GET /members/1"] --> B["Data REST 핸들러 매핑"]
     B --> C["내장 리소스 컨트롤러"]
     C --> D["JPA 저장소에서 회원 조회"]
-    D --> F["리소스 어셈블러가 링크 추가"]
+    D --> F["어셈블러가 링크 추가"]
     F --> G["HAL 응답<br/>회원과 _links"]
 ```
 
@@ -58,33 +63,66 @@ Spring Data REST 5.2.0과 H2에서 `teamId=1`인 회원 Jin 한 명을 저장했
 }
 ```
 
-회원의 `self.href`를 열면 위 도식의 단건 조회가 실행된다. 목록의 `search.href`를 열면 검색 결과 대신 `findByTeamId`를 호출할 URI 템플릿이 나온다.
+회원의 `self.href`인 `/members/1`을 열면 [[#요청 처리 흐름|회원 한 건의 HAL 조회 경로]]를 거친다. 목록의 `search.href`인 `/members/search`에는 `findByTeamId`를 호출할 URI 템플릿이 있다.
 
 ### 검색 결과가 0건일 때
 
-검색 템플릿의 `teamId`를 바꿔 요청한 결과다. `List<Member>`를 반환하는 메서드이므로 두 경우 모두 검색 자체는 성공했다.
+Spring Data REST 5.2.1과 H2 2.5.252에서 같은 회원을 저장했다. `GET /members/search`가 알려 준 템플릿은 `/members/search/findByTeamId{?teamId}`다. `GET /members/search/findByTeamId?teamId=1`을 보낸 뒤 팀 번호만 77로 바꿨다.
 
 | 검색 요청의 `teamId` | 상태 | 응답의 `_embedded.members` |
 |---|---|---|
 | 1 | 200 | Jin 한 건 |
 | 77 | 200 | 빈 배열 `[]` |
 
-직접 만든 컨트롤러에서는 [[Spring HATEOAS#빈 목록을 HAL로 표현하기|빈 목록의 HAL 모델]]을 어떻게 만들었는지에 따라 필드가 생략될 수 있다.
+77팀에 속한 회원은 없지만 `findByTeamId`는 `List<Member>`를 반환하므로 빈 목록도 정상 결과다. 반대로 존재하지 않는 **회원 77 한 명**을 요청한 `GET /members/77`은 404였다. 직접 만든 컨트롤러는 [[Spring HATEOAS#빈 목록을 HAL로 표현하기|빈 목록의 HAL 모델]]에 따라 배열 필드 자체가 생략될 수 있다.
 
-- 쿼리 메서드는 `/search` 하위 경로로 자동 노출되며, `@RestResource(exported = false)`로 개별 메서드나 리포지토리를 숨길 수 있다.
+- 공개한 쿼리 메서드는 `/search` 아래에서 찾는다. 검색 하나를 숨길 때는 메서드에 `@RestResource(exported = false)`를, 저장소 전체를 숨길 때는 인터페이스에 `@RepositoryRestResource(exported = false)`를 붙인다.
 - 연관관계는 `_links`로 표현되고 별도 요청으로 지연 탐색한다(HAL의 하이퍼미디어 원칙).
 - ALPS(Application-Level Profile Semantics) 메타데이터를 `/profile`(루트에서는 단일 링크, 리소스별로는 `/profile/{리포지토리명}`) 경로에서 제공해 클라이언트가 리소스 구조를 발견할 수 있다.
 
+### 검색 URL에 `size=1`을 넣어도 두 명이 오는 이유
+
+1팀에 두 번째 회원 Mina를 추가했다. `/members` 목록은 페이지를 지원하지만 앞의 `findByTeamId`는 팀 번호만 받는다. 같은 `MemberRepository`에 `Pageable`을 인자로 받는 메서드를 추가해 비교했다. `Page`와 `Pageable`은 `org.springframework.data.domain` 패키지에 있다.
+
+```java
+Page<Member> findPageByTeamId(
+        @Param("teamId") Long teamId, Pageable pageable);
+```
+
+Data REST 5.2.1에서 두 검색 경로에 같은 `?teamId=1&page=0&size=1&sort=id,asc`를 보냈다.
+
+- `findByTeamId`의 링크 템플릿은 `{?teamId}`로 끝난다. 응답에는 Jin과 Mina가 모두 있었고 `page`는 없었다.
+- `findPageByTeamId`의 템플릿은 `{?teamId,page,size,sort*}`로 끝난다. 첫 페이지에는 Jin만 있고 `page.totalElements`는 2다. `_links.next.href`의 주소를 조회하면 Mina가 나온다.
+
 ## 실무 관점
-- **적합한 상황**: 내부 관리자 도구, 프로토타입, CRUD 위주의 백오피스처럼 API 설계 유연성보다 개발 속도가 중요한 경우에 유리하다. 짧은 시간에 CRUD 엔드포인트 뼈대를 갖추고 싶을 때 채택한다.
-- **부적합한 상황**: 도메인 로직(검증, 트랜잭션 조합, 권한 세분화)이 복잡한 서비스 API에는 적합하지 않다. 엔티티 구조가 API 스펙에 그대로 노출되므로 엔티티 변경이 곧 API 스펙 변경이 되어 버전 관리와 하위 호환성 유지가 어렵다. 실무에서는 이런 이유로 공개 API나 도메인 복잡도가 높은 서비스에는 잘 채택하지 않고, 직접 `@RestController` + 서비스 계층을 작성하는 방식을 선호한다.
-- **보안**: 리포지토리·메서드 노출 설정과 실제 인증·인가를 별도로 설계한다. 공개할 저장소만 명시적으로 내보내는 정책을 검토하고, URL·메서드·행/필드별 권한을 검증한다. exported=false는 해당 REST 노출을 막는 설정이지 다른 코드 경로의 인가를 대체하지 않는다.
-- **이벤트 훅** — 저장·삭제 전후에 처리할 작업은 `@RepositoryEventHandler`에 모을 수 있다. 예를 들어 기존 리소스 저장 전에는 `@HandleBeforeSave`, 새 리소스 생성 뒤에는 `@HandleAfterCreate`가 대응한다. 같은 요청의 전후 단계에 훅을 여러 개 두면 실행 순서와 실패 시점을 각 핸들러에서 추적해야 한다.
-- **프로젝션과 Excerpt**: excerpt는 목록·연관 리소스의 기본 표현에 적용되며 개별 리소스에는 자동 적용되지 않는다. 프로젝션은 @JsonIgnore로 숨긴 필드도 getter로 다시 노출할 수 있어 보안 allowlist로 간주하면 안 된다. 연관 필드를 펼치면 N+1도 발생할 수 있다.
-- **클라이언트 계약**: 링크를 따라 리소스를 발견하는지, 고정 URL과 필드만 사용하는지 합의한다. 생성 API를 쓰더라도 페이지·정렬·표현 형식과 변경 호환성을 계약으로 테스트한다.
+- **저장소와 API의 변경 범위** — 회원의 `teamId`를 연관관계로 바꾸더라도 기존 클라이언트가 숫자 필드를 계속 읽어야 한다면 목록·단건·검색 응답을 함께 검사한다. 저장소와 별도로 응답 형식을 유지하려면 DTO를 반환하는 컨트롤러도 검토한다.
+- **공개 범위와 인가** — [[#검색 링크가 보이면 호출 권한도 있을까?|검색 링크가 보이는지와 호출 결과]]를 나눠 검사한다. 허용된 요청도 사용자에게 보여 줄 행과 필드만 반환하는지 확인한다.
+- **저장 이벤트** — `@RepositoryEventHandler` 빈에서 기존 회원 저장 전에는 `@HandleBeforeSave`, 새 회원 생성 뒤에는 `@HandleAfterCreate`로 작업을 등록한다. Data REST 5.2.1에서는 핸들러 메서드의 첫 인자 타입으로 대상 엔티티를 정한다. [[#Q. 저장 이벤트에서 500이 나면 이름 변경도 취소될까?|저장 전후 예외]]는 같은 HTTP 응답이어도 DB 결과가 다를 수 있다.
+- **응답 필드** — 기본 프로젝션(excerpt)은 목록·연관 리소스에 적용된다. 개별 리소스에는 자동으로 적용되지 않는다. 프로젝션의 getter가 `@JsonIgnore`로 숨긴 값까지 노출할 수 있다. 연관 필드를 펼칠 때는 추가 조회 횟수도 확인한다.
+- **클라이언트 계약** — 링크를 따라 리소스를 발견하는지, 고정 URL과 필드만 사용하는지 합의한다. 생성 API를 쓰더라도 페이지·정렬·표현 형식과 변경 호환성을 계약으로 테스트한다.
+
+### 검색 링크가 보이면 호출 권한도 있을까?
+
+앞의 두 검색 메서드에 서로 다른 권한을 적용했다. Spring Data REST 5.2.1과 Spring Security 7.2.1에서 `@EnableMethodSecurity`를 켜고 URL에서는 로그인 여부만 확인했다. 기존 `MemberRepository`에 `@PreAuthorize`를 두 곳 추가했다. 페이지 검색에는 별도 규칙을 두지 않았다.
+
+- 인터페이스 선언 위에 `@PreAuthorize("hasAuthority('member.read')")`
+- `findByTeamId` 선언 위에 `@PreAuthorize("hasAuthority('team.read')")`
+
+표의 세 사용자는 모두 `GET /members/search`에서 두 링크를 봤다. MockMvc로 각 링크에 앞과 같은 1팀 검색 조건과 `size=1`을 넣었다.
+
+| 사용자 권한 | 일반 검색 | 페이지 검색 |
+|---|---|---|
+| `member.read`만 | 403 | 200 · Jin |
+| `team.read`만 | 200 · Jin, Mina | 403 |
+| 둘 다 | 200 · Jin, Mina | 200 · Jin |
+
+일반 검색에서는 메서드의 규칙이 인터페이스 규칙을 덮어쓴다. 두 권한이 모두 필요하다면 메서드의 한 표현식에서 두 조건을 `and`로 연결한다. 이렇게 바꾸면 첫 두 사용자는 일반 검색에서 모두 403을 받는다.
+
+처음 설정으로 돌아가 일반 검색에만 `@RestResource(exported = false)`를 붙였다. 이제 `team.read` 사용자도 링크를 볼 수 없고 기존 URL은 404를 반환한다. 같은 사용자로 Spring이 주입한 저장소의 `findByTeamId(1L)`을 직접 호출하면 두 명이 나온다. REST 경로를 숨긴 뒤에도 [[Method Security와 CSRF 방어#Q. URL 인가를 통과해도 서비스에서 거부될까?|프록시를 통한 메서드 호출]]에는 인가 규칙이 적용된다.
+
 ### 같은 회원을 두 사람이 수정하면 어떻게 될까?
 
-JPA 엔티티에 `@Version`이 있으면 Spring Data REST는 해당 값을 HTTP 응답의 `ETag`로 보낸다. 두 클라이언트가 모두 회원 1의 이름 `Jin`과 ETag `"0"`을 읽었다고 하자. 아래는 Data REST 5.1.1·5.2.0에서 응답 본문을 요청하지 않고 `application/merge-patch+json`으로 이름을 바꾼 예다.
+JPA 엔티티에 `@Version`이 있으면 Spring Data REST는 해당 값을 HTTP 응답의 `ETag`로 보낸다. 두 클라이언트가 모두 회원 1의 이름 `Jin`과 ETag `"0"`을 읽었다고 하자. 아래는 Data REST 5.1.1·5.2.0에서 `Accept`를 생략하고 `application/merge-patch+json`으로 이름을 바꾼 예다.
 
 | 이어서 보낸 PATCH | 응답 | 다음 GET의 이름·ETag |
 |---|---|---|
@@ -92,47 +130,78 @@ JPA 엔티티에 `@Version`이 있으면 Spring Data REST는 해당 값을 HTTP 
 | B가 예전 `If-Match: "0"`으로 이름 B 저장 | 412 | A · `"1"` |
 | B가 조건 헤더 없이 이름 C 저장 | 204 | C · `"2"` |
 
-DB의 버전 검사는 동시에 진행 중인 저장 충돌을 감지한다. 하지만 마지막 요청처럼 앞선 저장이 끝난 뒤 새 요청이 현재 행을 읽으면 예전 화면에서 보낸 수정도 적용될 수 있다. **사용자가 본 버전**을 기준으로 충돌을 막으려면 앞선 GET의 ETag 하나를 보내도록 하고, 헤더 누락도 서버에서 처리한다. 412를 받으면 현재 값을 다시 읽고 어떤 변경을 유지할지 판단한다.
+표의 마지막 요청에서 B의 화면은 여전히 버전 0이지만 서버가 다시 읽은 버전은 1이다. [[JPA 낙관적 락과 비관적 락#Q. 사용자가 수량을 편집하는 동안에도 DB 잠금을 유지할까?|재고 변경 시 UPDATE가 검사한 버전]]처럼 새로 읽은 행을 기준으로는 충돌이 없다. **사용자가 본 버전**을 기준으로 충돌을 막으려면 앞선 GET의 ETag를 보내도록 하고, 헤더 누락도 서버에서 처리한다. 412를 받으면 현재 값을 다시 읽고 어떤 변경을 유지할지 판단한다.
+
+#### 수정에 성공했는데 왜 본문이 없을까?
+
+회원 1을 매번 `Jin`과 ETag `"0"`으로 초기화하고 첫 PATCH의 `Accept`만 바꿨다. 기본 설정에서 생략하면 204와 빈 본문, `Accept: application/hal+json`을 보내면 200과 수정된 회원의 HAL 본문을 받았다. 두 응답의 ETag는 모두 `"1"`이고 다음 GET에서도 이름 `A`와 ETag `"1"`이 확인됐다.
 
 5.1.1의 인자 리졸버는 `If-Match`를 단일 문자열로 읽는다. HTTP 표준에서 허용하는 태그 목록·와일드카드 조건은 [[HTTP 메서드와 상태 코드#조건부 조회와 조건부 쓰기는 결과가 다르다]]에서 다룬다.
 
 ## 심화 Q&A
 
-### Q. Spring Data REST와 일반 `@RestController` + `@Service` 계층 구조 중 어떤 기준으로 선택하는가?
-단순 관리 CRUD에서 리포지토리 연산을 API에 가깝게 노출하려면 Spring Data REST가 편하다. 여러 리포지토리를 조합하거나 트랜잭션 경계를 명시해야 하면 일반 MVC 컨트롤러와 서비스에 그 규칙을 둔다. 실무에서는 두 방식을 혼합해, 내부 관리 도구는 Spring Data REST로, 외부 공개 API는 커스텀 컨트롤러로 분리하는 경우가 많다.
+### Q. 회원의 팀 이동 API를 별도 서비스로 빼는 기준은?
+팀 변경과 승인 내역 저장을 함께 커밋해야 하면 두 작업을 하나의 서비스 메서드로 묶는다. 여러 리포지토리의 작업을 조합할 때도 일반 MVC 컨트롤러에서 서비스를 호출하면 트랜잭션 경계가 드러난다. 회원 목록 조회와 이름 수정처럼 저장소 연산을 그대로 제공해도 되는 관리 API에는 Spring Data REST가 편하다.
 
-### Q. 엔티티 필드를 변경했더니 API 응답 구조가 바로 바뀌어 버리는 문제는 어떻게 완화하는가?
-엔티티와 API 계약의 결합을 줄이려면 RepresentationModelProcessor 등으로 표현을 가공할 수 있지만, 프로젝션만 추가해 모든 엔드포인트의 노출 필드가 고정되지는 않는다. 목록·단건·검색·연관관계·프로젝션별 응답을 함께 확인한다. 독립된 계약과 복잡한 쓰기 규칙이 필요하면 DTO 기반 컨트롤러와 서비스 경계가 더 명확하다.
+### Q. 엔티티 필드를 바꿔도 기존 응답을 유지하려면?
+한 가지 응답만 조정하려면 `RepresentationModelProcessor`로 표현을 가공할 수 있다. `teamId`를 연관관계로 바꾼다면 기존 숫자 필드가 목록·단건·검색·연관관계·프로젝션 응답 중 어디에 남아야 하는지 각각 검사한다. 응답과 쓰기 규칙이 엔티티와 독립적으로 바뀐다면 별도 DTO와 컨트롤러를 둔다.
 
-### Q. `findByTeamId` 같은 파생 쿼리 메서드가 `/search` 경로로 노출될 때 발생할 수 있는 성능 문제는?
-회원 목록을 만들 때 회원마다 팀 이름을 읽는 투영을 생각해 보자. 서로 다른 팀이 지연 로딩되고 캐시·배치 로딩이 없으면 목록 조회 뒤에 팀별 SELECT가 추가될 수 있다. 먼저 응답 생성까지 실행한 SQL을 센다. 팀이 항상 필요한 검색에는 `@EntityGraph`를 지정하고, 이름만 필요한 응답에는 필요한 필드를 쿼리로 직접 가져오는 투영을 검토한다. [[N+1 문제]]
+### Q. 팀 검색이 느리면 무엇부터 확인할까?
+[[#검색 URL에 `size=1`을 넣어도 두 명이 오는 이유|검색이 반환하는 회원 수]]와 응답을 다 만들 때까지 실행한 SQL 수를 본다. 회원 수가 많아도 모두 같은 팀이라면 한 영속성 컨텍스트에서 팀을 한 번만 조회할 수 있다. 서로 다른 여러 팀의 이름을 지연 로딩하면 캐시·배치 로딩이 없을 때 팀별 SELECT가 늘어난다. [[N+1 문제|추가 조회]]가 보이면 `@EntityGraph`나 필요한 열만 조회하는 DTO를 검토한다.
 
-### Q. PATCH와 PUT 요청 처리 방식의 차이는 무엇이며 부분 수정에서 무엇을 검증해야 하는가?
-PUT은 리소스 교체, PATCH는 부분 변경을 표현한다. PATCH에서도 Content-Type에 따른 JSON Patch 연산과 merge patch의 null·배열 의미를 구분해야 한다. 부분 변경이 권한·필수값·도메인 불변식 검증을 생략하게 해주지는 않는다. 동시 수정 충돌은 버전/ETag와 If-Match 등으로 별도 제어한다.
+### Q. 이름만 보내면 `teamId`는 그대로 남을까?
+이 예에서는 Merge Patch로 이름만 보내면 팀 번호가 유지된다. Spring Data REST 5.2.1과 H2 2.5.252에서 회원 1을 매번 이름 `Jin`, 팀 번호 1, 버전 0으로 초기화했다. `teamId`는 null을 허용하는 `Long` 속성이다.
 
-### Q. 클라이언트가 HAL 링크를 활용하지 않아도 Spring Data REST의 이점이 있는가?
+`If-Match: "0"`과 `Accept: application/hal+json`을 보냈다. PATCH의 미디어 타입은 `application/merge-patch+json`, PUT은 `application/json`이다. 세 번 모두 200과 ETag `"1"`을 받았다.
+
+| 요청 | 보낸 필드 | 저장된 팀 번호 |
+|---|---|---|
+| PATCH | 이름만 `Mina` | 1 |
+| PATCH | 이름과 `teamId: null` | `null` |
+| PUT | 이름만 `Mina` | `null` |
+
+PUT은 리소스 상태를 교체한다. PATCH는 [[RESTful API 설계 원칙#PATCH의 누락·null·배열 의미|어떤 형식으로 변경을 표현했는지]]부터 본다. JSON Patch로 [[HTTP 메서드와 상태 코드#Q. PATCH가 멱등하지 않을 수 있다고 했는데, 언제 멱등하고 언제 아닌가?|배열 끝에 추가하는 연산]]을 반복하면 같은 항목이 두 번 들어갈 수 있다. 요청자가 해당 필드를 바꿀 수 있는지, 변경 후에도 회원이 제약을 만족하는지 확인한다.
+
+### Q. 클라이언트가 HAL 링크를 따라가지 않아도 쓸 만할까?
 페이징·정렬·검색 API를 자동 제공하는 이점은 남는다. 다만 HAL 링크를 제거하는 것만으로 일반 DTO API 계약이 되지는 않는다. 클라이언트가 요구하는 응답 형식과 도메인 로직이 자동 노출 모델에 맞는지 비교한다.
 
-### Q. 이벤트 핸들러(`@HandleBeforeSave` 등)에서 예외를 던지면 트랜잭션과 HTTP 응답은 어떻게 처리되는가?
-내장 컨트롤러는 BeforeSave/Create → 저장소 `save()` → AfterSave/Create 순서로 동기 처리한다. Before 리스너의 예외는 저장 호출을 막는다. 저장소 메서드가 트랜잭션을 열고 그 안에서 커밋했다면 After 리스너의 예외는 이미 확정된 변경을 되돌리지 못한다. 바깥 트랜잭션이 있으면 After도 그 안에서 실행될 수 있다.
+### Q. 저장 이벤트에서 500이 나면 이름 변경도 취소될까?
+저장소가 이미 커밋한 뒤라면 이름은 바뀐 채로 남는다. 바로 앞의 이름만 바꾸는 PATCH를 사용했다. 내장 컨트롤러의 바깥에 트랜잭션을 두지 않고 Spring Data JPA 4.2.1의 `save()`가 트랜잭션을 열고 커밋하도록 했다.
 
-HTTP 상태는 예외 매핑에 따르며 매핑되지 않은 예외는 5xx가 될 수 있다. 함께 성공해야 할 검증과 저장은 서비스 트랜잭션에 둔다. 커밋 이후 외부 전송의 내구성은 아웃박스 같은 별도 경계에서 다룬다.
+저장 전 또는 후의 동기 핸들러에서 `IllegalStateException`을 던졌다. 둘 다 첫 응답은 500이었다. GET으로 이름과 ETag를 확인한 뒤, 예외를 끄고 **같은 `If-Match`로** 다시 요청했다.
+
+| 실패한 핸들러 | 첫 실패 직후 GET | 재요청 |
+|---|---|---|
+| `@HandleBeforeSave` | Jin · `"0"` | 200 |
+| `@HandleAfterSave` | Mina · `"1"` | 412 |
+
+저장 전 실패는 `save()`에 도달하지 않았다. 저장 후 실패는 첫 요청에서 이미 버전이 올라가 재요청이 조건 검사에서 멈췄다. 이 412 요청에서는 저장 전후 핸들러가 모두 실행되지 않았다.
+
+예외 매핑이나 바깥 트랜잭션을 추가하면 결과가 달라질 수 있다. 함께 성공해야 할 검증과 저장은 서비스 트랜잭션에 둔다. 외부 전송을 나중에도 재개해야 한다면 [[트랜잭셔널 아웃박스|발행할 이벤트를 같은 트랜잭션에 기록하는 방식]]을 검토한다.
 
 ## 관련 개념
 - [N+1 문제](../데이터%20접근과%20트랜잭션/N+1%20문제.md)
 - [QueryDSL과 동적 쿼리](QueryDSL과%20동적%20쿼리.md)
-- [Bean Validation](../Spring%20MVC/Bean%20Validation.md)
+- [Method Security와 CSRF 방어](../Spring%20Security/Method%20Security와%20CSRF%20방어.md) — 검색 링크를 연 사용자가 URL 검사를 통과한 뒤에도 메서드 호출에서 거부되는 조건을 확인한다.
 - [페이징 최적화](../../데이터베이스/쿼리%20성능%20최적화/페이징%20최적화.md)
 
 ## 참고 자료
 
-Spring Data REST 5.1.1·5.2.0의 단일 ETag 수정과 Spring Data Commons 3.0 이후의 리포지토리 인터페이스를 다룬다.
+리포지토리 인터페이스는 Spring Data Commons 3.0 이후, 단일 ETag를 사용한 수정은 Spring Data REST 5.1.1·5.2.0·5.2.1을 다룬다. 검색 권한 예제에는 Boot 4.2.1과 Security 7.2.1을 썼다.
+
+### 리소스·검색과 노출 범위
 
 - [Repository Resources](https://docs.spring.io/spring-data/rest/reference/repository-resources.html) — CRUD와 PUT/PATCH 리소스.
+- [Data REST 5.2.1 검색 컨트롤러](https://github.com/spring-projects/spring-data-rest/blob/5.2.1/spring-data-rest-webmvc/src/main/java/org/springframework/data/rest/webmvc/RepositorySearchController.java#L309-L354) · [Data Commons 4.2.1 ReflectionRepositoryInvoker](https://raw.githubusercontent.com/spring-projects/spring-data-commons/4.2.1/src/main/java/org/springframework/data/repository/support/ReflectionRepositoryInvoker.java) — 경로에 대응하는 검색 메서드 조회와 `Pageable`을 전달하는 조건.
 - [리포지토리 정의](https://docs.spring.io/spring-data/commons/reference/repositories/definition.html) — sorting 인터페이스와 CRUD의 분리.
 - [Projections and Excerpts](https://docs.spring.io/spring-data/rest/reference/projections-excerpts.html) — excerpt 범위와 숨김 데이터 노출.
-- [Security](https://docs.spring.io/spring-data/rest/reference/security.html) — 메서드 인가.
-- [RepositoryEntityController 소스](https://raw.githubusercontent.com/spring-projects/spring-data-rest/main/spring-data-rest-webmvc/src/main/java/org/springframework/data/rest/webmvc/RepositoryEntityController.java) — 저장 전후 이벤트 발행 순서.
+- [Data REST 검색 경로 설정](https://docs.spring.io/spring-data/rest/reference/customizing/configuring-the-rest-url-path.html) · [저장소 보안](https://docs.spring.io/spring-data/rest/reference/security.html) — 저장소·검색 메서드의 공개 범위와 같은 인가 애노테이션의 메서드 설정 우선순위.
+
+### 수정 조건과 응답 처리
+
 - [Conditional Operations — Data REST 5.1.1](https://github.com/spring-projects/spring-data-rest/blob/5.1.1/src/main/antora/modules/ROOT/pages/etags-and-other-conditionals.adoc) · [5.2.0](https://github.com/spring-projects/spring-data-rest/blob/5.2.0/src/main/antora/modules/ROOT/pages/etags-and-other-conditionals.adoc) — 버전 기반 ETag와 조건부 수정.
 - [ETag 5.1.1 소스](https://raw.githubusercontent.com/spring-projects/spring-data-rest/5.1.1/spring-data-rest-webmvc/src/main/java/org/springframework/data/rest/webmvc/support/ETag.java) — NO_ETAG와 버전 비교 조건.
 - [ETagArgumentResolver 5.1.1 소스](https://github.com/spring-projects/spring-data-rest/blob/5.1.1/spring-data-rest-webmvc/src/main/java/org/springframework/data/rest/webmvc/support/ETagArgumentResolver.java) — 단일 If-Match 필드값 추출.
+- [RepositoryEntityController 소스](https://raw.githubusercontent.com/spring-projects/spring-data-rest/5.2.1/spring-data-rest-webmvc/src/main/java/org/springframework/data/rest/webmvc/RepositoryEntityController.java) — ETag를 확인하고 저장 전후 이벤트를 발행하는 순서.
+- [RepositoryEventHandler 5.2.1](https://github.com/spring-projects/spring-data-rest/blob/5.2.1/spring-data-rest-core/src/main/java/org/springframework/data/rest/core/annotation/RepositoryEventHandler.java) · [Spring Data REST 이벤트](https://docs.spring.io/spring-data/rest/reference/events.html) · [Spring Data JPA 트랜잭션](https://docs.spring.io/spring-data/jpa/reference/jpa/transactions.html) — 핸들러의 첫 인자와 저장소 메서드가 참여하는 트랜잭션.
+- [수정 응답 본문 설정 — Data REST 5.2.0](https://github.com/spring-projects/spring-data-rest/blob/5.2.0/spring-data-rest-core/src/main/java/org/springframework/data/rest/core/config/RepositoryRestConfiguration.java#L359-L377) — 기본값에서 `Accept`를 읽는 조건.
